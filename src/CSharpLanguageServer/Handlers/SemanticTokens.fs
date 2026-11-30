@@ -72,7 +72,37 @@ module SemanticTokens =
               ("json - property name", "jsonPropertyName")
               ("json - punctuation", "jsonPunctuation")
               ("json - string", "jsonString")
-              ("json - text", "jsonText") ]
+              ("json - text", "jsonText")
+
+              // Razor syntax in .cshtml files (see razorClassificationTypeName), as the
+              // standard token types editors already colour: a tag helper element is a C#
+              // class, its bound attributes the class's properties.
+              ("razor - transition", "keyword")
+              ("razor - directive", "keyword")
+              ("razor - comment", "comment")
+              ("razor - tag helper element", "class")
+              ("razor - tag helper attribute", "property") ]
+
+    let private razorClassificationTypeName (classification: Razor.RazorSyntaxClassification) =
+        match classification with
+        | Razor.RazorTransition -> "razor - transition"
+        | Razor.RazorDirective -> "razor - directive"
+        | Razor.RazorComment -> "razor - comment"
+        | Razor.RazorTagHelperElement -> "razor - tag helper element"
+        | Razor.RazorTagHelperAttribute -> "razor - tag helper attribute"
+
+    /// `span` cut at line breaks: clients don't assume tokens span lines.
+    let private splitSpanByLine (lines: TextLineCollection) (span: TextSpan) : TextSpan list =
+        let startLine = lines.GetLineFromPosition(span.Start).LineNumber
+        let endLine = lines.GetLineFromPosition(span.End).LineNumber
+
+        [ for lineNumber in startLine..endLine do
+              let line = lines[lineNumber]
+              let start = max span.Start line.Start
+              let end' = min span.End line.End
+
+              if end' > start then
+                  TextSpan.FromBounds(start, end') ]
 
     let private classificationModifierMap =
         Map [ (ClassificationTypeNames.StaticSymbol, "static") ]
@@ -156,9 +186,10 @@ module SemanticTokens =
                 let! ct = Async.CancellationToken
                 let! generatedDocument = Razor.tryGetRazorGeneratedDocument cshtmlDocument.Project cshtmlPath
                 let! mapSpan = Razor.tryGetRazorGeneratedSpanMapper cshtmlDocument.Project cshtmlPath
+                let! razorSpans = Razor.tryGetRazorSyntaxClassifications cshtmlDocument.Project cshtmlPath
 
-                match generatedDocument, mapSpan with
-                | Some generatedDocument, Some mapSpan ->
+                match generatedDocument, mapSpan, razorSpans with
+                | Some generatedDocument, Some mapSpan, Some razorSpans ->
                     let! cshtmlText = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
                     let! generatedText = generatedDocument.GetTextAsync(ct) |> Async.AwaitTask
 
@@ -166,13 +197,22 @@ module SemanticTokens =
                         Classifier.GetClassifiedSpansAsync(generatedDocument, TextSpan(0, generatedText.Length), ct)
                         |> Async.AwaitTask
 
-                    let rangeSpan = range |> Option.map (Range.toTextSpan cshtmlText.Lines)
-
-                    let spans =
+                    let csharpSpans =
                         generatedSpans
                         |> Seq.choose (fun s ->
                             mapSpan s.TextSpan
                             |> Option.map (fun span -> ClassifiedSpan(s.ClassificationType, span)))
+
+                    let razorSyntaxSpans =
+                        razorSpans
+                        |> Seq.collect (fun (span, classification) ->
+                            splitSpanByLine cshtmlText.Lines span
+                            |> Seq.map (fun span -> ClassifiedSpan(razorClassificationTypeName classification, span)))
+
+                    let rangeSpan = range |> Option.map (Range.toTextSpan cshtmlText.Lines)
+
+                    let spans =
+                        Seq.append csharpSpans razorSyntaxSpans
                         |> Seq.filter (fun s -> rangeSpan |> Option.forall (fun r -> r.OverlapsWith s.TextSpan))
                         |> Seq.sortBy _.TextSpan.Start
                         |> List.ofSeq

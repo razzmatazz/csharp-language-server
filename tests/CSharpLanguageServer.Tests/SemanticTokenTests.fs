@@ -286,3 +286,124 @@ let testCSharpLspHostSupportsEmbeddedLanguageClassification () =
         classifyRegexCommentWithHost (CSharpLspHostServices() :> HostServices)
 
     Assert.That(classificationTypes, Does.Contain ClassificationTypeNames.RegexAnchor)
+
+let private semanticTokensLegend (client: PooledLspTestClient) =
+    match client.ServerCapabilities |> Option.bind _.SemanticTokensProvider with
+    | Some(U2.C1 options) -> options.Legend
+    | other -> failwithf "static semantic tokens capability was expected, got %A" other
+
+[<Test>]
+let testSemanticTokensForCSharpInRazorFile () =
+    use client = rentFixture "razorProject"
+    let legend = semanticTokensLegend client
+
+    use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
+
+    Threading.Thread.Sleep(250) // TODO: work around race for Razor support
+
+    let tokensOf (semanticTokens: SemanticTokens option) =
+        semanticTokens
+        |> Option.map (decodeSemanticToken legend)
+        |> Option.defaultValue [||]
+        |> Array.map (fun t -> t.Line, t.StartChar, t.Length, t.TokenType)
+
+    let semanticTokensParams: SemanticTokensParams =
+        { PartialResultToken = None
+          WorkDoneToken = None
+          TextDocument = { Uri = indexCshtmlFile.Uri } }
+
+    let semanticTokens: SemanticTokens option =
+        client.Request("textDocument/semanticTokens/full", semanticTokensParams)
+
+    // @model Project.Models.IndexViewModel
+    // @Model.Output
+    Assert.That(
+        tokensOf semanticTokens
+        |> Array.filter (fun (_, _, _, tokenType) -> tokenType <> "keyword"),
+        Is.EqualTo<(uint32 * uint32 * uint32 * string) array>(
+            [| (0u, 7u, 7u, "namespace")
+               (0u, 14u, 1u, "operator")
+               (0u, 15u, 6u, "namespace")
+               (0u, 21u, 1u, "operator")
+               (0u, 22u, 14u, "class")
+               (1u, 1u, 5u, "property")
+               (1u, 6u, 1u, "operator")
+               (1u, 7u, 6u, "property") |]
+        )
+    )
+
+    // a range request returns the tokens in that range only
+    let semanticTokensRangeParams: SemanticTokensRangeParams =
+        { PartialResultToken = None
+          WorkDoneToken = None
+          TextDocument = { Uri = indexCshtmlFile.Uri }
+          Range =
+            { Start = { Line = 1u; Character = 1u }
+              End = { Line = 1u; Character = 13u } } }
+
+    let rangeSemanticTokens: SemanticTokens option =
+        client.Request("textDocument/semanticTokens/range", semanticTokensRangeParams)
+
+    Assert.That(
+        tokensOf rangeSemanticTokens,
+        Is.EqualTo<(uint32 * uint32 * uint32 * string) array>(
+            [| (1u, 1u, 5u, "property")
+               (1u, 6u, 1u, "operator")
+               (1u, 7u, 6u, "property") |]
+        )
+    )
+
+// Razor and markup tokens come from each SDK's tag-helper-rewritten syntax tree, whose
+// accessor changes between SDKs; SDK 8's generator has none, so its files get no tokens
+[<TestCaseSource(typeof<RazorSdks>, "All")>]
+let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: string, rollForward: string, tfm: string) =
+    use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
+    let legend = semanticTokensLegend client
+
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    Threading.Thread.Sleep(250) // TODO: work around race for Razor support
+
+    let semanticTokensParams: SemanticTokensParams =
+        { PartialResultToken = None
+          WorkDoneToken = None
+          TextDocument = { Uri = markupCshtmlFile.Uri } }
+
+    let semanticTokens: SemanticTokens option =
+        client.Request("textDocument/semanticTokens/full", semanticTokensParams)
+
+    let lines = markupCshtmlFile.GetFileContents().ReplaceLineEndings("\n").Split('\n')
+
+    // (token text, token type), easier to read than positions
+    let tokens =
+        semanticTokens
+        |> Option.map (decodeSemanticToken legend)
+        |> Option.defaultValue [||]
+        |> Array.map (fun t -> lines[int t.Line].Substring(int t.StartChar, int t.Length), t.TokenType)
+
+    if sdkVersion.StartsWith "8." then
+        Assert.That(tokens, Is.Empty)
+    else
+        // Tag helper elements are classes, their bound attributes properties; plain HTML
+        // (div, p, class, href, disabled, the HTML comment) is left to the editor.  `<a
+        // asp-action>` is a tag helper element too: AnchorTagHelper targets `a` by name.
+        let expected: (string * string) array =
+            [| ("@", "keyword")
+               ("model", "keyword")
+               ("Project", "namespace")
+               (".", "operator")
+               ("Models", "namespace")
+               (".", "operator")
+               ("IndexViewModel", "class")
+               ("@* razor comment *@", "comment")
+               ("a", "class")
+               ("asp-action", "property")
+               ("a", "class")
+               ("environment", "class")
+               ("include", "property")
+               ("environment", "class")
+               ("input", "class")
+               ("asp-for", "property")
+               ("Output", "property") |]
+
+        Assert.That(tokens, Is.EqualTo<(string * string) array>(expected))

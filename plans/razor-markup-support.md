@@ -305,9 +305,12 @@ Both off by default at first, since they override the client's own colouring the
 1. ~~**Spike**~~ Done; see "Spike results". Way 1 chosen.
 2. `Roslyn/Razor.fs`, with tests that fail loudly when an SDK renames something. Started: the
    generator lookup, `GetHintName`, and source mappings (`GetCSharpDocument` and the mappings
-   property in their SDK 9, 10 and 11 shapes); the syntax tree and tag helpers are still to do.
-3. Semantic tokens for `.cshtml` (most visible; needs the tree and the mappings).
-4. Move existing code onto source mappings (table above), one piece at a time.
+   property in their SDK 9, 10 and 11 shapes), and the tag-helper-rewritten syntax tree; tag
+   helper descriptors are still to do.
+3. Semantic tokens for `.cshtml`:
+   - 3a. ~~C# through the source mappings~~ Done (SDK 9+; SDK 8 gets none).
+   - 3b. ~~Razor and markup from the syntax tree~~ Done.
+4. ~~Move existing code onto source mappings (table above), one piece at a time.~~ Done.
 5. HTML data; markup completion and hover.
 6. Tag helper completion, hover and definition.
 7. Typing and extras from Design 5.
