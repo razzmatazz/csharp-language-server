@@ -73,7 +73,6 @@ let testHoverWorksInRazorFile () =
 
     use indexCshtmlFile = client.Open("Project/Views/Test/Index.cshtml")
 
-    Thread.Sleep(250)
 
     let hover0Params: HoverParams =
         { TextDocument = { Uri = indexCshtmlFile.Uri }
@@ -99,7 +98,6 @@ let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string, rollForward: strin
 
     use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
 
-    Thread.Sleep(250)
 
     let hoverParams: HoverParams =
         { TextDocument = { Uri = indexCshtmlFile.Uri }

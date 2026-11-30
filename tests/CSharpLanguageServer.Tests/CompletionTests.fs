@@ -148,7 +148,6 @@ let ``completion works in cshtml files`` () =
 
     use cshtmlFile = client.Open "Project/Views/Test/CompletionTests.cshtml"
 
-    Thread.Sleep(250) // TODO: work around race for Razor support
 
     let testCompletionResultContainsItem
         line
@@ -231,7 +230,6 @@ let ``completion works in Razor Pages cshtml files`` () =
 
     use cshtmlFile = client.Open "Project/Pages/CompletionTests.cshtml"
 
-    Thread.Sleep(250) // TODO: work around race for Razor support
 
     let completionLabelsAt line character =
         let completionParams: CompletionParams =
@@ -265,7 +263,6 @@ let ``completion works in cshtml files with each Razor SDK`` (sdkVersion: string
 
     use completionCshtmlFile = client.Open("Project/Views/Home/Completion.cshtml")
 
-    Thread.Sleep(250)
 
     let completionLabelsAt line character =
         let completionParams: CompletionParams =
