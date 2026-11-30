@@ -142,7 +142,7 @@ module Completion =
         | false ->
             Some
                 { ResolveProvider = Some true
-                  TriggerCharacters = Some([| "."; "'" |])
+                  TriggerCharacters = Some([| "."; "'"; "<" |])
                   AllCommitCharacters = None
                   WorkDoneProgress = None
                   CompletionItem = None }
@@ -154,7 +154,7 @@ module Completion =
             let registerOptions: CompletionRegistrationOptions =
                 { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
                   ResolveProvider = Some true
-                  TriggerCharacters = Some [| "."; "'" |]
+                  TriggerCharacters = Some [| "."; "'"; "<" |]
                   AllCommitCharacters = None
                   CompletionItem = None
                   WorkDoneProgress = None }
@@ -342,6 +342,118 @@ module Completion =
                             return roslynCompletions |> Option.map (fun rcl -> rcl, doc)
         }
 
+    /// Where in markup the cursor is, judged from the text before it: markup being typed is
+    /// often incomplete, so the syntax tree can't be relied on.
+    type private MarkupCompletionContext =
+        /// After `<` or `</`
+        | ElementName
+        /// In a start tag, between attributes; the tag's name
+        | AttributeName of tagName: string
+
+    let private markupCompletionContext (text: SourceText) (offset: int) : MarkupCompletionContext option =
+        let isNameChar c =
+            Char.IsLetterOrDigit c || c = '-' || c = ':' || c = '_' || c = '.'
+
+        let mutable nameStart = offset
+
+        while nameStart > 0 && isNameChar text[nameStart - 1] do
+            nameStart <- nameStart - 1
+
+        let charBefore i =
+            if i > 0 then Some text[i - 1] else None
+
+        match charBefore nameStart with
+        | Some '<' -> Some ElementName
+        | Some '/' when charBefore (nameStart - 1) = Some '<' -> Some ElementName
+        | Some c when Char.IsWhiteSpace c ->
+            // In a start tag: the last `<` before the cursor isn't closed by a `>`, and the
+            // quotes since it are balanced (the cursor isn't in an attribute value).
+            let window = text.ToString(TextSpan.FromBounds(max 0 (nameStart - 4096), nameStart))
+            let tagStart = window.LastIndexOf '<'
+
+            if tagStart < 0 || window.LastIndexOf '>' > tagStart then
+                None
+            else
+                let tag = window.Substring(tagStart + 1)
+
+                let count (quote: char) =
+                    tag |> Seq.filter ((=) quote) |> Seq.length
+
+                let tagName = tag |> Seq.takeWhile isNameChar |> Seq.toArray |> String
+
+                if
+                    tagName = ""
+                    || tagName.StartsWith "/"
+                    || count '"' % 2 <> 0
+                    || count '\'' % 2 <> 0
+                then
+                    None
+                else
+                    Some(AttributeName tagName)
+        | _ -> None
+
+    /// Tag helper completions in a `.cshtml`'s markup: elements after `<`, and the attributes
+    /// of the tag helpers that apply to the element being written.
+    let getTagHelperCompletionsForRazorDocument
+        (p: CompletionParams)
+        (context: RequestContext)
+        : Async<CompletionItem array option> =
+        async {
+            let! wf, _ = p.TextDocument.Uri |> context.LoadWorkspaceFolder
+
+            let cshtmlDocument =
+                wf
+                |> Option.bind (fun wf ->
+                    workspaceFolderUriToPath p.TextDocument.Uri wf
+                    |> Option.bind (fun path ->
+                        workspaceFolderAdditionalTextDocumentForPath path wf
+                        |> Option.map (fun d -> path, d)))
+
+            match cshtmlDocument with
+            | None -> return None
+            | Some(cshtmlPath, cshtmlDocument) ->
+                let! ct = Async.CancellationToken
+                let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+                let offset = Position.toRoslynPosition text.Lines p.Position
+
+                match markupCompletionContext text offset with
+                | None -> return None
+                | Some markupContext ->
+                    match! Razor.tryGetRazorTagHelpersInScope cshtmlDocument.Project cshtmlPath with
+                    | None -> return None
+                    | Some(prefix, tagHelpers) ->
+                        let items =
+                            match markupContext with
+                            | ElementName ->
+                                tagHelpers
+                                |> List.collect (fun t ->
+                                    t.TagNames |> List.filter ((<>) "*") |> List.map (fun name -> prefix + name, t))
+                                |> List.groupBy fst
+                                |> List.map (fun (name, tagHelpers) ->
+                                    { CompletionItem.Create name with
+                                        Kind = Some CompletionItemKind.Class
+                                        Detail =
+                                            tagHelpers |> List.map (snd >> _.TypeName) |> String.concat ", " |> Some })
+
+                            | AttributeName tagName ->
+                                let appliesTo (t: Razor.RazorTagHelperInScope) =
+                                    t.TagNames |> List.exists (fun name -> name = "*" || prefix + name = tagName)
+
+                                tagHelpers
+                                |> List.filter appliesTo
+                                |> List.collect (fun t -> t.Attributes |> List.map (fun a -> a, t))
+                                |> List.distinctBy (fun (a, _) -> a.Name)
+                                |> List.map (fun (a, t) ->
+                                    { CompletionItem.Create a.Name with
+                                        Kind = Some CompletionItemKind.Property
+                                        Detail =
+                                            a.PropertyName
+                                            |> Option.map (fun property -> t.TypeName + "." + property)
+                                            |> Option.orElse (Some t.TypeName) })
+
+                        return items |> Array.ofList |> Some
+        }
+
     let getCompletionsForCSharpDocument
         (p: CompletionParams)
         (context: RequestContext)
@@ -391,13 +503,31 @@ module Completion =
         (p: CompletionParams)
         : Async<LspResult<U2<CompletionItem array, CompletionList> option> * LspWorkspaceUpdate> =
         async {
-            let getCompletions =
-                if p.TextDocument.Uri.EndsWith ".cshtml" then
-                    getCompletionsForRazorDocument
-                else
-                    getCompletionsForCSharpDocument
+            let isRazorDocument = p.TextDocument.Uri.EndsWith ".cshtml"
 
-            match! getCompletions p context with
+            // `<` triggers completion of tag helper elements in .cshtml markup only
+            let triggeredByLessThan = p.Context |> Option.bind _.TriggerCharacter = Some "<"
+
+            let! csharpCompletions =
+                match isRazorDocument, triggeredByLessThan with
+                | _, true -> async.Return None
+                | true, false -> getCompletionsForRazorDocument p context
+                | false, false -> getCompletionsForCSharpDocument p context
+
+            match csharpCompletions with
+            | None when isRazorDocument ->
+                let! tagHelperItems = getTagHelperCompletionsForRazorDocument p context
+
+                return
+                    tagHelperItems
+                    |> Option.map (fun items ->
+                        { IsIncomplete = false
+                          Items = items
+                          ItemDefaults = None }
+                        |> U2.C2)
+                    |> LspResult.success,
+                    LspWorkspaceUpdate.Empty
+
             | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
             | Some(roslynCompletions, doc) ->
                 let toLspCompletionItemsWithCacheInfo (completions: Microsoft.CodeAnalysis.Completion.CompletionList) =

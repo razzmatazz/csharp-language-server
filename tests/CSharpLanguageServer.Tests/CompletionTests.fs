@@ -285,6 +285,88 @@ let ``completion works in cshtml files with each Razor SDK`` (sdkVersion: string
     // <p>@(Model.|)</p>
     Assert.That(completionLabelsAt 2u 11u, Does.Contain "Output")
 
+    // <env|: the tag helpers in scope are read differently per SDK; SDK 8 has none
+    if not (sdkVersion.StartsWith "8.") then
+        Assert.That(completionLabelsAt 3u 4u, Does.Contain "environment")
+
+[<Test>]
+let ``completion offers tag helper elements and attributes in cshtml markup`` () =
+    use client = rentFixture "razorProject"
+
+    use cshtmlFile = client.Open("Project/Views/Home/TagHelperCompletion.cshtml")
+
+    let completionAt line character (triggerCharacter: string option) =
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context =
+                triggerCharacter
+                |> Option.map (fun c ->
+                    { TriggerKind = CompletionTriggerKind.TriggerCharacter
+                      TriggerCharacter = Some c }) }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items
+        | _ -> [||]
+
+    let labelsAt line character =
+        completionAt line character None |> Array.map _.Label
+
+    // <env|
+    let elements = completionAt 1u 4u None
+    Assert.That(elements |> Array.map _.Label, Does.Contain "environment")
+    Assert.That(elements |> Array.map _.Label, Does.Contain "partial")
+
+    Assert.That(
+        elements
+        |> Array.tryFind (fun i -> i.Label = "environment")
+        |> Option.bind _.Detail,
+        Is.EqualTo(Some "Microsoft.AspNetCore.Mvc.TagHelpers.EnvironmentTagHelper")
+    )
+
+    // typing `<` itself
+    Assert.That(completionAt 1u 1u (Some "<") |> Array.map _.Label, Does.Contain "environment")
+
+    // <a href="#" |: AnchorTagHelper's attributes, not EnvironmentTagHelper's
+    let anchorAttributes = labelsAt 2u 12u
+    Assert.That(anchorAttributes, Does.Contain "asp-action")
+    Assert.That(anchorAttributes, Does.Contain "asp-route-")
+    Assert.That(anchorAttributes, Does.Not.Contain "include")
+
+    // <environment |
+    let environmentAttributes = labelsAt 3u 13u
+    Assert.That(environmentAttributes, Does.Contain "include")
+    Assert.That(environmentAttributes, Does.Contain "exclude")
+    Assert.That(environmentAttributes, Does.Not.Contain "asp-action")
+
+    // <a href="|#": an attribute value, not an attribute name
+    Assert.That(labelsAt 2u 9u, Is.Empty)
+
+[<Test>]
+let ``completion triggered by < does nothing in cs files`` () =
+    use client = rentFixture "genericProject"
+    use classFile = client.Open("Project/Class.cs")
+
+    let completionParams: CompletionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 4u; Character = 16u }
+          WorkDoneToken = None
+          PartialResultToken = None
+          Context =
+            Some
+                { TriggerKind = CompletionTriggerKind.TriggerCharacter
+                  TriggerCharacter = Some "<" } }
+
+    let completion: U2<CompletionItem array, CompletionList> option =
+        client.Request("textDocument/completion", completionParams)
+
+    Assert.That(completion, Is.EqualTo(None: U2<CompletionItem array, CompletionList> option))
+
 [<Test>]
 let ``completion works in tag helper asp-for values`` () =
     use client = rentFixture "razorProject"

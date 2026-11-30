@@ -415,6 +415,82 @@ let findRazorTagHelperUsages
             return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq
     }
 
+/// A tag helper attribute that can be written on an element: a bound attribute's name, or
+/// the prefix of an indexer like `asp-route-` (`IsPrefix`).
+type RazorTagHelperAttributeInScope =
+    { Name: string
+      IsPrefix: bool
+      PropertyName: string option }
+
+/// A tag helper in scope of a `.cshtml`: its class, the element names its rules match (`*`
+/// for any element), and the attributes it binds.
+type RazorTagHelperInScope =
+    { TypeName: string
+      TagNames: string list
+      Attributes: RazorTagHelperAttributeInScope list }
+
+/// The tag helpers in scope of `cshtmlPath` (after `@addTagHelper`, `@removeTagHelper` and the
+/// `_ViewImports.cshtml` chain), with the `@tagHelperPrefix` its tags need; `None` on SDK 8,
+/// whose generator has no code document.
+let tryGetRazorTagHelpersInScope
+    (project: Project)
+    (cshtmlPath: string)
+    : Async<(string * RazorTagHelperInScope list) option> =
+    async {
+        match! tryGetRazorCodeDocument project cshtmlPath with
+        | None -> return None
+        | Some codeDocument ->
+            match tryFindCodeDocumentAccessor "GetTagHelperContext" codeDocument with
+            | None -> return failwith "RazorCodeDocument.GetTagHelperContext was not found"
+            | Some getTagHelperContext ->
+                match getTagHelperContext () |> Option.ofObj with
+                | None -> return Some("", [])
+                | Some tagHelperContext ->
+                    let prefix = stringProperty "Prefix" tagHelperContext |> Option.defaultValue ""
+
+                    let attributesOf (boundAttribute: obj) =
+                        let propertyName =
+                            stringProperty "PropertyName" boundAttribute
+                            |> Option.orElseWith (fun () -> tryGetMetadata "Common.PropertyName" boundAttribute)
+
+                        [ stringProperty "Name" boundAttribute
+                          |> Option.map (fun name ->
+                              { Name = name
+                                IsPrefix = false
+                                PropertyName = propertyName })
+                          stringProperty "IndexerNamePrefix" boundAttribute
+                          |> Option.filter ((<>) "")
+                          |> Option.map (fun indexerPrefix ->
+                              { Name = indexerPrefix
+                                IsPrefix = true
+                                PropertyName = propertyName }) ]
+                        |> List.choose id
+
+                    // ImmutableArray until SDK 10.0.1xx, TagHelperCollection from 10.0.3xx
+                    let tagHelpers =
+                        tagHelperContext
+                        |> getPropertyValue "TagHelpers"
+                        |> enumerate
+                        |> Seq.map (fun descriptor ->
+                            { TypeName = tagHelperTypeName descriptor
+                              TagNames =
+                                descriptor
+                                |> getPropertyValue "TagMatchingRules"
+                                |> enumerate
+                                |> Seq.choose (stringProperty "TagName")
+                                |> Seq.distinct
+                                |> List.ofSeq
+                              Attributes =
+                                descriptor
+                                |> getPropertyValue "BoundAttributes"
+                                |> enumerate
+                                |> Seq.collect attributesOf
+                                |> List.ofSeq })
+                        |> List.ofSeq
+
+                    return Some(prefix, tagHelpers)
+    }
+
 let private symbolMetadataNameFormat =
     SymbolDisplayFormat.FullyQualifiedFormat.WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted)
 
