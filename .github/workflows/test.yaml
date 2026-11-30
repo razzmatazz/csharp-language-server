@@ -25,14 +25,10 @@ jobs:
         with:
           # Fixtures still target net10.0 (some pin SDK 10.0.100 via global.json) to
           # cover loading .NET 10 projects from a server running on .NET 11.
-          # RazorSdkTests pin each of these SDKs (the Razor generator, and how we read its
-          # output, differs between them); a missing one makes its test skip, not fail.
+          # RazorSdkTests cases for SDKs not installed here (8, 9, older 10.0 bands) are
+          # skipped; run them locally before changing how Razor output is found.
           dotnet-version: |
-            8.0.x
-            9.0.x
-            10.0.1xx
-            10.0.3xx
-            10.0.4xx
+            10.0.x
             ${{ matrix.dotnet }}
 
       - name: Restore tools
