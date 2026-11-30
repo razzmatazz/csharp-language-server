@@ -115,7 +115,7 @@ let testServerRegistersCapabilitiesWithTheClient () =
         serverCaps.CompletionProvider,
         Is.EqualTo(
             { WorkDoneProgress = None
-              TriggerCharacters = Some [| "."; "'" |]
+              TriggerCharacters = Some [| "."; "'"; "<" |]
               AllCommitCharacters = None
               ResolveProvider = Some true
               CompletionItem = None }

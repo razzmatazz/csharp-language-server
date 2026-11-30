@@ -305,8 +305,8 @@ Both off by default at first, since they override the client's own colouring the
 1. ~~**Spike**~~ Done; see "Spike results". Way 1 chosen.
 2. `Roslyn/Razor.fs`, with tests that fail loudly when an SDK renames something. Started: the
    generator lookup, `GetHintName`, and source mappings (`GetCSharpDocument` and the mappings
-   property in their SDK 9, 10 and 11 shapes), the tag-helper-rewritten syntax tree, and the
-   tag helpers bound to each element; the tag helpers in scope (for completion) are still to do.
+   property in their SDK 9, 10 and 11 shapes), the tag-helper-rewritten syntax tree, the tag
+   helpers bound to each element and the tag helpers in scope.
 3. Semantic tokens for `.cshtml`:
    - 3a. ~~C# through the source mappings~~ Done (SDK 9+; SDK 8 gets none).
    - 3b. ~~Razor and markup from the syntax tree~~ Done.
@@ -316,7 +316,9 @@ Both off by default at first, since they override the client's own colouring the
    - 6a. ~~Hover, definition, type definition, implementation, references and document
      highlight~~ Done: the symbol at a tag helper tag or bound attribute is its class or
      property; references and highlights add the tags and attributes bound to it.
-   - 6b. Completion of tag helper elements and attributes in scope.
+   - 6b. ~~Completion of tag helper elements and attributes in scope~~ Done: after `<` (also a
+     trigger character, ignored in `.cs`), and between a start tag's attributes, judged from
+     the text before the cursor since markup being typed is often incomplete.
 7. Typing and extras from Design 5.
 8. Inline JS colouring (Design 6).
 9. Inline CSS colouring (Design 6), with ExCSS's tokenizer.

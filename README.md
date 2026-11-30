@@ -156,6 +156,8 @@ editor's own highlighting, as is everything with SDK 8.
 Tag helper elements and attributes (`<environment>`, `asp-for`, ...) work like the C# class and
 property they stand for: hover, go to definition, type definition, implementation, and
 references and document highlight, which find their tags and attributes in `.cshtml` files.
+Completion offers the tag helper elements in scope after `<`, and inside a tag the attributes
+of the tag helpers that apply to it.
 
 # Clients
 
