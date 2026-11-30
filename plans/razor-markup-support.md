@@ -187,7 +187,7 @@ Where it maps nicely, after the new module exists:
 | Today | With the code document |
 |---|---|
 | ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), guessing only on SDK 8. `RazorSdkTests` covers SDK 8, 9, 10.0.1xx/3xx/4xx and 11, skipping ones not installed |
-| Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion | Map the position through source mappings |
+| ~~Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion~~ | Done: `Razor.tryMapRazorOffsetToGenerated`; the token scan stays for SDK 8 only, without the 10.0.400 narrowest-span workaround. The `.` patch is now only needed for `@Model.|`, where Razor leaves the trailing `.` out of the mapping |
 | The `.` patch and class renaming in `getCompletionsForRazorDocument` | Keep unless the mappings remove the need; check when moving |
 | `CS8019` suppression on `.cshtml` (`Diagnostic.fs`) | Drop diagnostics whose span has no source mapping, if that's what the suppression stands for |
 
@@ -304,7 +304,8 @@ Both off by default at first, since they override the client's own colouring the
 
 1. ~~**Spike**~~ Done; see "Spike results". Way 1 chosen.
 2. `Roslyn/Razor.fs`, with tests that fail loudly when an SDK renames something. Started: the
-   generator lookup and `GetHintName`; the code document accessors are still to do.
+   generator lookup, `GetHintName`, and source mappings (`GetCSharpDocument` and the mappings
+   property in their SDK 9, 10 and 11 shapes); the syntax tree and tag helpers are still to do.
 3. Semantic tokens for `.cshtml` (most visible; needs the tree and the mappings).
 4. Move existing code onto source mappings (table above), one piece at a time.
 5. HTML data; markup completion and hover.

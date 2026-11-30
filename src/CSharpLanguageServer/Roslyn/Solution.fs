@@ -814,41 +814,20 @@ let solutionFindSymbolForRazorDocumentPath solution cshtmlPath pos = async {
 
         let root = cshtmlTree.GetRoot()
 
-        // Roslyn's newer "range + character-offset" #line directive format (used by the
-        // Razor generator since SDK 10.0.400 / Roslyn 5.9) maps tokens that precede the
-        // offset threshold within a directive block (e.g. the "Write(" call wrapping a
-        // Razor expression) to the *entire* enclosing mapped span rather than a precise
-        // sub-range — only tokens at/after the offset (e.g. the expression itself) get an
-        // accurate per-character mapping. A plain "first token whose mapped span contains
-        // the position" search can therefore match an overly-broad outer token (like
-        // "Write") ahead of the precise inner token. Prefer the candidate with the
-        // narrowest mapped span instead, so the most specific match wins.
-        let token =
-            root.DescendantTokens()
-            |> Seq.choose (fun t ->
-                let span = cshtmlTree.GetMappedLineSpan(t.Span)
+        let! ct = Async.CancellationToken
 
-                if
-                    span.Path = cshtmlPath
-                    && span.StartLinePosition.Line <= (int pos.Line)
-                    && span.EndLinePosition.Line >= (int pos.Line)
-                    && span.StartLinePosition.Character <= (int pos.Character)
-                    && span.EndLinePosition.Character > (int pos.Character)
-                then
-                    Some(t, span)
-                else
-                    None)
-            |> Seq.sortBy (fun (_, span) ->
-                (span.EndLinePosition.Line - span.StartLinePosition.Line,
-                 span.EndLinePosition.Character - span.StartLinePosition.Character))
-            |> Seq.tryHead
-            |> Option.map fst
+        match project.AdditionalDocuments |> Seq.tryFind (fun d -> d.FilePath = cshtmlPath) with
+        | None -> return None
+        | Some cshtmlDocument ->
+            let! cshtmlText = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+            let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath cshtmlText cshtmlTree
 
-        let symbol =
-            token
-            |> Option.bind (fun x -> x.Parent |> Option.ofObj)
-            |> Option.map (fun parentToken -> model.GetSymbolInfo(parentToken))
-            |> Option.bind (fun x -> x.Symbol |> Option.ofObj)
+            let symbol =
+                Position.toRoslynPosition cshtmlText.Lines pos
+                |> mapOffset
+                |> Option.map root.FindToken
+                |> Option.bind (fun token -> token.Parent |> Option.ofObj)
+                |> Option.bind (fun node -> model.GetSymbolInfo(node).Symbol |> Option.ofObj)
 
-        return symbol |> Option.map (fun sym -> (sym, project, None))
+            return symbol |> Option.map (fun sym -> (sym, project, None))
 }
