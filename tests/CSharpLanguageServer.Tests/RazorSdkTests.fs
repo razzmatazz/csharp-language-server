@@ -176,3 +176,90 @@ let ``pull diagnostics in cshtml file with SDK list only the file's own``
         Assert.That(diagnostic.Range.Start.Line, Is.EqualTo(1))
         Assert.That(diagnostic.Range.Start.Character, Is.EqualTo(7))
     | diagnostics -> failwithf "one CS1061 diagnostic was expected, got %A" diagnostics
+
+[<TestCase("8.0.100", "latestFeature", "net8.0")>]
+[<TestCase("9.0.100", "latestFeature", "net9.0")>]
+[<TestCase("10.0.100", "latestPatch", "net10.0")>]
+[<TestCase("10.0.300", "latestPatch", "net10.0")>]
+[<TestCase("10.0.400", "latestPatch", "net10.0")>]
+[<TestCase("11.0.100", "latestFeature", "net11.0")>]
+let ``semantic tokens in cshtml file with SDK`` (sdkVersion: string, rollForward: string, tfm: string) =
+    if not (sdkInstalled sdkVersion rollForward) then
+        Assert.Ignore(sprintf "no .NET SDK %s (%s) installed" sdkVersion rollForward)
+
+    use client =
+        activateFixtureExt
+            "razorMultiSdkProject"
+            defaultClientProfile
+            (patchFixtureWithSdk sdkVersion rollForward tfm)
+            id
+
+    let legend =
+        match client.GetState().ServerCapabilities |> Option.bind _.SemanticTokensProvider with
+        | Some(U2.C1 options) -> options.Legend
+        | other -> failwithf "static semantic tokens capability was expected, got %A" other
+
+    use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
+
+    Thread.Sleep(250)
+
+    let semanticTokensParams: SemanticTokensParams =
+        { PartialResultToken = None
+          WorkDoneToken = None
+          TextDocument = { Uri = indexCshtmlFile.Uri } }
+
+    let semanticTokens: SemanticTokens option =
+        client.Request("textDocument/semanticTokens/full", semanticTokensParams)
+
+    let tokens =
+        semanticTokens
+        |> Option.map (SemanticTokenTests.decodeSemanticToken legend)
+        |> Option.defaultValue [||]
+        |> Array.map (fun t -> t.Line, t.StartChar, t.Length, t.TokenType)
+
+    if sdkVersion.StartsWith "8." then
+        // SDK 8's Razor generator has no source mappings: no tokens, the client's own colours stay
+        Assert.That(tokens, Is.Empty)
+    else
+        // @model Project.Models.IndexViewModel
+        // @Model.Output
+        Assert.That(
+            tokens,
+            Is.EqualTo<(uint32 * uint32 * uint32 * string) array>(
+                [| (0u, 7u, 7u, "namespace")
+                   (0u, 14u, 1u, "operator")
+                   (0u, 15u, 6u, "namespace")
+                   (0u, 21u, 1u, "operator")
+                   (0u, 22u, 14u, "class")
+                   (1u, 1u, 5u, "property")
+                   (1u, 6u, 1u, "operator")
+                   (1u, 7u, 6u, "property") |]
+            )
+        )
+
+        // a range request returns the tokens in that range only
+        let semanticTokensRangeParams: SemanticTokensRangeParams =
+            { PartialResultToken = None
+              WorkDoneToken = None
+              TextDocument = { Uri = indexCshtmlFile.Uri }
+              Range =
+                { Start = { Line = 1u; Character = 0u }
+                  End = { Line = 1u; Character = 13u } } }
+
+        let rangeSemanticTokens: SemanticTokens option =
+            client.Request("textDocument/semanticTokens/range", semanticTokensRangeParams)
+
+        let rangeTokens =
+            rangeSemanticTokens
+            |> Option.map (SemanticTokenTests.decodeSemanticToken legend)
+            |> Option.defaultValue [||]
+            |> Array.map (fun t -> t.Line, t.StartChar, t.Length, t.TokenType)
+
+        Assert.That(
+            rangeTokens,
+            Is.EqualTo<(uint32 * uint32 * uint32 * string) array>(
+                [| (1u, 1u, 5u, "property")
+                   (1u, 6u, 1u, "operator")
+                   (1u, 7u, 6u, "property") |]
+            )
+        )

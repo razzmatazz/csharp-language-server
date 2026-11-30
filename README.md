@@ -148,6 +148,9 @@ This can be enabled via the `csharp.useMetadataUris` configuration setting, the
 Can be enabled via the `csharp.razorSupport` configuration setting or by passing
 the `--features razor-support` CLI flag.
 
+The C# in `.cshtml` files gets semantic tokens when the project is built by .NET SDK 9
+or later; with SDK 8 the editor's own highlighting applies.
+
 # Clients
 
 `csharp-ls` implements the standard LSP protocol to interact with your editor.

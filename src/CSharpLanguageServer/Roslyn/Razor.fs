@@ -194,6 +194,27 @@ let getRazorOffsetMapper
                         t.Span.Start + (linePos.Character - span.StartLinePosition.Character))
     }
 
+/// A function mapping a span of the generated C# back to `cshtmlPath`, for spans that lie
+/// within a source mapping; `None` on SDK 8, whose generator has no code document.
+let tryGetRazorGeneratedSpanMapper
+    (project: Project)
+    (cshtmlPath: string)
+    : Async<(TextSpan -> TextSpan option) option> =
+    async {
+        match! tryGetRazorSourceMappings project cshtmlPath with
+        | None -> return None
+        | Some mappings ->
+            return
+                Some(fun generatedSpan ->
+                    mappings
+                    |> List.tryFind (fun m -> m.GeneratedSpan.Contains generatedSpan)
+                    |> Option.map (fun m ->
+                        TextSpan(
+                            m.OriginalSpan.Start + (generatedSpan.Start - m.GeneratedSpan.Start),
+                            generatedSpan.Length
+                        )))
+    }
+
 /// Hint names the Razor generator may have used for `cshtmlPath`, derived from its
 /// project-relative path: flat (`Views_Test_Index_cshtml.g.cs`, SDK 8 to 10.0.1xx) or
 /// hierarchical (`Views/Test/Index_cshtml.g.cs`, from 10.0.3xx).
