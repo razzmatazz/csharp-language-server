@@ -11,6 +11,7 @@ open Microsoft.CodeAnalysis.Text
 
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Util
+open CSharpLanguageServer.Roslyn
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
@@ -135,18 +136,59 @@ module SemanticTokens =
         let deltaChar = if deltaLine = 0u then cChar - pChar else cChar
         (deltaLine, deltaChar, cLen, cToken, cModifiers)
 
-    let private getSemanticTokensRange
-        (context: RequestContext)
+    /// Classified spans of a .cshtml's C#: the generated document's, carried back through the
+    /// Razor source mappings.  None on SDK 8, whose generator has no mappings to give.
+    let private getRazorClassifiedSpans
+        (wf: LspWorkspaceFolder)
         (uri: string)
         (range: Range option)
-        : AsyncLspResult<SemanticTokens option> =
+        : Async<(SourceText * ClassifiedSpan list) option> =
         async {
-            let! wf, _ = context.LoadWorkspaceFolder(uri)
+            let cshtmlDocument =
+                workspaceFolderUriToPath uri wf
+                |> Option.bind (fun cshtmlPath ->
+                    workspaceFolderAdditionalTextDocumentForPath cshtmlPath wf
+                    |> Option.map (fun d -> cshtmlPath, d))
 
-            let docMaybe = wf |> Option.bind (workspaceFolderDocument AnyDocument uri)
+            match cshtmlDocument with
+            | None -> return None
+            | Some(cshtmlPath, cshtmlDocument) ->
+                let! ct = Async.CancellationToken
+                let! generatedDocument = Razor.tryGetRazorGeneratedDocument cshtmlDocument.Project cshtmlPath
+                let! mapSpan = Razor.tryGetRazorGeneratedSpanMapper cshtmlDocument.Project cshtmlPath
 
-            match docMaybe with
-            | None -> return None |> LspResult.success
+                match generatedDocument, mapSpan with
+                | Some generatedDocument, Some mapSpan ->
+                    let! cshtmlText = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+                    let! generatedText = generatedDocument.GetTextAsync(ct) |> Async.AwaitTask
+
+                    let! generatedSpans =
+                        Classifier.GetClassifiedSpansAsync(generatedDocument, TextSpan(0, generatedText.Length), ct)
+                        |> Async.AwaitTask
+
+                    let rangeSpan = range |> Option.map (Range.toTextSpan cshtmlText.Lines)
+
+                    let spans =
+                        generatedSpans
+                        |> Seq.choose (fun s ->
+                            mapSpan s.TextSpan
+                            |> Option.map (fun span -> ClassifiedSpan(s.ClassificationType, span)))
+                        |> Seq.filter (fun s -> rangeSpan |> Option.forall (fun r -> r.OverlapsWith s.TextSpan))
+                        |> Seq.sortBy _.TextSpan.Start
+                        |> List.ofSeq
+
+                    return Some(cshtmlText, spans)
+
+                | _ -> return None
+        }
+
+    let private getClassifiedSpans
+        (wf: LspWorkspaceFolder)
+        (uri: string)
+        (range: Range option)
+        : Async<(SourceText * ClassifiedSpan list) option> =
+        async {
+            match workspaceFolderDocument AnyDocument uri wf with
             | Some doc ->
                 let! ct = Async.CancellationToken
                 let! sourceText = doc.GetTextAsync(ct) |> Async.AwaitTask
@@ -157,7 +199,30 @@ module SemanticTokens =
                     |> Option.defaultValue (TextSpan(0, sourceText.Length))
 
                 let! spans = Classifier.GetClassifiedSpansAsync(doc, textSpan, ct) |> Async.AwaitTask
+                return Some(sourceText, List.ofSeq spans)
 
+            | None when uri.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase) ->
+                return! getRazorClassifiedSpans wf uri range
+
+            | None -> return None
+        }
+
+    let private getSemanticTokensRange
+        (context: RequestContext)
+        (uri: string)
+        (range: Range option)
+        : AsyncLspResult<SemanticTokens option> =
+        async {
+            let! wf, _ = context.LoadWorkspaceFolder(uri)
+
+            let! classifiedSpans =
+                match wf with
+                | Some wf -> getClassifiedSpans wf uri range
+                | None -> async.Return None
+
+            match classifiedSpans with
+            | None -> return None |> LspResult.success
+            | Some(sourceText, spans) ->
                 let tokens =
                     spans
                     |> Seq.groupBy (fun span -> span.TextSpan)
@@ -203,7 +268,7 @@ module SemanticTokens =
 
             Some(U2.C1 semanticTokensOptions)
 
-    let registration (_config: CSharpConfiguration) (cc: ClientCapabilities) : Registration option =
+    let registration (config: CSharpConfiguration) (cc: ClientCapabilities) : Registration option =
         match dynamicRegistration cc with
         | false -> None
         | true ->
@@ -215,7 +280,7 @@ module SemanticTokens =
                   Full = Some(U2.C1 true)
                   Id = None
                   WorkDoneProgress = None
-                  DocumentSelector = documentSelectorForCSharpDocuments |> Some }
+                  DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some }
 
             Some
                 { Id = Guid.NewGuid() |> string
