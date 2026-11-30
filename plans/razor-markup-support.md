@@ -188,8 +188,8 @@ Where it maps nicely, after the new module exists:
 |---|---|
 | ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), guessing only on SDK 8. `RazorSdkTests` covers SDK 8, 9, 10.0.1xx/3xx/4xx and 11, skipping ones not installed |
 | ~~Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion~~ | Done: `Razor.tryMapRazorOffsetToGenerated`; the token scan stays for SDK 8 only, without the 10.0.400 narrowest-span workaround. The `.` patch is now only needed for `@Model.|`, where Razor leaves the trailing `.` out of the mapping |
-| The `.` patch and class renaming in `getCompletionsForRazorDocument` | Keep unless the mappings remove the need; check when moving |
-| `CS8019` suppression on `.cshtml` (`Diagnostic.fs`) | Drop diagnostics whose span has no source mapping, if that's what the suppression stands for |
+| The `.` patch and class renaming in `getCompletionsForRazorDocument` | Kept. The `.` patch is one rule for all SDKs now (see above); the class renaming stays, since the completion copy sits next to the generator's output whatever the mappings say |
+| ~~`CS8019` suppression on `.cshtml` (`Diagnostic.fs`)~~ | Done, through #line rather than source mappings: pull diagnostics keep only those mapped to the `.cshtml` itself, as push diagnostics already did. Works on SDK 8 too, and drops any other boilerplate or `_ViewImports.cshtml` diagnostic, not just CS8019 |
 
 Each move is a separate step with the existing Razor tests as the guard. If a move doesn't
 simplify the code, skip it.

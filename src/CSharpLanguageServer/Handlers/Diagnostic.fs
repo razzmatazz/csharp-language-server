@@ -61,11 +61,12 @@ module Diagnostic =
         return sprintf "%s/%b" (string version) analyzersEnabled
     }
 
-    let private diagnosticIsToBeListed (uri: string) (d: Microsoft.CodeAnalysis.Diagnostic) =
+    let private diagnosticIsToBeListed (uri: string) (_: Diagnostic, diagnosticUri: string) =
         if uri.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase) then
-            // CS8019 (Unnecessary using directive) has no correct line-mapping on .cshtml
-            // files and appears out of place there; suppress it
-            d.Id <> "CS8019"
+            // A .cshtml's diagnostics come from its generated C#: only those #line maps back
+            // to the file are the user's.  The rest are in the generator's own code (e.g.
+            // CS8019 on its default usings) or in another file, like _ViewImports.cshtml.
+            diagnosticUri = uri
         else
             true
 
@@ -110,8 +111,8 @@ module Diagnostic =
 
                     let diagnostics =
                         allDiags
-                        |> Seq.filter (diagnosticIsToBeListed p.TextDocument.Uri)
                         |> Seq.map (Diagnostic.fromRoslynDiagnostic wfPathToUri)
+                        |> Seq.filter (diagnosticIsToBeListed p.TextDocument.Uri)
                         |> Seq.map fst
                         |> Array.ofSeq
 
@@ -212,9 +213,6 @@ module Diagnostic =
                             |> Seq.filter (fun d ->
                                 let path = d.Location.GetMappedLineSpan().Path
                                 not (sourceGeneratedFilePaths.Contains(path)) && not (isUnderObjDir path))
-                            |> Seq.filter (fun d ->
-                                let uri = d.Location.GetMappedLineSpan().Path |> pathToUri
-                                diagnosticIsToBeListed uri d)
                             |> Seq.map (Diagnostic.fromRoslynDiagnostic pathToUri)
                             |> Seq.groupBy snd
                             |> Map.ofSeq

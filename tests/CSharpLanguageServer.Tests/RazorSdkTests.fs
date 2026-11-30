@@ -127,3 +127,52 @@ let ``completion works in cshtml file with SDK`` (sdkVersion: string, rollForwar
 
     // <p>@(Model.|)</p>
     Assert.That(completionLabelsAt 2u 11u, Does.Contain "Output")
+
+[<TestCase("8.0.100", "latestFeature", "net8.0")>]
+[<TestCase("9.0.100", "latestFeature", "net9.0")>]
+[<TestCase("10.0.100", "latestPatch", "net10.0")>]
+[<TestCase("10.0.300", "latestPatch", "net10.0")>]
+[<TestCase("10.0.400", "latestPatch", "net10.0")>]
+[<TestCase("11.0.100", "latestFeature", "net11.0")>]
+let ``pull diagnostics in cshtml file with SDK list only the file's own``
+    (sdkVersion: string, rollForward: string, tfm: string)
+    =
+    if not (sdkInstalled sdkVersion rollForward) then
+        Assert.Ignore(sprintf "no .NET SDK %s (%s) installed" sdkVersion rollForward)
+
+    use client =
+        activateFixtureExt
+            "razorMultiSdkProject"
+            defaultClientProfile
+            (patchFixtureWithSdk sdkVersion rollForward tfm)
+            id
+
+    let diagnosticsFor (cshtmlFile: LspDocumentHandle) =
+        let diagnosticParams: DocumentDiagnosticParams =
+            { WorkDoneToken = None
+              PartialResultToken = None
+              TextDocument = { Uri = cshtmlFile.Uri }
+              Identifier = None
+              PreviousResultId = None }
+
+        let report: DocumentDiagnosticReport option =
+            client.Request("textDocument/diagnostic", diagnosticParams)
+
+        match report with
+        | Some(U2.C1 report) -> report.Items
+        | _ -> failwithf "Some (U2.C1 report) was expected, got %A" report
+
+    use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
+    use withErrorsCshtmlFile = client.Open("Project/Views/Home/WithErrors.cshtml")
+
+    Thread.Sleep(250)
+
+    // none from the generator's own code, like CS8019 on its default usings
+    Assert.That(diagnosticsFor indexCshtmlFile, Is.Empty)
+
+    match diagnosticsFor withErrorsCshtmlFile with
+    | [| diagnostic |] ->
+        Assert.That(diagnostic.Code, Is.EqualTo(Some(U2<int, string>.C2 "CS1061")))
+        Assert.That(diagnostic.Range.Start.Line, Is.EqualTo(1))
+        Assert.That(diagnostic.Range.Start.Character, Is.EqualTo(7))
+    | diagnostics -> failwithf "one CS1061 diagnostic was expected, got %A" diagnostics
