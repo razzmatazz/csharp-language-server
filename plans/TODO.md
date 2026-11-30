@@ -2,6 +2,14 @@
 
 ## Bump Microsoft.Build.Locator version
 
+## Razor markup support
+
+See `plans/razor-markup-support.md` for the full plan: Razor directives and tag helpers,
+HTML completion and hover, and semantic tokens for `.cshtml`, built on the Razor compiler's
+`RazorCodeDocument` (in-process, via reflection), moving existing Razor code onto it.
+
+---
+
 ## Test performance improvements
 
 See `plans/test-performance-improvements.md` for the full plan.

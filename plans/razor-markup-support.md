@@ -1,0 +1,325 @@
+# Razor Markup Support
+
+Make `.cshtml` editing cover more than the C# inside it:
+
+1. **Razor constructs:** directives (`@page`, `@model`, `@inject`, `@section`, ...), Razor
+   comments (`@* *@`), and tag helpers (`<partial>`, `<environment>`, `asp-for`,
+   `asp-page`, `<vc:*>` view components, custom ones from `@addTagHelper`).
+2. **HTML:** completion and hover for elements, attributes, attribute values and comments.
+3. **Highlighting:** semantic tokens for `.cshtml`: C# coloured as in `.cs` files, plus
+   Razor and tag helper constructs, and later inline JavaScript and CSS.
+
+Along the way, move the existing custom Razor code onto the Razor compiler's own data
+where it maps cleanly.
+
+All of it stays behind `razorSupport`.
+
+---
+
+## Today
+
+With `razorSupport`, `.cshtml` files are `AdditionalDocument`s. Every feature goes through
+the Razor source generator's output:
+
+- `solutionGetRazorDocumentForPath` (`Roslyn/Solution.fs`) finds the generated tree by
+  guessing its hint name, in two layouts that differ between SDKs;
+- positions map through the generated tree's `#line` directives (`GetMappedLineSpan`), and
+  handlers scan every token to find the one at the cursor;
+- completion copies the generated document, patches in a missing `.` and renames classes
+  (`getCompletionsForRazorDocument`);
+- outside C#, completion finds no mapped token and returns nothing;
+- semantic tokens are registered for `documentSelectorForCSharpDocuments` only, so
+  `.cshtml` gets none;
+- completion triggers are `.` and `'`.
+
+---
+
+## Approach: Razor's compiler, in-process, through reflection
+
+Use Microsoft's Razor code rather than writing our own, but keep it in-process: no
+helper processes, no second server, none of the remote-host machinery Roslyn's Razor
+cohosting uses. Internal types are fine to reach by reflection; the tests catch breakage
+when an SDK changes them.
+
+The code is already loaded. Roslyn's analyzer loader loads the SDK's Razor source
+generator (`Sdks/Microsoft.NET.Sdk.Razor/source-generators/Microsoft.CodeAnalysis.Razor.Compiler.dll`)
+into our process for each Razor project, so its version always matches the project's SDK.
+Checked against SDK 11.0.100 and Roslyn 5.12.0:
+
+- The generator calls `RegisterHostOutput` with a `RazorGeneratorResult`, which has a
+  `GetCodeDocument` method. That's how Roslyn's cohosting gets the `RazorCodeDocument` for
+  a file without parsing it again. `GeneratorRunResult.HostOutputs` is public. The
+  Workspaces API doesn't give out a project's run result, and `RazorGeneratorResult` is
+  internal.
+- Public: `RazorProjectEngine`, `RazorCodeDocument`, `RazorSyntaxTree`,
+  `TagHelperDescriptor`, `TagHelperCollection`, `SourceMapping`.
+- Internal (`InternalsVisibleTo` Microsoft's Razor tooling only): the syntax node classes
+  (`MarkupStartTagSyntax`, tag helper element nodes), classified and tag helper spans, the
+  HTML document, tag helper descriptor providers.
+
+Ways to get a `RazorCodeDocument`. The spike chose the first; see "Spike results":
+
+1. **The run result Roslyn already has.** Call the internal
+   `Project.GetSourceGeneratorRunResultAsync`, take the Razor generator's `HostOutputs`,
+   and call `GetCodeDocument` on the result. No extra work: it's the same run that produces
+   the generated C# we use today.
+2. **Our own generator driver** for the Razor generator only, kept per project and updated
+   incrementally. Public API up to `HostOutputs`; runs the generator a second time.
+3. **`RazorProjectEngine` directly**, configured as the generator configures it. Most
+   setup to copy, and drift from the generator's own settings.
+
+All reflection lives in one module, `Razor/RazorCompiler.fs`, which turns Razor's types
+into small F# records the handlers use. Nothing else touches Razor types, so an SDK change
+means fixing one file.
+
+### Spike results (2026-11-30)
+
+A scratch console app (outside the repo) referenced `CSharpLanguageServer.fsproj` for
+`initializeMSBuild` and `CSharpLspHostServices`. It opened a copy of `aspnetProject` with an
+added `Views/Test/MarkupTests.cshtml`: `@model`, `@inject`, `@{ }`, `@*  *@`, `<!-- -->`,
+`<a asp-controller asp-action asp-route-id>`, `<input asp-for>`, `<partial>`,
+`<environment>`, `@for` with markup inside, `@Model.Output`, `@section Scripts`. It ran on
+SDKs 10.0.101, 10.0.301, 10.0.404 and 11.0.100 (pinned by `global.json`), with Roslyn 5.12.0.
+
+**Way 1 works on all four SDKs.**
+
+- `Project.GetSourceGeneratorRunResultAsync(CancellationToken)` is internal and returns a
+  `ValueTask<GeneratorDriverRunResult>`. After `GetCompilationAsync` it returns in about
+  2 ms, since Roslyn has it cached. The Workspaces API has no public route to it, and
+  `Microsoft.CodeAnalysis.ExternalAccess.Razor` on NuGet is a 2022 build pinned to Roslyn
+  4.3, so reflection it is.
+- `RazorSourceGenerator`'s `HostOutputs` has one entry, `"RazorGeneratorResult"`, of the
+  internal type `Microsoft.NET.Sdk.Razor.SourceGenerators.RazorGeneratorResult`, with
+  `TagHelpers`, `GetCodeDocument(physicalPath)`, `GetHintName(physicalPath)` and
+  `GetFilePath(hintName)`. These have the same names on all four SDKs.
+- The hint name is `Views_Test_MarkupTests_cshtml.g.cs` on 10.0.101 and
+  `Views/Test/MarkupTests_cshtml.g.cs` from 10.0.301; `GetFilePath` round-trips both.
+  That replaces the guessing in `solutionGetRazorDocumentForPath`.
+- The code document's C# text is identical to the generated source Roslyn holds, so its
+  mappings apply directly to the documents we already use.
+
+**What the code document holds**, the same on all four SDKs:
+
+- 23 tag helpers in scope for the view (281–288 in the project), each a
+  `TagHelperDescriptor` with `Name`, `TypeName`, `AssemblyName`, `TagMatchingRules`,
+  `BoundAttributes` (name, `TypeName`), `AllowedChildTags`, `TagOutputHint`.
+  `Documentation` is empty for all of them, built-in and bound attributes alike: the
+  generator doesn't collect XML docs. Hover gets docs from the Roslyn symbol for
+  `TypeName` instead, with `DocumentationUtil`.
+- The tag-helper-rewritten syntax tree has distinct node kinds for everything the plan
+  needs: `RazorDirective` (`RazorMetaCode` keyword + `CSharpCodeBlock`), `RazorComment`,
+  `MarkupCommentBlock`, `MarkupElement`/`MarkupStartTag`/`MarkupAttributeBlock`,
+  `MarkupTagHelperElement`/`MarkupTagHelperStartTag`/`MarkupTagHelperAttribute`/
+  `MarkupTagHelperAttributeValue`, `CSharpTransition`, `CSharpStatementLiteral`,
+  `CSharpExpressionLiteral`. `asp-for="Output"`'s value is a `CSharpExpressionLiteral`;
+  `asp-controller`'s is plain markup. Nodes have `Kind`, `Span` (`Start`, `Length`) and
+  `ChildNodes()`.
+- `<script>` and `<style>` bodies are plain text in the tree: Razor doesn't parse JS or CSS.
+- 9 source mappings for the view, each an exact `OriginalSpan` → `GeneratedSpan`
+  (`AbsoluteIndex`, `Length`): the `@model` type, `@inject` type and name, the `@{ }` body,
+  `asp-for`'s `Output`, the `@for` header, `@i`, the closing `}`, and `Model.Output`. Markup
+  and tag helper attributes other than `asp-for` have none.
+
+**Accessor names that differ between SDKs** (`RazorCodeDocument` / `RazorCSharpDocument`):
+
+| | 10.0.1xx | 10.0.3xx | 10.0.4xx | 11.0.1xx |
+|---|---|---|---|---|
+| Tree before tag helper rewrite | `GetPreTagHelperSyntaxTree` | same | `GetSyntaxTree` | same |
+| Tree after tag helper rewrite | `GetSyntaxTree` | same | `GetTagHelperRewrittenSyntaxTree` | same |
+| C# document | `GetCSharpDocument()` | same | same | `GetCSharpDocument(declarationDocument)` |
+| Mappings | `SourceMappings` | `SourceMappingsSortedByOriginal` | same | same |
+
+`GetSyntaxTree` means the opposite tree before and after 10.0.4xx, so the module must pick
+by which methods exist, not by name alone. `GetTagHelperContext` and `GetHintName` are
+stable. This is the breakage `RazorCompiler.fs`'s tests should catch.
+
+**Timing** (M-series Mac, all SDKs within ~20%): first compilation of the project
+1.1–1.5 s. After a one-line edit to the view, compilation plus code document 40–55 ms. On
+an 80 KB view (the body repeated 200 times), each edit costs 490–620 ms, because Razor
+regenerates the whole file. That's acceptable; it's the cost csharp-ls already pays today
+for the generated C#.
+
+**Not checked yet:** completion inside `asp-for` through the mapping (the mapping exists);
+whether the `.` patch in `getCompletionsForRazorDocument` is still needed; `.razor` files.
+
+### Roslyn's own Razor support and HTML
+
+Roslyn's Razor server (cohosting, as in VS Code) doesn't do HTML itself. It sends the
+client an HTML projection of the file, and the client's HTML language server answers HTML
+completion, hover and formatting; JS and CSS inside `<script>`/`<style>` are coloured by
+the client's grammar, not by Roslyn. Its semantic tokens do cover Razor, C# and markup
+tags and attributes. This is from VS Code's setup, not tested here. The compiler tree
+above agrees: no JS or CSS. csharp-ls starts the same way, leaving inline JS and CSS to
+the client (`web-mode` in Emacs), and colours both itself later (Design 6).
+
+### NuGet libraries (checked 2026-11-30)
+
+| Need | Package | Verdict |
+|---|---|---|
+| JS tokens in `<script>` | **Acornima** 1.9.2 (BSD-3) | Use. Pure .NET JS parser with exact token positions, the successor to Esprima from the same authors, used by Jint. No native dependencies |
+| | Esprima 3.0.6 | Superseded by Acornima |
+| | NUglify 1.24.0 (BSD-2) | Parses JS and CSS with positions, but its AST is shaped for minifying |
+| CSS in `<style>` / `style=""` | **ExCSS** 4.3.2 (MIT) | Use its tokenizer, by reflection. 360 KB, no dependencies. See "CSS library check" |
+| | AngleSharp.Css 1.6.0 (MIT) | Tokenizer as good, but 1.3 MB plus AngleSharp (1.6 MB) for the same result |
+| Everything via VS Code's grammars (HTML, JS, CSS, Razor) | TextMateSharp 2.0.5 (MIT) | Rejected: depends on Onigwrap, a native regex library per platform, inside a `dotnet tool` |
+| HTML parsing | AngleSharp 1.11.0, HtmlAgilityPack 1.13.1 | Not needed: the Razor tree has elements, attributes and comments with spans |
+| HTML completion data (elements, attributes, values, descriptions) | none found | AngleSharp has name constants only; Visual Studio's HTML schema isn't on NuGet or redistributable. Use `@vscode/web-custom-data` (Design 1) |
+
+### What the code document gives us
+
+- **Syntax tree** with markup, Razor and C# nodes: what kind of text the cursor is in,
+  element and attribute names, tag helper elements and their bound attributes. Replaces
+  writing our own HTML tokenizer.
+- **Tag helper context:** every descriptor in scope for the file, after
+  `@addTagHelper`/`@removeTagHelper`/`@tagHelperPrefix` and the `_ViewImports.cshtml`
+  chain, with bound attributes and required attributes. Replaces reimplementing tag
+  helper discovery. Documentation is empty here; see "Spike results".
+- **Source mappings** between the `.cshtml` and the generated C#: exact span-to-span maps,
+  rather than `#line` directives and token scans.
+- **Generated hint name** (`GetHintName`, and `GetFilePath` back), so we stop guessing it.
+
+### Moving existing code onto it
+
+Where it maps nicely, after the new module exists:
+
+| Today | With the code document |
+|---|---|
+| Hint-name guessing in `solutionGetRazorDocumentForPath` | Look up the generated document by the path the code document reports |
+| Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion | Map the position through source mappings |
+| The `.` patch and class renaming in `getCompletionsForRazorDocument` | Keep unless the mappings remove the need; check when moving |
+| `CS8019` suppression on `.cshtml` (`Diagnostic.fs`) | Drop diagnostics whose span has no source mapping, if that's what the suppression stands for |
+
+Each move is a separate step with the existing Razor tests as the guard. If a move doesn't
+simplify the code, skip it.
+
+---
+
+## Design
+
+### 1. HTML data
+
+Razor knows HTML syntax but has no element or attribute catalogue (VS Code gets that from
+its HTML server), and no NuGet package has one. Embed `@vscode/web-custom-data`'s HTML5 elements, attributes and value
+sets with descriptions (MIT) as a resource, with a script to regenerate it.
+
+### 2. Completion
+
+`Completion.fs`'s Razor path asks the syntax tree what the cursor is in:
+
+- **C#:** the current code;
+- **after `@`** outside C#: directives and keywords;
+- **after `<` / `</`:** elements, tag helper elements in scope, the open element to close;
+- **attribute name:** global attributes, the element's own, bound tag helper attributes
+  that apply to it;
+- **attribute value:** the value set; for a `ModelExpression` property (`asp-for`), C#
+  members through the existing path;
+- **comments and text:** nothing.
+
+Add `<` and `@` to the trigger characters. They're registered for `.cs` too, where `<`
+fires after generic names, so check `.cs` completion doesn't get noisy.
+
+### 3. Hover and definition
+
+Hover on an element, attribute or directive shows its description. On a tag helper, it
+shows the XML docs of the descriptor's `TypeName` and property, looked up through
+Roslyn, since descriptors carry none. Go-to-definition on a tag helper element or
+attribute goes to its type or property (the descriptor names them), including metadata
+(`csharp:/`) sources.
+
+### 4. Semantic tokens
+
+Register `.cshtml` too (`documentSelectorForCSharpAndRazorDocuments`), and handle it when
+the client doesn't do dynamic registration (Emacs's eglot), since the static capability
+then covers every file:
+
+- **C#:** classify the generated document with Roslyn's `Classifier` as for `.cs`, and
+  carry the spans back through source mappings;
+- **markup and Razor:** from the syntax tree, with token types added to the legend and
+  named as VS Code's Razor extension names them (`razorTagHelperElement`,
+  `razorTagHelperAttribute`, `razorDirective`, `razorTransition`, `markupElement`,
+  `markupAttribute`, `markupComment`, ...). Clients that don't know a type ignore it.
+
+Range requests filter the same result. `<script>` and `<style>` bodies get no tokens until
+Design 6, so the client's own colours show there.
+
+### 5. Typing and smaller extras
+
+- `textDocument/onTypeFormatting` on `>`: insert the closing tag after a start tag, using
+  the tree to skip void elements and tags already closed. Eglot calls it on the trigger
+  characters the server registers;
+- `textDocument/linkedEditingRange` on an element name: rename start and end tags together;
+- folding ranges for elements and `@{ }` blocks;
+- document highlight on matching tags.
+
+Quotes after `=` stay client-side.
+
+### 6. Inline JavaScript and CSS colouring, later
+
+Take `<script>` bodies (without `src`, or with a JS `type`) from the Razor tree, tokenize
+them with Acornima, and emit semantic tokens with standard types (`keyword`, `string`,
+`number`, `variable`, `function`, `comment`). Razor expressions inside a script break
+the JS; tokenize only the runs between them and give up quietly on parse errors.
+
+CSS the same way: `<style>` bodies and `style=""` attribute values, with tokens for
+selectors, properties, values, numbers and units, strings and comments (standard types
+where they fit: `class`, `property`, `string`, `number`, `comment`, `keyword`).
+
+#### CSS library check (2026-11-30)
+
+Run in a scratch `dotnet fsi` script on a sample with a compound selector, a hex colour,
+dimensions, a comment, `url()`, `@media` and `!important`:
+
+- **Tokenizers:** both libraries have one, both `internal` (ExCSS `Lexer`, AngleSharp.Css
+  `CssTokenizer`), and both work by reflection: construct with a `TextSource`, call `Get()`
+  until `EndOfFile`. They produced the same token stream: `Ident`, `Hash`, `Delim`,
+  `Colon`, `Number`, `Dimension`, `String`, `Url`, `AtKeyword`, `Comment`, brackets,
+  `Whitespace`.
+- **Positions:** every token has a start (line, column and a 1-based offset); none has an
+  end. Whitespace is its own token, so a token ends where the next starts.
+- **Comments** come through as tokens in both.
+- **Token text:** AngleSharp.Css keeps the source form (`#main`, `4px`, `@media`); ExCSS
+  strips the prefix or unit (`main`, `4`, `media`). Irrelevant here: we slice the source
+  by position.
+- **Parse trees aren't usable for colouring.** AngleSharp.Css's public nodes have no
+  positions. ExCSS's public `StylesheetText.Range` covers rules, selectors and media
+  features, but declarations have none, shorthands come back expanded (`margin` as four
+  properties) and comments are gone.
+
+So colouring works from tokens plus a small state machine: outside braces, idents are
+selectors (`.`/`#`/`:` before them pick class, id, pseudo-class); inside, an ident before
+`:` is a property and the rest up to `;` or `}` is a value; `AtKeyword` and what follows up
+to `{` is an at-rule prelude. A `style=""` value starts in the declaration state.
+
+ExCSS, for its size and lack of dependencies. Either library sits behind the same
+reflection wrapper, so switching costs little. A hand-written tokenizer following the CSS
+Syntax spec is the fallback if both break.
+
+Both off by default at first, since they override the client's own colouring there.
+
+---
+
+## Steps
+
+1. ~~**Spike**~~ Done; see "Spike results". Way 1 chosen.
+2. `Razor/RazorCompiler.fs`, with tests that fail loudly when an SDK renames something.
+3. Semantic tokens for `.cshtml` (most visible; needs the tree and the mappings).
+4. Move existing code onto source mappings (table above), one piece at a time.
+5. HTML data; markup completion and hover.
+6. Tag helper completion, hover and definition.
+7. Typing and extras from Design 5.
+8. Inline JS colouring (Design 6).
+9. Inline CSS colouring (Design 6), with ExCSS's tokenizer.
+
+Each step: tests in `tests/CSharpLanguageServer.Tests` against `aspnetProject` (add
+`Views/Test/MarkupTests.cshtml`), a `docs/features.md` update, a CHANGELOG line.
+
+---
+
+## Open questions
+
+- ~~Is the generator run result reachable from the `Solution` we hold?~~ Yes, through
+  `Project.GetSourceGeneratorRunResultAsync`.
+- Do source mappings cover `asp-for` values precisely enough for C# completion inside them?
+  A mapping exists (`Output` → `__model.Output`); completion through it is untested.
+- Should `.razor` components share this? The code document covers them too; component
+  discovery and tokens differ.
