@@ -4,7 +4,10 @@
 
 ## Razor markup support
 
-**Status:** in progress.
+**Status:** in progress. #437 covers Razor's code document (`Roslyn/Razor.fs`), semantic
+tokens for C#, Razor and tag helpers, and tag helper completion, hover, definition, references
+and highlights. Left for a follow-up PR: HTML data with markup completion and hover, typing
+extras (closing tags, linked editing, folding), and inline JS/CSS colouring.
 
 See `plans/razor-markup-support.md` for the full plan: Razor directives and tag helpers,
 HTML completion and hover, and semantic tokens for `.cshtml`, built on the Razor compiler's

@@ -303,28 +303,34 @@ Both off by default at first, since they override the client's own colouring the
 ## Steps
 
 1. ~~**Spike**~~ Done; see "Spike results". Way 1 chosen.
-2. `Roslyn/Razor.fs`, with tests that fail loudly when an SDK renames something. Started: the
-   generator lookup, `GetHintName`, and source mappings (`GetCSharpDocument` and the mappings
+2. ~~`Roslyn/Razor.fs`, with tests that fail loudly when an SDK renames something~~ Done: the
+   generator lookup, `GetHintName`, source mappings (`GetCSharpDocument` and the mappings
    property in their SDK 9, 10 and 11 shapes), the tag-helper-rewritten syntax tree, the tag
    helpers bound to each element and the tag helpers in scope.
 3. Semantic tokens for `.cshtml`:
    - 3a. ~~C# through the source mappings~~ Done (SDK 9+; SDK 8 gets none).
    - 3b. ~~Razor and markup from the syntax tree~~ Done.
 4. ~~Move existing code onto source mappings (table above), one piece at a time.~~ Done.
-5. HTML data; markup completion and hover.
-6. Tag helper completion, hover and definition.
+5. HTML data; markup completion and hover. *(Follow-up PR.)*
+6. ~~Tag helper completion, hover and definition~~ Done.
    - 6a. ~~Hover, definition, type definition, implementation, references and document
      highlight~~ Done: the symbol at a tag helper tag or bound attribute is its class or
      property; references and highlights add the tags and attributes bound to it.
    - 6b. ~~Completion of tag helper elements and attributes in scope~~ Done: after `<` (also a
      trigger character, ignored in `.cs`), and between a start tag's attributes, judged from
      the text before the cursor since markup being typed is often incomplete.
-7. Typing and extras from Design 5.
-8. Inline JS colouring (Design 6).
-9. Inline CSS colouring (Design 6), with ExCSS's tokenizer.
+7. Typing and extras from Design 5. *(Follow-up PR.)*
+8. Inline JS colouring (Design 6). *(Follow-up PR.)*
+9. Inline CSS colouring (Design 6), with ExCSS's tokenizer. *(Follow-up PR.)*
 
-Each step: tests in `tests/CSharpLanguageServer.Tests` against `aspnetProject` (add
-`Views/Test/MarkupTests.cshtml`), a `docs/features.md` update, a CHANGELOG line.
+Steps 1–4 and 6 landed in
+[#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5 and 7–9 are left for a
+follow-up PR.
+
+Each step: tests in the handler's own test file in `tests/CSharpLanguageServer.Tests`, against
+the `razorProject` fixture on SDK 10; only behaviour that goes through SDK-specific Razor
+reflection also runs per SDK (`[<TestCaseSource(typeof<RazorSdks>, "All")>]`). Plus a README
+update (Razor section) and a CHANGELOG line.
 
 ---
 
