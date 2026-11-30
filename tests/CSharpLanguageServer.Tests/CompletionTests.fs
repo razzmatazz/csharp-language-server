@@ -257,6 +257,37 @@ let ``completion works in Razor Pages cshtml files`` () =
     // <p>@Model.|Greeting</p>
     Assert.That(completionLabelsAt 4u 10u, Does.Contain "Greeting")
 
+// The position in the generated C# comes from each SDK's Razor generator differently, and
+// `@Model.|` leaves the `.` out of what's mapped
+[<TestCaseSource(typeof<RazorSdks>, "All")>]
+let ``completion works in cshtml files with each Razor SDK`` (sdkVersion: string, rollForward: string, tfm: string) =
+    use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
+
+    use completionCshtmlFile = client.Open("Project/Views/Home/Completion.cshtml")
+
+    Thread.Sleep(250)
+
+    let completionLabelsAt line character =
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = completionCshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context = None }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items |> Array.map _.Label
+        | _ -> failwithf "Some (U2.C2 cl) was expected, got %A" completion
+
+    // <p>@Model.|</p>
+    Assert.That(completionLabelsAt 1u 10u, Does.Contain "Output")
+
+    // <p>@(Model.|)</p>
+    Assert.That(completionLabelsAt 2u 11u, Does.Contain "Output")
+
 [<Test>]
 let ``completionItem/resolve handles sentinel -1 positions in textEdit`` () =
     // Some editors (e.g. Neovim's built-in LSP client) echo back a completionItem

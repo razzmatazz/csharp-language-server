@@ -210,6 +210,40 @@ let testPullDiagnosticsWorkForRazorFiles () =
     | _ -> failwith "U2.C1 was expected"
 
 [<Test>]
+let testPullDiagnosticsForRazorFilesListOnlyTheFilesOwn () =
+    use client = rentFixture "razorProject"
+
+    let diagnosticsFor (cshtmlFile: PooledLspDocumentHandle) =
+        let diagnosticParams: DocumentDiagnosticParams =
+            { WorkDoneToken = None
+              PartialResultToken = None
+              TextDocument = { Uri = cshtmlFile.Uri }
+              Identifier = None
+              PreviousResultId = None }
+
+        let report: DocumentDiagnosticReport option =
+            client.Request("textDocument/diagnostic", diagnosticParams)
+
+        match report with
+        | Some(U2.C1 report) -> report.Items
+        | _ -> failwithf "Some (U2.C1 report) was expected, got %A" report
+
+    use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
+    use withErrorsCshtmlFile = client.Open("Project/Views/Home/WithErrors.cshtml")
+
+    Thread.Sleep(250) // TODO: work around race for Razor support
+
+    // none from the generator's own code, like CS8019 on its default usings
+    Assert.That(diagnosticsFor indexCshtmlFile, Is.Empty)
+
+    match diagnosticsFor withErrorsCshtmlFile with
+    | [| diagnostic |] ->
+        Assert.That(diagnostic.Code, Is.EqualTo(Some(U2<int, string>.C2 "CS1061")))
+        Assert.That(diagnostic.Range.Start.Line, Is.EqualTo(1))
+        Assert.That(diagnostic.Range.Start.Character, Is.EqualTo(7))
+    | diagnostics -> failwithf "one CS1061 diagnostic was expected, got %A" diagnostics
+
+[<Test>]
 let testWorkspaceDiagnosticsWork () =
     use client = rentFixture "testDiagnosticsWork"
 

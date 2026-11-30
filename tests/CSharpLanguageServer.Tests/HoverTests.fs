@@ -91,6 +91,28 @@ let testHoverWorksInRazorFile () =
 
     | _ -> failwith "Some (U3.C1 c) was expected"
 
+// Finding the generated document and the position in it goes through each SDK's Razor
+// generator differently (SDK 8 through #line, the rest through the code document)
+[<TestCaseSource(typeof<RazorSdks>, "All")>]
+let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string, rollForward: string, tfm: string) =
+    use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
+
+    use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
+
+    Thread.Sleep(250)
+
+    let hoverParams: HoverParams =
+        { TextDocument = { Uri = indexCshtmlFile.Uri }
+          Position = { Line = 1u; Character = 7u }
+          WorkDoneToken = None }
+
+    let hover: Hover option = client.Request("textDocument/hover", hoverParams)
+
+    match hover with
+    | Some { Contents = U3.C1 c } ->
+        Assert.That(c.Value.ReplaceLineEndings("\n"), Is.EqualTo("```csharp\nstring? IndexViewModel.Output\n```"))
+    | _ -> failwithf "Some (U3.C1 c) was expected, got %A" hover
+
 [<Test>]
 let testHoverWorksWithLowercasedDriveLetterUri () =
     use client = activateFixture "genericProject"

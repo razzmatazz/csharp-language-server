@@ -66,34 +66,41 @@ type RazorSourceMapping =
     { OriginalSpan: TextSpan
       GeneratedSpan: TextSpan }
 
-/// The code document's C# document.  SDK 10 has it as an instance method; SDK 9 and 11 as
-/// an extension method (SDK 11's instance method takes a declaration/implementation flag).
-let private getCSharpDocument (codeDocument: obj) : obj =
+/// A parameterless `RazorCodeDocument` accessor, called `name`: an instance method on SDK 10
+/// and later, an extension method in `RazorCodeDocumentExtensions` on SDK 9 (and for some
+/// accessors on 11, whose instance methods take a flag).  `None` if neither exists.
+let private tryFindCodeDocumentAccessor (name: string) (codeDocument: obj) : (unit -> obj) option =
     let codeDocumentType = codeDocument.GetType()
 
-    match
-        codeDocumentType.GetMethod("GetCSharpDocument", instanceFlags, Type.EmptyTypes)
-        |> Option.ofObj
-    with
-    | Some getCSharpDocumentMethod -> getCSharpDocumentMethod.Invoke(codeDocument, [||])
+    match codeDocumentType.GetMethod(name, instanceFlags, Type.EmptyTypes) |> Option.ofObj with
+    | Some instanceMethod -> Some(fun () -> instanceMethod.Invoke(codeDocument, [||]))
     | None ->
-        let getCSharpDocumentExtensionMethod =
-            codeDocumentType.Assembly.GetType(codeDocumentType.Namespace + ".RazorCodeDocumentExtensions")
-            |> Option.ofObj
-            |> Option.bind (fun extensionsType ->
-                extensionsType.GetMethod(
-                    "GetCSharpDocument",
-                    BindingFlags.Static ||| BindingFlags.Public ||| BindingFlags.NonPublic,
-                    [| codeDocumentType |]
-                )
-                |> Option.ofObj)
-            |> Option.defaultWith (fun () -> failwith "RazorCodeDocument.GetCSharpDocument was not found")
+        codeDocumentType.Assembly.GetType(codeDocumentType.Namespace + ".RazorCodeDocumentExtensions")
+        |> Option.ofObj
+        |> Option.bind (fun extensionsType ->
+            extensionsType.GetMethod(
+                name,
+                BindingFlags.Static ||| BindingFlags.Public ||| BindingFlags.NonPublic,
+                [| codeDocumentType |]
+            )
+            |> Option.ofObj)
+        |> Option.map (fun extensionMethod -> fun () -> extensionMethod.Invoke(null, [| codeDocument |]))
 
-        getCSharpDocumentExtensionMethod.Invoke(null, [| codeDocument |])
+let private propertyCache =
+    System.Collections.Concurrent.ConcurrentDictionary<struct (Type * string), PropertyInfo option>()
+
+/// The property `name` on `t` or its nearest base type declaring it: Razor's syntax nodes
+/// redeclare some properties in subclasses, which makes a plain GetProperty ambiguous.
+let private tryFindProperty (t: Type) (name: string) : PropertyInfo option =
+    propertyCache.GetOrAdd(
+        struct (t, name),
+        fun _ ->
+            Seq.unfold (fun (t: Type | null) -> t |> Option.ofObj |> Option.map (fun t -> t, t.BaseType)) t
+            |> Seq.tryPick (fun t -> t.GetProperty(name, instanceFlags ||| BindingFlags.DeclaredOnly) |> Option.ofObj)
+    )
 
 let private getPropertyValue (name: string) (o: obj) : obj =
-    o.GetType().GetProperty(name, instanceFlags)
-    |> Option.ofObj
+    tryFindProperty (o.GetType()) name
     |> Option.defaultWith (fun () -> failwithf "%s.%s was not found" (o.GetType().Name) name)
     |> _.GetValue(o)
 
@@ -103,9 +110,9 @@ let private toTextSpan (sourceSpan: obj) =
         sourceSpan |> getPropertyValue "Length" |> unbox<int>
     )
 
-/// Source mappings between `cshtmlPath` and its generated C#, or `None` where the generator
-/// has no code document to give (SDK 8, or a file outside the project).
-let private tryGetRazorSourceMappings (project: Project) (cshtmlPath: string) : Async<RazorSourceMapping list option> = async {
+/// The `RazorCodeDocument` for `cshtmlPath`, or `None` where the generator has none to give
+/// (SDK 8, or a file outside the project).
+let private tryGetRazorCodeDocument (project: Project) (cshtmlPath: string) : Async<obj option> = async {
     match! tryGetRazorGeneratorResult project with
     | None -> return None
     | Some razorResult ->
@@ -114,27 +121,136 @@ let private tryGetRazorSourceMappings (project: Project) (cshtmlPath: string) : 
             |> Option.ofObj
             |> Option.defaultWith (fun () -> failwith "RazorGeneratorResult.GetCodeDocument was not found")
 
-        match getCodeDocumentMethod.Invoke(razorResult, [| box cshtmlPath |]) |> Option.ofObj with
+        return getCodeDocumentMethod.Invoke(razorResult, [| box cshtmlPath |]) |> Option.ofObj
+}
+
+/// Source mappings between `cshtmlPath` and its generated C#, or `None` where the generator
+/// has no code document to give (SDK 8, or a file outside the project).
+let private tryGetRazorSourceMappings (project: Project) (cshtmlPath: string) : Async<RazorSourceMapping list option> = async {
+    match! tryGetRazorCodeDocument project cshtmlPath with
+    | None -> return None
+    | Some codeDocument ->
+        let csharpDocument =
+            codeDocument
+            |> tryFindCodeDocumentAccessor "GetCSharpDocument"
+            |> Option.defaultWith (fun () -> failwith "RazorCodeDocument.GetCSharpDocument was not found")
+            |> (fun getCSharpDocument -> getCSharpDocument ())
+
+        // SourceMappings until SDK 10.0.1xx, SourceMappingsSortedByOriginal from 10.0.3xx
+        let mappingsProperty =
+            [ "SourceMappingsSortedByOriginal"; "SourceMappings" ]
+            |> List.tryPick (tryFindProperty (csharpDocument.GetType()))
+            |> Option.defaultWith (fun () -> failwith "RazorCSharpDocument.SourceMappings was not found")
+
+        let mappings =
+            mappingsProperty.GetValue(csharpDocument) :?> System.Collections.IEnumerable
+            |> Seq.cast<obj>
+            |> Seq.map (fun mapping ->
+                { OriginalSpan = mapping |> getPropertyValue "OriginalSpan" |> toTextSpan
+                  GeneratedSpan = mapping |> getPropertyValue "GeneratedSpan" |> toTextSpan })
+            |> List.ofSeq
+
+        return Some mappings
+}
+
+/// What a span of a `.cshtml`'s Razor syntax is, for colouring: the parts that are neither
+/// C# nor plain HTML, which editors colour with their own HTML grammars.
+type RazorSyntaxClassification =
+    | RazorTransition
+    | RazorDirective
+    | RazorComment
+    | RazorTagHelperElement
+    | RazorTagHelperAttribute
+
+let private nodeSpan (node: obj) : TextSpan =
+    match getPropertyValue "Span" node with
+    | :? TextSpan as span -> span
+    | span -> TextSpan(span |> getPropertyValue "Start" |> unbox<int>, span |> getPropertyValue "Length" |> unbox<int>)
+
+let private childNodes (node: obj) : obj seq =
+    let childNodesMethod =
+        node.GetType().GetMethod("ChildNodes", instanceFlags, Type.EmptyTypes)
+        |> Option.ofObj
+        |> Option.defaultWith (fun () -> failwithf "%s.ChildNodes was not found" (node.GetType().Name))
+
+    childNodesMethod.Invoke(node, [||]) :?> System.Collections.IEnumerable
+    |> Seq.cast<obj>
+
+/// Classifies the Razor and markup syntax of `cshtmlPath` (directives, transitions, comments,
+/// elements, attributes, tag helpers), from the generator's tag-helper-rewritten syntax
+/// tree; `None` on SDK 8, whose generator has no code document.
+let tryGetRazorSyntaxClassifications
+    (project: Project)
+    (cshtmlPath: string)
+    : Async<(TextSpan * RazorSyntaxClassification) list option> =
+    async {
+        match! tryGetRazorCodeDocument project cshtmlPath with
         | None -> return None
         | Some codeDocument ->
-            let csharpDocument = getCSharpDocument codeDocument
+            // GetSyntaxTree is the tree after the tag helper rewrite until SDK 10.0.3xx and the
+            // one before it from 10.0.4xx, which added GetTagHelperRewrittenSyntaxTree
+            let syntaxTree =
+                [ "GetTagHelperRewrittenSyntaxTree"; "GetSyntaxTree" ]
+                |> List.tryPick (fun name -> tryFindCodeDocumentAccessor name codeDocument)
+                |> Option.defaultWith (fun () -> failwith "RazorCodeDocument.GetSyntaxTree was not found")
+                |> (fun getSyntaxTree -> getSyntaxTree ())
 
-            // SourceMappings until SDK 10.0.1xx, SourceMappingsSortedByOriginal from 10.0.3xx
-            let mappingsProperty =
-                [ "SourceMappingsSortedByOriginal"; "SourceMappings" ]
-                |> List.tryPick (fun name -> csharpDocument.GetType().GetProperty(name, instanceFlags) |> Option.ofObj)
-                |> Option.defaultWith (fun () -> failwith "RazorCSharpDocument.SourceMappings was not found")
+            let classified (classification: RazorSyntaxClassification) (spanOwner: obj) =
+                let span = nodeSpan spanOwner
+                if span.IsEmpty then [] else [ span, classification ]
 
-            let mappings =
-                mappingsProperty.GetValue(csharpDocument) :?> System.Collections.IEnumerable
-                |> Seq.cast<obj>
-                |> Seq.map (fun mapping ->
-                    { OriginalSpan = mapping |> getPropertyValue "OriginalSpan" |> toTextSpan
-                      GeneratedSpan = mapping |> getPropertyValue "GeneratedSpan" |> toTextSpan })
-                |> List.ofSeq
+            // Unbound attributes of a tag helper element are plain HTML attributes.
+            let isBoundTagHelperAttribute (attribute: obj) =
+                match
+                    attribute
+                    |> getPropertyValue "TagHelperAttributeInfo"
+                    |> getPropertyValue "Bound"
+                with
+                | :? bool as bound -> bound
+                | _ -> false
 
-            return Some mappings
-}
+            // A tag helper element bound only through attributes (matched by a `*` rule) is
+            // still a plain element.
+            let isTagHelperElementTag (tag: obj) =
+                tag
+                |> getPropertyValue "Parent"
+                |> getPropertyValue "TagHelperInfo"
+                |> getPropertyValue "BindingResult"
+                |> getPropertyValue "IsAttributeMatch"
+                |> unbox<bool>
+                |> not
+
+            let rec classify (node: obj) : (TextSpan * RazorSyntaxClassification) list =
+                let ofChildren () =
+                    childNodes node |> Seq.collect classify |> List.ofSeq
+
+                match node.GetType().Name with
+                | "CSharpTransitionSyntax" -> classified RazorTransition node
+                | "RazorCommentBlockSyntax" -> classified RazorComment node
+
+                | "RazorDirectiveSyntax" ->
+                    let body = getPropertyValue "Body" node
+
+                    let keyword =
+                        match tryFindProperty (body.GetType()) "Keyword" with
+                        | Some keyword -> classified RazorDirective (keyword.GetValue body)
+                        | None -> []
+
+                    keyword @ ofChildren ()
+
+                | "MarkupTagHelperStartTagSyntax"
+                | "MarkupTagHelperEndTagSyntax" when isTagHelperElementTag node ->
+                    classified RazorTagHelperElement (getPropertyValue "Name" node) @ ofChildren ()
+
+                | "MarkupTagHelperAttributeSyntax"
+                | "MarkupMinimizedTagHelperAttributeSyntax" when isBoundTagHelperAttribute node ->
+                    classified RazorTagHelperAttribute (getPropertyValue "Name" node)
+                    @ ofChildren ()
+
+                | _ -> ofChildren ()
+
+            return syntaxTree |> getPropertyValue "Root" |> classify |> Some
+    }
 
 /// Of the spans that cover `offset`, the one to map through: a span's end counts as
 /// covered, so a cursor just after `@Model.Out` maps, but a span the offset is inside

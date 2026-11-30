@@ -148,8 +148,10 @@ This can be enabled via the `csharp.useMetadataUris` configuration setting, the
 Can be enabled via the `csharp.razorSupport` configuration setting or by passing
 the `--features razor-support` CLI flag.
 
-The C# in `.cshtml` files gets semantic tokens when the project is built by .NET SDK 9
-or later; with SDK 8 the editor's own highlighting applies.
+`.cshtml` files get semantic tokens for their C# and Razor syntax when the project is built by
+.NET SDK 9 or later, using standard token types only: tag helper elements are `class`es,
+their bound attributes `property`s, `@` and directives `keyword`s. Plain HTML is left to the
+editor's own highlighting, as is everything with SDK 8.
 
 # Clients
 

@@ -220,6 +220,11 @@ let private activeClientsSemaphore =
 /// hanging `PostAndReply` forever or killing the pool actor).
 type private RentReply = Result<LspTestClient, exn>
 
+/// Pool keys of fixture variants (see `rentFixtureVariant`), each naming the fixture to boot
+/// and the patch to apply to its copy.  Any other pool key is a fixture name, booted unpatched.
+let private fixtureVariants =
+    System.Collections.Concurrent.ConcurrentDictionary<string, string * (string -> unit)>()
+
 /// Acquires a permit, then constructs and loads a fresh `LspTestClient` — the only place
 /// in this assembly that does either. On failure (including a `LoadSolution` failure after
 /// the client was already constructed) the client's own `Dispose` releases the permit via
@@ -549,8 +554,13 @@ and private poolManager: MailboxProcessor<PoolMessage> =
 /// ...` group) calls this before the compiler has otherwise inferred its type from its own
 /// definition here — without the annotation that lookup is of indeterminate type (FS0072).
 and private startPooledBoot (fixtureName: string) (rc: AsyncReplyChannel<RentReply>) : unit =
+    let fixtureToBoot, patchFixtureDir =
+        match fixtureVariants.TryGetValue fixtureName with
+        | true, variant -> variant
+        | false, _ -> fixtureName, emptyFixturePatch
+
     Async.StartWithContinuations(
-        bootClientAsync fixtureName defaultClientProfile emptyFixturePatch id,
+        bootClientAsync fixtureToBoot defaultClientProfile patchFixtureDir id,
         (fun result -> poolManager.Post(BootCompleted(fixtureName, rc, result))),
         (fun ex -> poolManager.Post(BootCompleted(fixtureName, rc, Error ex))),
         (fun _ -> ())
@@ -687,6 +697,75 @@ let rentFixture (fixtureName: string) : PooledLspTestClient =
     match poolManager.PostAndReply(fun rc -> Rent(fixtureName, rc)) with
     | Ok client -> new PooledLspTestClient(fixtureName, client)
     | Error ex -> raise ex
+
+/// Like `rentFixture`, for a variant of the fixture: its copy patched by `patchFixtureDir`
+/// before the server starts.  Instances are pooled per `variant`, so tests renting the same
+/// variant share them; `patchFixtureDir` must be the same for every rent of a variant.
+let rentFixtureVariant (fixtureName: string) (variant: string) (patchFixtureDir: string -> unit) : PooledLspTestClient =
+    let poolKey = sprintf "%s@%s" fixtureName variant
+    fixtureVariants.TryAdd(poolKey, (fixtureName, patchFixtureDir)) |> ignore
+    rentFixture poolKey
+
+let private installedSdkVersions =
+    lazy
+        (let psi = Diagnostics.ProcessStartInfo("dotnet", "--list-sdks")
+         psi.RedirectStandardOutput <- true
+         psi.UseShellExecute <- false
+
+         let output =
+             match Diagnostics.Process.Start psi with
+             | null -> ""
+             | proc ->
+                 use proc = proc
+                 let output = proc.StandardOutput.ReadToEnd()
+                 proc.WaitForExit()
+                 output
+
+         output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+         |> Array.choose (fun line ->
+             // "10.0.101 [/usr/local/share/dotnet/sdk]"; drop any prerelease suffix
+             match Version.TryParse(line.Split(' ').[0].Split('-').[0]) with
+             | true, v -> Option.ofObj v
+             | _ -> None))
+
+/// Whether global.json's `rollForward` would find an installed SDK for `sdkVersion`.
+let private sdkInstalled (sdkVersion: string) (rollForward: string) =
+    let wanted = Version.Parse sdkVersion
+
+    installedSdkVersions.Value
+    |> Array.exists (fun v ->
+        v.Major = wanted.Major
+        && v.Minor = wanted.Minor
+        && v >= wanted
+        && (rollForward = "latestFeature" || v.Build / 100 = wanted.Build / 100))
+
+/// `rentFixture` with the fixture's global.json pinning `sdkVersion` and its projects
+/// retargeted to `tfm`; marks the test ignored if no matching SDK is installed.
+let rentFixtureWithSdk (fixtureName: string) (sdkVersion: string) (rollForward: string) (tfm: string) =
+    if not (sdkInstalled sdkVersion rollForward) then
+        Assert.Ignore(sprintf "no .NET SDK %s (%s) installed" sdkVersion rollForward)
+
+    let patchFixtureDir (fixtureDir: string) =
+        let globalJson =
+            sprintf """{ "sdk": { "version": "%s", "rollForward": "%s" } }""" sdkVersion rollForward
+
+        File.WriteAllText(Path.Combine(fixtureDir, "global.json"), globalJson)
+        patchFixtureWithTfm tfm fixtureDir
+
+    rentFixtureVariant fixtureName (sprintf "sdk-%s-%s" sdkVersion rollForward) patchFixtureDir
+
+/// SDKs whose Razor source generators csharp-ls reads differently (see `Roslyn/Razor.fs`):
+/// SDK 8 has no code document, and its accessors change between SDK 9, 10.0.1xx, 10.0.3xx,
+/// 10.0.4xx and 11.  For `[<TestCaseSource(typeof<RazorSdks>, "All")>]` tests of the
+/// reflection over them; uninstalled SDKs are skipped, so run these where all are installed.
+type RazorSdks =
+    static member All: obj array list =
+        [ [| "8.0.100"; "latestFeature"; "net8.0" |]
+          [| "9.0.100"; "latestFeature"; "net9.0" |]
+          [| "10.0.100"; "latestPatch"; "net10.0" |]
+          [| "10.0.300"; "latestPatch"; "net10.0" |]
+          [| "10.0.400"; "latestPatch"; "net10.0" |]
+          [| "11.0.100"; "latestFeature"; "net11.0" |] ]
 
 /// Disposes every idle pooled instance across all fixture pools, and the idle-TTL sweep
 /// timer (`Shutdown`, see `PoolState`). Called once from `PoolTeardown.OneTimeTearDown`
