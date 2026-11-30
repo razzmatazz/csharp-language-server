@@ -85,3 +85,45 @@ let ``hover works in cshtml file with SDK`` (sdkVersion: string, rollForward: st
     | Some { Contents = U3.C1 c } ->
         Assert.That(c.Value.ReplaceLineEndings("\n"), Is.EqualTo("```csharp\nstring? IndexViewModel.Output\n```"))
     | _ -> failwithf "Some (U3.C1 c) was expected, got %A" hover
+
+[<TestCase("8.0.100", "latestFeature", "net8.0")>]
+[<TestCase("9.0.100", "latestFeature", "net9.0")>]
+[<TestCase("10.0.100", "latestPatch", "net10.0")>]
+[<TestCase("10.0.300", "latestPatch", "net10.0")>]
+[<TestCase("10.0.400", "latestPatch", "net10.0")>]
+[<TestCase("11.0.100", "latestFeature", "net11.0")>]
+let ``completion works in cshtml file with SDK`` (sdkVersion: string, rollForward: string, tfm: string) =
+    if not (sdkInstalled sdkVersion rollForward) then
+        Assert.Ignore(sprintf "no .NET SDK %s (%s) installed" sdkVersion rollForward)
+
+    use client =
+        activateFixtureExt
+            "razorMultiSdkProject"
+            defaultClientProfile
+            (patchFixtureWithSdk sdkVersion rollForward tfm)
+            id
+
+    use completionCshtmlFile = client.Open("Project/Views/Home/Completion.cshtml")
+
+    Thread.Sleep(250)
+
+    let completionLabelsAt line character =
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = completionCshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context = None }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items |> Array.map _.Label
+        | _ -> failwithf "Some (U2.C2 cl) was expected, got %A" completion
+
+    // <p>@Model.|</p>
+    Assert.That(completionLabelsAt 1u 10u, Does.Contain "Output")
+
+    // <p>@(Model.|)</p>
+    Assert.That(completionLabelsAt 2u 11u, Does.Contain "Output")

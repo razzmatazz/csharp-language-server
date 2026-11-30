@@ -6,12 +6,14 @@ module CSharpLanguageServer.Roslyn.Razor
 // GeneratorRunResult.HostOutputs is [Experimental] in Roslyn
 #nowarn "57"
 
+open System
 open System.IO
 open System.Reflection
 open System.Threading
 open System.Threading.Tasks
 
 open Microsoft.CodeAnalysis
+open Microsoft.CodeAnalysis.Text
 
 let private instanceFlags =
     BindingFlags.Instance ||| BindingFlags.Public ||| BindingFlags.NonPublic
@@ -58,6 +60,139 @@ let private tryGetRazorHintName (project: Project) (cshtmlPath: string) : Async<
             |> Option.ofObj
             |> Option.map string
 }
+
+/// A span of the `.cshtml` that the Razor generator copied verbatim into the generated C#.
+type RazorSourceMapping =
+    { OriginalSpan: TextSpan
+      GeneratedSpan: TextSpan }
+
+/// The code document's C# document.  SDK 10 has it as an instance method; SDK 9 and 11 as
+/// an extension method (SDK 11's instance method takes a declaration/implementation flag).
+let private getCSharpDocument (codeDocument: obj) : obj =
+    let codeDocumentType = codeDocument.GetType()
+
+    match
+        codeDocumentType.GetMethod("GetCSharpDocument", instanceFlags, Type.EmptyTypes)
+        |> Option.ofObj
+    with
+    | Some getCSharpDocumentMethod -> getCSharpDocumentMethod.Invoke(codeDocument, [||])
+    | None ->
+        let getCSharpDocumentExtensionMethod =
+            codeDocumentType.Assembly.GetType(codeDocumentType.Namespace + ".RazorCodeDocumentExtensions")
+            |> Option.ofObj
+            |> Option.bind (fun extensionsType ->
+                extensionsType.GetMethod(
+                    "GetCSharpDocument",
+                    BindingFlags.Static ||| BindingFlags.Public ||| BindingFlags.NonPublic,
+                    [| codeDocumentType |]
+                )
+                |> Option.ofObj)
+            |> Option.defaultWith (fun () -> failwith "RazorCodeDocument.GetCSharpDocument was not found")
+
+        getCSharpDocumentExtensionMethod.Invoke(null, [| codeDocument |])
+
+let private getPropertyValue (name: string) (o: obj) : obj =
+    o.GetType().GetProperty(name, instanceFlags)
+    |> Option.ofObj
+    |> Option.defaultWith (fun () -> failwithf "%s.%s was not found" (o.GetType().Name) name)
+    |> _.GetValue(o)
+
+let private toTextSpan (sourceSpan: obj) =
+    TextSpan(
+        sourceSpan |> getPropertyValue "AbsoluteIndex" |> unbox<int>,
+        sourceSpan |> getPropertyValue "Length" |> unbox<int>
+    )
+
+/// Source mappings between `cshtmlPath` and its generated C#, or `None` where the generator
+/// has no code document to give (SDK 8, or a file outside the project).
+let private tryGetRazorSourceMappings (project: Project) (cshtmlPath: string) : Async<RazorSourceMapping list option> = async {
+    match! tryGetRazorGeneratorResult project with
+    | None -> return None
+    | Some razorResult ->
+        let getCodeDocumentMethod =
+            razorResult.GetType().GetMethod("GetCodeDocument", instanceFlags, [| typeof<string> |])
+            |> Option.ofObj
+            |> Option.defaultWith (fun () -> failwith "RazorGeneratorResult.GetCodeDocument was not found")
+
+        match getCodeDocumentMethod.Invoke(razorResult, [| box cshtmlPath |]) |> Option.ofObj with
+        | None -> return None
+        | Some codeDocument ->
+            let csharpDocument = getCSharpDocument codeDocument
+
+            // SourceMappings until SDK 10.0.1xx, SourceMappingsSortedByOriginal from 10.0.3xx
+            let mappingsProperty =
+                [ "SourceMappingsSortedByOriginal"; "SourceMappings" ]
+                |> List.tryPick (fun name -> csharpDocument.GetType().GetProperty(name, instanceFlags) |> Option.ofObj)
+                |> Option.defaultWith (fun () -> failwith "RazorCSharpDocument.SourceMappings was not found")
+
+            let mappings =
+                mappingsProperty.GetValue(csharpDocument) :?> System.Collections.IEnumerable
+                |> Seq.cast<obj>
+                |> Seq.map (fun mapping ->
+                    { OriginalSpan = mapping |> getPropertyValue "OriginalSpan" |> toTextSpan
+                      GeneratedSpan = mapping |> getPropertyValue "GeneratedSpan" |> toTextSpan })
+                |> List.ofSeq
+
+            return Some mappings
+}
+
+/// Of the spans that cover `offset`, the one to map through: a span's end counts as
+/// covered, so a cursor just after `@Model.Out` maps, but a span the offset is inside
+/// wins over one it ends, and then the narrowest.
+let private tryPickCoveringSpan (spanOf: 'a -> TextSpan) (offset: int) (candidates: 'a seq) : 'a option =
+    candidates
+    |> Seq.filter (fun c -> (spanOf c).Start <= offset && offset <= (spanOf c).End)
+    |> Seq.sortBy (fun c -> (if (spanOf c).Contains offset then 0 else 1), (spanOf c).Length)
+    |> Seq.tryHead
+
+/// A function mapping an offset in `cshtmlText` to the generated C# in `generatedTree`.
+/// Uses the code document's source mappings; on SDK 8, whose generator has none, the
+/// generated tree's #line directives instead.
+let getRazorOffsetMapper
+    (project: Project)
+    (cshtmlPath: string)
+    (cshtmlText: SourceText)
+    (generatedTree: SyntaxTree)
+    : Async<int -> int option> =
+    async {
+        match! tryGetRazorSourceMappings project cshtmlPath with
+        | Some mappings ->
+            return
+                fun cshtmlOffset ->
+                    mappings
+                    |> tryPickCoveringSpan _.OriginalSpan cshtmlOffset
+                    |> Option.map (fun m -> m.GeneratedSpan.Start + (cshtmlOffset - m.OriginalSpan.Start))
+
+        | None ->
+            // #line directives map whole lines; the generator pads the generated C# so
+            // columns line up within a token, which is all this relies on.
+            let tokensWithMappedSpans =
+                generatedTree.GetRoot().DescendantTokens()
+                |> Seq.choose (fun t ->
+                    let span = generatedTree.GetMappedLineSpan(t.Span)
+
+                    if
+                        span.Path = cshtmlPath
+                        && span.StartLinePosition.Line = span.EndLinePosition.Line
+                    then
+                        Some(t, span)
+                    else
+                        None)
+                |> List.ofSeq
+
+            return
+                fun cshtmlOffset ->
+                    let linePos = cshtmlText.Lines.GetLinePosition(cshtmlOffset)
+
+                    tokensWithMappedSpans
+                    |> Seq.filter (fun (_, span) -> span.StartLinePosition.Line = linePos.Line)
+                    |> tryPickCoveringSpan
+                        (fun (_, span) ->
+                            TextSpan.FromBounds(span.StartLinePosition.Character, span.EndLinePosition.Character))
+                        linePos.Character
+                    |> Option.map (fun (t, span) ->
+                        t.Span.Start + (linePos.Character - span.StartLinePosition.Character))
+    }
 
 /// Hint names the Razor generator may have used for `cshtmlPath`, derived from its
 /// project-relative path: flat (`Views_Test_Index_cshtml.g.cs`, SDK 8 to 10.0.1xx) or

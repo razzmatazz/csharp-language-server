@@ -17,6 +17,7 @@ open Microsoft.Extensions.Logging
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Util
 open CSharpLanguageServer.Roslyn.Conversions
+open CSharpLanguageServer.Roslyn
 open CSharpLanguageServer.Roslyn.Solution
 open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Lsp.Workspace
@@ -267,42 +268,27 @@ module Completion =
 
                     let! razorSourceText = razorTextDocument.GetTextAsync() |> Async.AwaitTask
 
-                    //let posInCshtml = Position.toRoslynPosition sourceText.Lines p.Position
-                    //logger.LogInformation("posInCshtml={posInCshtml}", posInCshtml)
-
-                    let pos = p.Position
+                    let cshtmlPosition = Position.toRoslynPosition razorSourceText.Lines p.Position
 
                     let root = cshtmlTree.GetRoot()
 
-                    let mutable positionAndToken: (int * SyntaxToken) option = None
+                    let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath razorSourceText cshtmlTree
 
-                    for t in root.DescendantTokens() do
-                        let cshtmlSpan = cshtmlTree.GetMappedLineSpan(t.Span)
+                    // The position in the generated C#, and the changes to make there first.
+                    let positionAndDotChange =
+                        match mapOffset cshtmlPosition with
+                        | Some position -> Some(position, [])
+                        | None when cshtmlPosition > 0 && razorSourceText[cshtmlPosition - 1] = '.' ->
+                            // `@Model.|`: Razor leaves the trailing `.` out of the expression,
+                            // so put it back after the expression's end.
+                            mapOffset (cshtmlPosition - 1)
+                            |> Option.map (fun position ->
+                                (position + 1, [ new TextChange(new TextSpan(position, 0), ".") ]))
+                        | None -> None
 
-                        if
-                            cshtmlSpan.StartLinePosition.Line = (int pos.Line)
-                            && cshtmlSpan.EndLinePosition.Line = (int pos.Line)
-                            && cshtmlSpan.StartLinePosition.Character <= (int pos.Character)
-                        then
-                            let tokenStartCharacterOffset =
-                                (int pos.Character - cshtmlSpan.StartLinePosition.Character)
-
-                            positionAndToken <- Some(t.Span.Start + tokenStartCharacterOffset, t)
-
-                    match positionAndToken with
+                    match positionAndDotChange with
                     | None -> return None
-                    | Some(position, tokenForPosition) ->
-
-                        let dotChange =
-                            let cshtmlPosition = Position.toRoslynPosition razorSourceText.Lines p.Position
-                            let charInCshtml: char = razorSourceText[cshtmlPosition - 1]
-
-                            if charInCshtml = '.' && string tokenForPosition.Value <> "." then
-                                // a hack to make <span>@Model.|</span> autocompletion to work:
-                                // - force a dot if present on .cscshtml but missing on .cs
-                                [ new TextChange(new TextSpan(position - 1, 0), ".") ]
-                            else
-                                []
+                    | Some(position, dotChange) ->
 
                         // The copy joins the project next to the generator's own output, so
                         // rename its classes: two classes of the same name make members the
