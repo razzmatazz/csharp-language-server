@@ -68,7 +68,7 @@ Ways to get a `RazorCodeDocument`. The spike chose the first; see "Spike results
 3. **`RazorProjectEngine` directly**, configured as the generator configures it. Most
    setup to copy, and drift from the generator's own settings.
 
-All reflection lives in one module, `Razor/RazorCompiler.fs`, which turns Razor's types
+All reflection lives in one module, `Roslyn/Razor.fs`, which turns Razor's types
 into small F# records the handlers use. Nothing else touches Razor types, so an SDK change
 means fixing one file.
 
@@ -81,7 +81,9 @@ added `Views/Test/MarkupTests.cshtml`: `@model`, `@inject`, `@{ }`, `@*  *@`, `<
 `<environment>`, `@for` with markup inside, `@Model.Output`, `@section Scripts`. It ran on
 SDKs 10.0.101, 10.0.301, 10.0.404 and 11.0.100 (pinned by `global.json`), with Roslyn 5.12.0.
 
-**Way 1 works on all four SDKs.**
+**Way 1 works on all four SDKs, and on 9.0.305; not on SDK 8.** SDK 8.0.416's generator has
+no `RazorGeneratorResult` or `RegisterHostOutput`, so SDK 8 projects keep the old
+hint-name guessing and get none of the code-document features.
 
 - `Project.GetSourceGeneratorRunResultAsync(CancellationToken)` is internal and returns a
   `ValueTask<GeneratorDriverRunResult>`. After `GetCompilationAsync` it returns in about
@@ -131,7 +133,7 @@ SDKs 10.0.101, 10.0.301, 10.0.404 and 11.0.100 (pinned by `global.json`), with R
 
 `GetSyntaxTree` means the opposite tree before and after 10.0.4xx, so the module must pick
 by which methods exist, not by name alone. `GetTagHelperContext` and `GetHintName` are
-stable. This is the breakage `RazorCompiler.fs`'s tests should catch.
+stable. This is the breakage `Razor.fs`'s tests should catch.
 
 **Timing** (M-series Mac, all SDKs within ~20%): first compilation of the project
 1.1–1.5 s. After a one-line edit to the view, compilation plus code document 40–55 ms. On
@@ -184,7 +186,7 @@ Where it maps nicely, after the new module exists:
 
 | Today | With the code document |
 |---|---|
-| Hint-name guessing in `solutionGetRazorDocumentForPath` | Look up the generated document by the path the code document reports |
+| ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), guessing only on SDK 8. `RazorSdkTests` covers SDK 8, 9, 10.0.1xx/3xx/4xx and 11, skipping ones not installed |
 | Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion | Map the position through source mappings |
 | The `.` patch and class renaming in `getCompletionsForRazorDocument` | Keep unless the mappings remove the need; check when moving |
 | `CS8019` suppression on `.cshtml` (`Diagnostic.fs`) | Drop diagnostics whose span has no source mapping, if that's what the suppression stands for |
@@ -301,7 +303,8 @@ Both off by default at first, since they override the client's own colouring the
 ## Steps
 
 1. ~~**Spike**~~ Done; see "Spike results". Way 1 chosen.
-2. `Razor/RazorCompiler.fs`, with tests that fail loudly when an SDK renames something.
+2. `Roslyn/Razor.fs`, with tests that fail loudly when an SDK renames something. Started: the
+   generator lookup and `GetHintName`; the code document accessors are still to do.
 3. Semantic tokens for `.cshtml` (most visible; needs the tree and the mappings).
 4. Move existing code onto source mappings (table above), one piece at a time.
 5. HTML data; markup completion and hover.

@@ -791,51 +791,9 @@ let solutionGetRazorDocumentForPath
         match projectForPath with
         | None -> return None
         | Some project ->
-            let projectBaseDir = Path.GetDirectoryName project.FilePath
-
-            // SDK 10.0.300+: Razor is an IIncrementalGenerator; generated files live in
-            // SourceGeneratedDocuments, not in compilation.SyntaxTrees.
-            // MSBuildWorkspace populates project.AnalyzerConfigDocuments from the
-            // EditorConfigFiles MSBuild items produced by GenerateMSBuildEditorConfigFile
-            // during its own design-time build, so the generator already has all the
-            // build_property.* options it needs — no manual injection required.
-            //
-            // The Razor generator derives HintNames from the base64-decoded TargetPath in
-            // the editorconfig. The exact separator convention has varied across SDK/Roslyn
-            // versions:
-            //   - SDK 10.0.1xx (Roslyn ~5.0-5.3): directory separators AND the extension dot
-            //     are both replaced with '_', e.g.
-            //     Views/Test/ViewFileWithErrors.cshtml → Views_Test_ViewFileWithErrors_cshtml.g.cs
-            //   - SDK 10.0.300+ (Roslyn ~5.5+): directory separators are preserved as '/'
-            //     (Roslyn supports hierarchical hint names) and only the extension dot is
-            //     replaced, e.g.
-            //     Views/Test/ViewFileWithErrors.cshtml → Views/Test/ViewFileWithErrors_cshtml.g.cs
-            // Match against both formats for forward/backward compatibility.
-            let relativeCshtmlPath = Path.GetRelativePath(projectBaseDir, cshtmlPath)
-
-            let cshtmlHintNameFlat =
-                relativeCshtmlPath
-                |> _.Replace(".", "_")
-                |> _.Replace(Path.DirectorySeparatorChar, '_')
-                |> (fun s -> s + ".g.cs")
-
-            let cshtmlHintNameHierarchical =
-                relativeCshtmlPath
-                |> _.Replace(Path.DirectorySeparatorChar, '/')
-                |> _.Replace(".", "_")
-                |> (fun s -> s + ".g.cs")
-
             let! ct = Async.CancellationToken
 
-            let! generatedDocs = project.GetSourceGeneratedDocumentsAsync(ct).AsTask() |> Async.AwaitTask
-
-            let razorGenDoc =
-                generatedDocs
-                |> Seq.tryFind (fun d ->
-                    d.HintName.EndsWith cshtmlHintNameFlat
-                    || d.HintName.EndsWith cshtmlHintNameHierarchical)
-
-            match razorGenDoc with
+            match! Razor.tryGetRazorGeneratedDocument project cshtmlPath with
             | None -> return None
             | Some doc ->
                 let! tree = doc.GetSyntaxTreeAsync(ct) |> Async.AwaitTask
