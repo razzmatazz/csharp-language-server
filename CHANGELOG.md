@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Fix Razor (`.cshtml`) files showing diagnostics from the generated C#'s own code, such as "Unnecessary using directive"
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
 * Fix completion in Razor Pages (`.cshtml` with `@page`) returning no items
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/436
 * Fix `textDocument/implementation` on a virtual/abstract member returning the declaration itself instead of its overrides
