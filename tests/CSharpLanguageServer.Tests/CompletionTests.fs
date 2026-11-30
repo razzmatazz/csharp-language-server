@@ -286,6 +286,38 @@ let ``completion works in cshtml files with each Razor SDK`` (sdkVersion: string
     Assert.That(completionLabelsAt 2u 11u, Does.Contain "Output")
 
 [<Test>]
+let ``completion works in tag helper asp-for values`` () =
+    use client = rentFixture "razorProject"
+
+    use aspForCshtmlFile = client.Open("Project/Views/Home/AspFor.cshtml")
+
+    let completionLabelsAt line character =
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = aspForCshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context = None }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items |> Array.map _.Label
+        | _ -> failwithf "Some (U2.C2 cl) was expected, got %A" completion
+
+    // The value is a model expression: members of the model, not everything in the page's scope.
+    let assertModelMembers (labels: string array) =
+        Assert.That(labels, Does.Contain "Output")
+        Assert.That(labels, Does.Not.Contain "ViewData")
+
+    // <input asp-for="Out|" />
+    completionLabelsAt 1u 19u |> assertModelMembers
+
+    // <input asp-for="|" />
+    completionLabelsAt 2u 16u |> assertModelMembers
+
+[<Test>]
 let ``completionItem/resolve handles sentinel -1 positions in textEdit`` () =
     // Some editors (e.g. Neovim's built-in LSP client) echo back a completionItem
     // with "line": -1, "character": -1 as sentinel values when no real range is
