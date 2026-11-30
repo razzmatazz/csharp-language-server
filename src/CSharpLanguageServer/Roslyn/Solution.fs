@@ -805,7 +805,9 @@ let solutionGetRazorDocumentForPath
                     return compilation |> Option.ofObj |> Option.map (fun c -> (project, c, tree))
     }
 
-let solutionFindSymbolForRazorDocumentPath solution cshtmlPath pos = async {
+/// The symbol at `pos` in a `.cshtml`, with the span in the `.cshtml` naming it: a C# token,
+/// or a tag helper element or attribute name.
+let solutionFindSymbolAndSpanForRazorDocumentPath solution cshtmlPath pos = async {
     match! solutionGetRazorDocumentForPath solution cshtmlPath with
     | None -> return None
 
@@ -822,12 +824,86 @@ let solutionFindSymbolForRazorDocumentPath solution cshtmlPath pos = async {
             let! cshtmlText = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
             let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath cshtmlText cshtmlTree
 
-            let symbol =
-                Position.toRoslynPosition cshtmlText.Lines pos
-                |> mapOffset
-                |> Option.map root.FindToken
-                |> Option.bind (fun token -> token.Parent |> Option.ofObj)
-                |> Option.bind (fun node -> model.GetSymbolInfo(node).Symbol |> Option.ofObj)
+            let cshtmlOffset = Position.toRoslynPosition cshtmlText.Lines pos
 
-            return symbol |> Option.map (fun sym -> (sym, project, None))
+            let csharpSymbol =
+                cshtmlOffset
+                |> mapOffset
+                |> Option.bind (fun generatedOffset ->
+                    let token = root.FindToken generatedOffset
+
+                    token.Parent
+                    |> Option.ofObj
+                    |> Option.bind (fun node -> model.GetSymbolInfo(node).Symbol |> Option.ofObj)
+                    |> Option.map (fun symbol ->
+                        // mapped C# is a verbatim copy, so the token sits as far before the
+                        // offset in the .cshtml as it does in the generated code
+                        symbol, TextSpan(cshtmlOffset - (generatedOffset - token.SpanStart), token.Span.Length)))
+
+            match csharpSymbol with
+            | Some(symbol, span) -> return Some(symbol, project, span)
+            | None ->
+                // Not C#: a tag helper element or attribute stands for a C# class or property
+                let! tagHelperSymbol = Razor.tryGetRazorTagHelperSymbolAt project cshtmlPath cshtmlOffset
+
+                let symbol =
+                    tagHelperSymbol
+                    |> Option.bind (fun (span, tagHelper) ->
+                        compilation.GetTypeByMetadataName tagHelper.TypeName
+                        |> Option.ofObj
+                        |> Option.bind (fun typeSymbol ->
+                            match tagHelper.PropertyName with
+                            | None -> Some(typeSymbol :> ISymbol)
+                            | Some propertyName -> typeSymbol.GetMembers propertyName |> Seq.tryHead)
+                        |> Option.map (fun symbol -> symbol, span))
+
+                return symbol |> Option.map (fun (symbol, span) -> (symbol, project, span))
 }
+
+let solutionFindSymbolForRazorDocumentPath solution cshtmlPath pos = async {
+    let! symbolAndSpan = solutionFindSymbolAndSpanForRazorDocumentPath solution cshtmlPath pos
+
+    return
+        symbolAndSpan
+        |> Option.map (fun (symbol, project, _) -> (symbol, project, None))
+}
+
+/// The usages in `.cshtml` files of the solution (those `includePath` accepts) of `symbol`
+/// when it is a tag helper class or property: the tags and attributes bound to it, which the
+/// generated C# uses outside any source mapping, so Roslyn's own reference search misses them.
+let solutionFindRazorTagHelperUsages
+    (solution: Solution)
+    (includePath: string -> bool)
+    (symbol: ISymbol)
+    : Async<(string * LinePositionSpan) list> =
+    async {
+        match Razor.tryRazorTagHelperSymbolOf symbol with
+        | None -> return []
+        | Some tagHelper ->
+            let! ct = Async.CancellationToken
+
+            let cshtmlDocuments =
+                solution.Projects
+                |> Seq.collect (fun project ->
+                    project.AdditionalDocuments
+                    |> Seq.choose (fun d ->
+                        d.FilePath
+                        |> Option.ofObj
+                        |> Option.filter (fun path ->
+                            path.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase) && includePath path)
+                        |> Option.map (fun path -> project, path, d)))
+                |> List.ofSeq
+
+            let! usages =
+                cshtmlDocuments
+                |> List.map (fun (project, path, document) -> async {
+                    match! Razor.findRazorTagHelperUsages project path tagHelper with
+                    | [] -> return []
+                    | spans ->
+                        let! text = document.GetTextAsync(ct) |> Async.AwaitTask
+                        return spans |> List.map (fun span -> path, text.Lines.GetLinePositionSpan span)
+                })
+                |> Async.Sequential
+
+            return usages |> List.ofArray |> List.concat
+    }

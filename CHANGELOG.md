@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Tag helpers in Razor (`.cshtml`) files: hover, go to definition, type definition, implementation, references and document highlight on tag helper elements and attributes, with .NET SDK 9 or later
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
 * Semantic tokens for Razor (`.cshtml`) files: C#, directives, comments and tag helpers, with .NET SDK 9 or later
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
 * Fix Razor (`.cshtml`) files showing diagnostics from the generated C#'s own code, such as "Unnecessary using directive"

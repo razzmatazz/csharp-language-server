@@ -223,3 +223,22 @@ let testImplementationOnVirtualMemberWithoutOverridesReturnsNothing () =
     | None -> ()
     | Some(U2.C1(U2.C2 locations)) -> Assert.That(locations, Is.Empty)
     | _ -> failwithf "None or empty Location[] was expected but %s received" (string result)
+
+[<Test>]
+let testImplementationWorksOnTagHelperInRazorFile () =
+    use client = rentFixture "razorProject"
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    // <environment include="Development">
+    let implementationParams: ImplementationParams =
+        { TextDocument = { Uri = markupCshtmlFile.Uri }
+          Position = { Line = 5u; Character = 6u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let implementation: Declaration option =
+        client.Request("textDocument/implementation", implementationParams)
+
+    match implementation with
+    | Some(U2.C2 [| location |]) -> Assert.That(location.Uri, Does.Contain "EnvironmentTagHelper")
+    | _ -> failwithf "one Location was expected but %A received" implementation

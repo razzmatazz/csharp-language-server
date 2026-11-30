@@ -675,7 +675,9 @@ let workspaceFolderAdditionalDocumentRemoved (uri: string) (wf: LspWorkspaceFold
 
             wf
 
-let workspaceFolderDocumentSymbol
+/// The symbol at `pos` in the document at `uri`, with the range of the token or (in a
+/// `.cshtml`) the tag helper name that names it.
+let workspaceFolderDocumentSymbolWithRange
     docType
     (uri: DocumentUri)
     (pos: Ionide.LanguageServerProtocol.Types.Position)
@@ -686,12 +688,22 @@ let workspaceFolderDocumentSymbol
         | true ->
             let cshtmlPath = workspaceFolderUriToPath uri wf
 
-            match wf.Solution, cshtmlPath with
-            | Loaded(_, solution), Some cshtmlPath ->
-                let! symbolInfo = solutionFindSymbolForRazorDocumentPath solution cshtmlPath pos
-                return symbolInfo
+            match
+                wf.Solution,
+                cshtmlPath,
+                workspaceFolderAdditionalTextDocumentForPath (cshtmlPath |> Option.defaultValue "") wf
+            with
+            | Loaded(_, solution), Some cshtmlPath, Some cshtmlDocument ->
+                let! ct = Async.CancellationToken
+                let! cshtmlText = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+                let! symbolAndSpan = solutionFindSymbolAndSpanForRazorDocumentPath solution cshtmlPath pos
 
-            | _, _ -> return None
+                return
+                    symbolAndSpan
+                    |> Option.map (fun (symbol, project, span) ->
+                        symbol, project, None, Some(Range.fromTextSpan cshtmlText.Lines span))
+
+            | _ -> return None
 
         | false ->
             let docForUri = workspaceFolderDocument docType uri wf
@@ -703,11 +715,30 @@ let workspaceFolderDocumentSymbol
                 let! sourceText = doc.GetTextAsync(ct) |> Async.AwaitTask
                 let position = Position.toRoslynPosition sourceText.Lines pos
                 let! symbol = SymbolFinder.FindSymbolAtPositionAsync(doc, position, ct) |> Async.AwaitTask
+                let! root = doc.GetSyntaxRootAsync(ct) |> Async.AwaitTask
 
-                let symbolInfo =
-                    symbol |> Option.ofObj |> Option.map (fun sym -> sym, doc.Project, Some doc)
+                let tokenRange =
+                    root
+                    |> Option.ofObj
+                    |> Option.map (fun root -> root.FindToken position)
+                    |> Option.filter (fun token -> token.Span.Start <= position && position <= token.Span.End)
+                    |> Option.map (fun token -> Range.fromTextSpan sourceText.Lines token.Span)
 
-                return symbolInfo
+                return
+                    symbol
+                    |> Option.ofObj
+                    |> Option.map (fun sym -> sym, doc.Project, Some doc, tokenRange)
+    }
+
+let workspaceFolderDocumentSymbol
+    docType
+    (uri: DocumentUri)
+    (pos: Ionide.LanguageServerProtocol.Types.Position)
+    (wf: LspWorkspaceFolder)
+    =
+    async {
+        let! symbolInfo = workspaceFolderDocumentSymbolWithRange docType uri pos wf
+        return symbolInfo |> Option.map (fun (symbol, project, doc, _) -> symbol, project, doc)
     }
 
 let workspaceFolderDocumentSemanticModel (uri: DocumentUri) (wf: LspWorkspaceFolder) = async {

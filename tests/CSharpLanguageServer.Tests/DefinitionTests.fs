@@ -67,3 +67,22 @@ let testDefinitionWorksInAspNetProject () =
     match definition0 with
     | Some(U2.C2 definition0Locations) -> Assert.That(definition0Locations, Is.EqualTo(box expectedLocations0))
     | _ -> failwithf "Some Location[] was expected but %s received" (string definition0)
+
+[<Test>]
+let testDefinitionWorksOnTagHelperInRazorFile () =
+    use client = rentFixture "razorProject"
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    // <environment include="Development">
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = markupCshtmlFile.Uri }
+          Position = { Line = 5u; Character = 6u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let definition: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match definition with
+    | Some(U2.C2 [| location |]) -> Assert.That(location.Uri, Does.Contain "EnvironmentTagHelper")
+    | _ -> failwithf "one Location was expected but %A received" definition

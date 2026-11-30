@@ -176,6 +176,16 @@ let private childNodes (node: obj) : obj seq =
     childNodesMethod.Invoke(node, [||]) :?> System.Collections.IEnumerable
     |> Seq.cast<obj>
 
+/// The root of the code document's tag-helper-rewritten syntax tree.
+let private getRazorSyntaxRoot (codeDocument: obj) : obj =
+    // GetSyntaxTree is the tree after the tag helper rewrite until SDK 10.0.3xx and the one
+    // before it from 10.0.4xx, which added GetTagHelperRewrittenSyntaxTree
+    [ "GetTagHelperRewrittenSyntaxTree"; "GetSyntaxTree" ]
+    |> List.tryPick (fun name -> tryFindCodeDocumentAccessor name codeDocument)
+    |> Option.defaultWith (fun () -> failwith "RazorCodeDocument.GetSyntaxTree was not found")
+    |> (fun getSyntaxTree -> getSyntaxTree ())
+    |> getPropertyValue "Root"
+
 /// Classifies the Razor and markup syntax of `cshtmlPath` (directives, transitions, comments,
 /// elements, attributes, tag helpers), from the generator's tag-helper-rewritten syntax
 /// tree; `None` on SDK 8, whose generator has no code document.
@@ -187,14 +197,6 @@ let tryGetRazorSyntaxClassifications
         match! tryGetRazorCodeDocument project cshtmlPath with
         | None -> return None
         | Some codeDocument ->
-            // GetSyntaxTree is the tree after the tag helper rewrite until SDK 10.0.3xx and the
-            // one before it from 10.0.4xx, which added GetTagHelperRewrittenSyntaxTree
-            let syntaxTree =
-                [ "GetTagHelperRewrittenSyntaxTree"; "GetSyntaxTree" ]
-                |> List.tryPick (fun name -> tryFindCodeDocumentAccessor name codeDocument)
-                |> Option.defaultWith (fun () -> failwith "RazorCodeDocument.GetSyntaxTree was not found")
-                |> (fun getSyntaxTree -> getSyntaxTree ())
-
             let classified (classification: RazorSyntaxClassification) (spanOwner: obj) =
                 let span = nodeSpan spanOwner
                 if span.IsEmpty then [] else [ span, classification ]
@@ -249,8 +251,191 @@ let tryGetRazorSyntaxClassifications
 
                 | _ -> ofChildren ()
 
-            return syntaxTree |> getPropertyValue "Root" |> classify |> Some
+            return codeDocument |> getRazorSyntaxRoot |> classify |> Some
     }
+
+/// The C# class a tag helper element stands for, or the property a bound tag helper
+/// attribute sets (`TypeName` and `PropertyName` as metadata names).
+type RazorTagHelperSymbol =
+    { TypeName: string
+      PropertyName: string option }
+
+let private enumerate (o: obj) : obj seq =
+    match o with
+    | :? System.Collections.IEnumerable as items -> items |> Seq.cast<obj>
+    | _ -> failwithf "%s is not enumerable" (o.GetType().Name)
+
+/// Tag helper descriptors bound to a `MarkupTagHelperElementSyntax`: `Descriptors` until SDK
+/// 10.0.1xx, `TagHelpers` from 10.0.3xx.
+let private boundTagHelpers (element: obj) : obj seq =
+    let bindingResult =
+        element |> getPropertyValue "TagHelperInfo" |> getPropertyValue "BindingResult"
+
+    [ "TagHelpers"; "Descriptors" ]
+    |> List.tryPick (tryFindProperty (bindingResult.GetType()))
+    |> Option.defaultWith (fun () -> failwith "TagHelperBinding.TagHelpers was not found")
+    |> (fun tagHelpers -> tagHelpers.GetValue bindingResult |> enumerate)
+
+/// A descriptor's or bound attribute's metadata value for `key`: where SDK 9 keeps what later
+/// SDKs have properties for (type and property names).
+let private tryGetMetadata (key: string) (descriptor: obj) : string option =
+    descriptor
+    |> getPropertyValue "Metadata"
+    |> enumerate
+    |> Seq.tryPick (fun pair ->
+        match getPropertyValue "Key" pair with
+        | :? string as k when k = key -> getPropertyValue "Value" pair |> Option.ofObj |> Option.map string
+        | _ -> None)
+
+let private stringProperty (name: string) (o: obj) : string option =
+    tryFindProperty (o.GetType()) name
+    |> Option.bind (fun p -> p.GetValue o |> Option.ofObj)
+    |> Option.map string
+
+/// The C# class of a tag helper descriptor: `TypeName` from SDK 10, the descriptor's name
+/// (which is the type name for ITagHelper classes) on SDK 9.
+let private tagHelperTypeName (descriptor: obj) : string =
+    stringProperty "TypeName" descriptor
+    |> Option.orElseWith (fun () -> tryGetMetadata "Common.TypeName" descriptor)
+    |> Option.orElseWith (fun () -> stringProperty "Name" descriptor)
+    |> Option.defaultWith (fun () -> failwith "TagHelperDescriptor.TypeName was not found")
+
+/// The tag helper descriptor binding an element by its name, rather than only through `*`
+/// rules matching on attributes.
+let private isElementTagHelper (descriptor: obj) =
+    descriptor
+    |> getPropertyValue "TagMatchingRules"
+    |> enumerate
+    |> Seq.exists (fun rule -> stringProperty "TagName" rule <> Some "*")
+
+let rec private enclosingTagHelperElement (node: obj) =
+    match getPropertyValue "Parent" node |> Option.ofObj with
+    | Some parent when parent.GetType().Name = "MarkupTagHelperElementSyntax" -> Some parent
+    | Some parent -> enclosingTagHelperElement parent
+    | None -> None
+
+/// The tag helper classes a tag helper element's start or end tag stands for: those binding
+/// the element by its name.
+let private tagHelperTagSymbols (tag: obj) : RazorTagHelperSymbol list =
+    enclosingTagHelperElement tag
+    |> Option.map (fun element ->
+        boundTagHelpers element
+        |> Seq.filter isElementTagHelper
+        |> Seq.map (fun descriptor ->
+            { TypeName = tagHelperTypeName descriptor
+              PropertyName = None })
+        |> List.ofSeq)
+    |> Option.defaultValue []
+
+/// The tag helper properties a tag helper attribute is bound to.
+let private tagHelperAttributeSymbols (attribute: obj) : RazorTagHelperSymbol list =
+    // the node's own ToString is a debug description on SDK 9, not its text
+    let attributeName =
+        attribute
+        |> getPropertyValue "TagHelperAttributeInfo"
+        |> stringProperty "Name"
+        |> Option.defaultValue ""
+
+    let boundAttributeMatches (boundAttribute: obj) =
+        stringProperty "Name" boundAttribute = Some attributeName
+        || (stringProperty "IndexerNamePrefix" boundAttribute
+            |> Option.exists (fun prefix -> prefix <> "" && attributeName.StartsWith prefix))
+
+    enclosingTagHelperElement attribute
+    |> Option.map (fun element ->
+        boundTagHelpers element
+        |> Seq.collect (fun descriptor ->
+            descriptor
+            |> getPropertyValue "BoundAttributes"
+            |> enumerate
+            |> Seq.filter boundAttributeMatches
+            |> Seq.map (fun boundAttribute ->
+                { TypeName = tagHelperTypeName descriptor
+                  PropertyName =
+                    stringProperty "PropertyName" boundAttribute
+                    |> Option.orElseWith (fun () -> tryGetMetadata "Common.PropertyName" boundAttribute) }))
+        |> List.ofSeq)
+    |> Option.defaultValue []
+
+/// The tag helper symbols a node stands for, with the span of its name: tag helper element
+/// tags and bound tag helper attributes; empty for other nodes.
+let private tagHelperNodeSymbols (node: obj) : (TextSpan * RazorTagHelperSymbol list) option =
+    let named symbols =
+        let span = getPropertyValue "Name" node |> nodeSpan
+        if span.IsEmpty then None else Some(span, symbols)
+
+    match node.GetType().Name with
+    | "MarkupTagHelperStartTagSyntax"
+    | "MarkupTagHelperEndTagSyntax" -> named (tagHelperTagSymbols node)
+    | "MarkupTagHelperAttributeSyntax"
+    | "MarkupMinimizedTagHelperAttributeSyntax" -> named (tagHelperAttributeSymbols node)
+    | _ -> None
+
+/// The C# symbol behind the tag helper element name or bound tag helper attribute name at
+/// `offset` in `cshtmlPath`, with the name's span; `None` elsewhere, and on SDK 8, whose
+/// generator has no code document.
+let tryGetRazorTagHelperSymbolAt
+    (project: Project)
+    (cshtmlPath: string)
+    (offset: int)
+    : Async<(TextSpan * RazorTagHelperSymbol) option> =
+    async {
+        match! tryGetRazorCodeDocument project cshtmlPath with
+        | None -> return None
+        | Some codeDocument ->
+            let covers (span: TextSpan) =
+                span.Start <= offset && offset <= span.End
+
+            let rec find (node: obj) : (TextSpan * RazorTagHelperSymbol) option =
+                match tagHelperNodeSymbols node with
+                | Some(nameSpan, symbols) when covers nameSpan ->
+                    symbols |> List.tryHead |> Option.map (fun symbol -> nameSpan, symbol)
+                | _ -> childNodes node |> Seq.filter (nodeSpan >> covers) |> Seq.tryPick find
+
+            return codeDocument |> getRazorSyntaxRoot |> find
+    }
+
+/// The spans in `cshtmlPath` naming `tagHelper`: the tags of elements bound to the class, or
+/// the attributes bound to the property.  Empty on SDK 8, whose generator has no code document.
+let findRazorTagHelperUsages
+    (project: Project)
+    (cshtmlPath: string)
+    (tagHelper: RazorTagHelperSymbol)
+    : Async<TextSpan list> =
+    async {
+        match! tryGetRazorCodeDocument project cshtmlPath with
+        | None -> return []
+        | Some codeDocument ->
+            let rec find (node: obj) : TextSpan seq =
+                match tagHelperNodeSymbols node with
+                | Some(nameSpan, symbols) when List.contains tagHelper symbols ->
+                    Seq.append [ nameSpan ] (childNodes node |> Seq.collect find)
+                | _ -> childNodes node |> Seq.collect find
+
+            return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq
+    }
+
+let private symbolMetadataNameFormat =
+    SymbolDisplayFormat.FullyQualifiedFormat.WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted)
+
+/// `symbol` as a tag helper: an `ITagHelper` class, or a property of one.
+let tryRazorTagHelperSymbolOf (symbol: ISymbol) : RazorTagHelperSymbol option =
+    let isTagHelperClass (typeSymbol: INamedTypeSymbol) =
+        typeSymbol.AllInterfaces
+        |> Seq.exists (fun i ->
+            i.Name = "ITagHelper"
+            && i.ContainingNamespace.ToDisplayString() = "Microsoft.AspNetCore.Razor.TagHelpers")
+
+    match symbol with
+    | :? INamedTypeSymbol as typeSymbol when isTagHelperClass typeSymbol ->
+        Some
+            { TypeName = typeSymbol.ToDisplayString symbolMetadataNameFormat
+              PropertyName = None }
+    | :? IPropertySymbol as propertySymbol when isTagHelperClass propertySymbol.ContainingType ->
+        Some
+            { TypeName = propertySymbol.ContainingType.ToDisplayString symbolMetadataNameFormat
+              PropertyName = Some propertySymbol.Name }
+    | _ -> None
 
 /// Of the spans that cover `offset`, the one to map through: a span's end counts as
 /// covered, so a cursor just after `@Model.Out` maps, but a span the offset is inside

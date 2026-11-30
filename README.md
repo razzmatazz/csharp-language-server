@@ -153,6 +153,10 @@ the `--features razor-support` CLI flag.
 their bound attributes `property`s, `@` and directives `keyword`s. Plain HTML is left to the
 editor's own highlighting, as is everything with SDK 8.
 
+Tag helper elements and attributes (`<environment>`, `asp-for`, ...) work like the C# class and
+property they stand for: hover, go to definition, type definition, implementation, and
+references and document highlight, which find their tags and attributes in `.cshtml` files.
+
 # Clients
 
 `csharp-ls` implements the standard LSP protocol to interact with your editor.

@@ -39,7 +39,7 @@ module Hover =
                   Method = "textDocument/hover"
                   RegisterOptions = registerOptions |> serialize |> Some }
 
-    let makeHoverForSymbol (project: Microsoft.CodeAnalysis.Project) symbol = async {
+    let makeHoverForSymbol (project: Microsoft.CodeAnalysis.Project) symbol (range: Range option) = async {
         let! ct = Async.CancellationToken
         let! compilation = project.GetCompilationAsync(ct) |> Async.AwaitTask
 
@@ -53,7 +53,7 @@ module Hover =
                 { Kind = MarkupKind.Markdown
                   Value = content }
                 |> U3.C1
-              Range = None } // TODO: Support range
+              Range = range }
             |> Some
     }
 
@@ -63,11 +63,13 @@ module Hover =
         match wf with
         | None -> return LspResult.success None, LspWorkspaceUpdate.Empty
         | Some wf ->
-            let! symInfo = workspaceFolderDocumentSymbol AnyDocument p.TextDocument.Uri p.Position wf
+            let! symInfo = workspaceFolderDocumentSymbolWithRange AnyDocument p.TextDocument.Uri p.Position wf
 
             match symInfo with
-            | Some(sym, project, _) ->
-                let! hover = makeHoverForSymbol project sym
+            | Some(sym, project, _, range) ->
+                // without a range, the client guesses the hovered word: Razor's word rules split
+                // `asp-for` and other tag helper names at `-`
+                let! hover = makeHoverForSymbol project sym range
                 return hover |> LspResult.success, LspWorkspaceUpdate.Empty
             | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
     }

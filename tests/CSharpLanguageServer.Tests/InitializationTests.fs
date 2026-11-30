@@ -23,12 +23,11 @@ let assertHoverWorks (client: LspTestClient) file pos (expectedMarkupContent: st
     let hover0: Hover option = client.Request("textDocument/hover", hover0Params)
 
     match hover0 with
-    | Some { Contents = U3.C1 markupContent
-             Range = None } ->
+    | Some { Contents = U3.C1 markupContent } ->
         Assert.That(markupContent.Kind, Is.EqualTo(MarkupKind.Markdown))
         Assert.That(markupContent.Value, Is.EqualTo(expectedMarkupContent))
 
-    | x -> failwithf "'{ Contents = U3.C1 markupContent; Range = None }' was expected but '%s' received" (string x)
+    | x -> failwithf "'{ Contents = U3.C1 markupContent }' was expected but '%s' received" (string x)
 
 [<Test>]
 let testServerRegistersCapabilitiesWithTheClient () =
@@ -385,7 +384,7 @@ let testMultiTargetWorkspace () =
                 )
             | _ -> failwith "C1 was expected"
 
-            Assert.That(hover.Range.IsNone, Is.True)
+            Assert.That(hover.Range.IsSome, Is.True)
 
         | _ -> failwith "Some (U3.C1 c) was expected"
 

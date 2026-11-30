@@ -388,3 +388,31 @@ let testReferenceWorksFromRazorPageReferencedValue () =
         |> Array.sortBy (fun f -> f.Uri, f.Range.Start.Line, f.Range.Start.Character)
 
     Assert.That(sortedLocations0, Is.EqualTo(box expectedLocations0))
+
+[<Test>]
+let testReferencesOfTagHelperAreItsTagsAndAttributesInRazorFiles () =
+    use client = rentFixture "razorProject"
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    let referencesAt line character =
+        let referenceParams: ReferenceParams =
+            { TextDocument = { Uri = markupCshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context = { IncludeDeclaration = false } }
+
+        let locations: Location[] option =
+            client.Request("textDocument/references", referenceParams)
+
+        locations
+        |> Option.defaultValue [||]
+        |> Array.filter (fun l -> l.Uri = markupCshtmlFile.Uri)
+        |> Array.map (fun l -> l.Range.Start.Line, l.Range.Start.Character, l.Range.End.Character)
+        |> Array.sort
+
+    // <environment include="Development">...</environment>: both tags
+    Assert.That(referencesAt 5u 6u, Is.EqualTo<(uint32 * uint32 * uint32) array>([| (5u, 5u, 16u); (5u, 51u, 62u) |]))
+
+    // <a asp-action="Index" href="#">
+    Assert.That(referencesAt 4u 8u, Is.EqualTo<(uint32 * uint32 * uint32) array>([| (4u, 7u, 17u) |]))

@@ -42,3 +42,22 @@ let ``test textDocument/typeDefinition works`` () =
         Assert.That(ls, Is.EqualTo(box expectedTypeDefLocationsForStringArg))
 
     | _ -> failwith "Some U2.C1 (U2.C2) was expected"
+
+[<Test>]
+let testTypeDefinitionWorksOnTagHelperAttributeInRazorFile () =
+    use client = rentFixture "razorProject"
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    // <a asp-action="Index">: AnchorTagHelper.Action is a string
+    let typeDefinitionParams: TypeDefinitionParams =
+        { TextDocument = { Uri = markupCshtmlFile.Uri }
+          Position = { Line = 4u; Character = 8u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let typeDefinition: Declaration option =
+        client.Request("textDocument/typeDefinition", typeDefinitionParams)
+
+    match typeDefinition with
+    | Some(U2.C2 [| location |]) -> Assert.That(location.Uri, Does.EndWith "System.String.cs")
+    | _ -> failwithf "one Location was expected but %A received" typeDefinition

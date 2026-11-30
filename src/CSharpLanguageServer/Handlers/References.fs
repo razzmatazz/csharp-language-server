@@ -12,6 +12,7 @@ open Ionide.LanguageServerProtocol.Server
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Roslyn.Conversions
+open CSharpLanguageServer.Roslyn.Solution
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Types
@@ -82,11 +83,20 @@ module References =
                         SymbolFinder.FindReferencesAsync(symbol, solution, allDocs, ct)
                         |> Async.AwaitTask
 
+                    // a tag helper's usages are tags and attributes in .cshtml files
+                    let! razorUsages = solutionFindRazorTagHelperUsages solution (fun _ -> true) symbol
+
                     let refLocations =
                         refs
                         |> Seq.collect _.Locations
                         |> Seq.map _.Location
                         |> Seq.choose (Location.fromRoslynLocation wfPathToUri)
+                        |> Seq.append (
+                            razorUsages
+                            |> Seq.map (fun (path, span) ->
+                                { Uri = wfPathToUri path
+                                  Range = Range.fromLinePositionSpan span })
+                        )
                         |> Seq.distinct
                         |> List.ofSeq
 
