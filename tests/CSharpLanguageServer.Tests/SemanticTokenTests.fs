@@ -299,7 +299,6 @@ let testSemanticTokensForCSharpInRazorFile () =
 
     use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
 
-    Threading.Thread.Sleep(250) // TODO: work around race for Razor support
 
     let tokensOf (semanticTokens: SemanticTokens option) =
         semanticTokens
@@ -362,7 +361,6 @@ let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: strin
 
     use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
 
-    Threading.Thread.Sleep(250) // TODO: work around race for Razor support
 
     let semanticTokensParams: SemanticTokensParams =
         { PartialResultToken = None

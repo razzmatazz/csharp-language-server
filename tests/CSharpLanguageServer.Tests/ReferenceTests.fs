@@ -238,7 +238,6 @@ let testReferenceWorksToRazorPageReferencedValue () =
     use completionTestsCshtmlFile =
         client.Open "Project/Views/Test/CompletionTests.cshtml"
 
-    Thread.Sleep(250) // TODO: work around race for Razor support
 
     let referenceParams0: ReferenceParams =
         { TextDocument = { Uri = testIndexViewModelCsFile.Uri }
@@ -339,7 +338,6 @@ let testReferenceWorksFromRazorPageReferencedValue () =
     use completionTestsCshtmlFile =
         client.Open "Project/Views/Test/CompletionTests.cshtml"
 
-    Thread.Sleep(250) // TODO: work around race for Razor support
 
     let referenceParams0: ReferenceParams =
         { TextDocument = { Uri = indexCshtmlFile.Uri }

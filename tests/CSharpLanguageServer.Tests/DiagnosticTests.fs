@@ -177,7 +177,6 @@ let testPullDiagnosticsWorkForRazorFiles () =
     use client = rentFixture "aspnetProject"
     use cshtmlFile = client.Open("Project/Views/Test/ViewFileWithErrors.cshtml")
 
-    Thread.Sleep(250) // TODO: work around race for Razor support
 
     let diagnosticParams: DocumentDiagnosticParams =
         { WorkDoneToken = None
@@ -231,7 +230,6 @@ let testPullDiagnosticsForRazorFilesListOnlyTheFilesOwn () =
     use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
     use withErrorsCshtmlFile = client.Open("Project/Views/Home/WithErrors.cshtml")
 
-    Thread.Sleep(250) // TODO: work around race for Razor support
 
     // none from the generator's own code, like CS8019 on its default usings
     Assert.That(diagnosticsFor indexCshtmlFile, Is.Empty)
