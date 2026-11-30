@@ -326,7 +326,8 @@ Each step: tests in `tests/CSharpLanguageServer.Tests` against `aspnetProject` (
 
 - ~~Is the generator run result reachable from the `Solution` we hold?~~ Yes, through
   `Project.GetSourceGeneratorRunResultAsync`.
-- Do source mappings cover `asp-for` values precisely enough for C# completion inside them?
-  A mapping exists (`Output` → `__model.Output`); completion through it is untested.
+- ~~Do source mappings cover `asp-for` values precisely enough for C# completion inside them?~~
+  Yes: completion in `asp-for="Out|"` and an empty `asp-for="|"` offers the model's members
+  (`completion works in tag helper asp-for values`).
 - Should `.razor` components share this? The code document covers them too; component
   discovery and tokens differ.
