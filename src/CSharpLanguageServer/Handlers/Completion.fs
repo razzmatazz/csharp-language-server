@@ -6,6 +6,7 @@ open System.Text.Json
 open System.Text.Json.Nodes
 
 open Microsoft.CodeAnalysis
+open Microsoft.CodeAnalysis.CSharp.Syntax
 open Microsoft.CodeAnalysis.Text
 open Microsoft.Extensions.Caching.Memory
 open Ionide.LanguageServerProtocol.Server
@@ -292,19 +293,41 @@ module Completion =
                     | None -> return None
                     | Some(position, tokenForPosition) ->
 
-                        let newSourceText =
+                        let dotChange =
                             let cshtmlPosition = Position.toRoslynPosition razorSourceText.Lines p.Position
                             let charInCshtml: char = razorSourceText[cshtmlPosition - 1]
 
                             if charInCshtml = '.' && string tokenForPosition.Value <> "." then
                                 // a hack to make <span>@Model.|</span> autocompletion to work:
                                 // - force a dot if present on .cscshtml but missing on .cs
-                                sourceText.WithChanges(new TextChange(new TextSpan(position - 1, 0), "."))
+                                [ new TextChange(new TextSpan(position - 1, 0), ".") ]
                             else
-                                sourceText
+                                []
+
+                        // The copy joins the project next to the generator's own output, so
+                        // rename its classes: two classes of the same name make members the
+                        // generated class declares itself, like a Razor Page's `Model`, ambiguous.
+                        // And give it a path of its own, as a Razor Page's `.cshtml.cs` is taken.
+                        let classRenames =
+                            root.DescendantNodes()
+                            |> Seq.choose (function
+                                | :? ClassDeclarationSyntax as c when not (c.Parent :? TypeDeclarationSyntax) ->
+                                    Some(new TextChange(new TextSpan(c.Identifier.Span.End, 0), "__Completion"))
+                                | _ -> None)
+                            |> List.ofSeq
+
+                        let newSourceText =
+                            sourceText.WithChanges(dotChange @ classRenames |> List.sortBy _.Span.Start)
+
+                        let position =
+                            classRenames
+                            |> List.filter (fun c -> c.Span.Start < position)
+                            |> List.sumBy _.NewText.Length
+                            |> (+) position
 
                         let doc, _ =
-                            wf |> workspaceFolderDocumentAdd (cshtmlPath + ".cs") (newSourceText.ToString())
+                            wf
+                            |> workspaceFolderDocumentAdd (cshtmlPath + ".completion.g.cs") (newSourceText.ToString())
 
                         match doc with
                         | None -> return None
