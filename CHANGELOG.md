@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Fix completion in Razor Pages (`.cshtml` with `@page`) returning no items
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/436
 * Fix `textDocument/implementation` on a virtual/abstract member returning the declaration itself instead of its overrides
   - Reported by @CresentMoon in https://github.com/razzmatazz/csharp-language-server/issues/434, fixed by @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/435
 
