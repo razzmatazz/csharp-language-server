@@ -226,6 +226,38 @@ let ``completion works in cshtml files`` () =
         _.IsSome
 
 [<Test>]
+let ``completion works in Razor Pages cshtml files`` () =
+    use client = rentFixture "razorPagesProject"
+
+    use cshtmlFile = client.Open "Project/Pages/CompletionTests.cshtml"
+
+    Thread.Sleep(250) // TODO: work around race for Razor support
+
+    let completionLabelsAt line character =
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context = None }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items |> Array.map _.Label
+        | _ -> failwith "Some U2.C2 was expected"
+
+    // <p>@Model.|</p>
+    Assert.That(completionLabelsAt 2u 10u, Does.Contain "Greeting")
+
+    // <p>@(Model.|)</p>
+    Assert.That(completionLabelsAt 3u 11u, Does.Contain "Greeting")
+
+    // <p>@Model.|Greeting</p>
+    Assert.That(completionLabelsAt 4u 10u, Does.Contain "Greeting")
+
+[<Test>]
 let ``completionItem/resolve handles sentinel -1 positions in textEdit`` () =
     // Some editors (e.g. Neovim's built-in LSP client) echo back a completionItem
     // with "line": -1, "character": -1 as sentinel values when no real range is
