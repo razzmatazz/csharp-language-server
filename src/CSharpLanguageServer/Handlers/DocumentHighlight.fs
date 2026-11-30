@@ -11,6 +11,7 @@ open Ionide.LanguageServerProtocol.Server
 
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Roslyn.Conversions
+open CSharpLanguageServer.Roslyn.Solution
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Types
@@ -69,12 +70,22 @@ module DocumentHighlight =
             |> Seq.filter (fun l -> l.IsInSource && l.GetMappedLineSpan().Path = filePath)
             |> Seq.append (def |> Option.ofObj |> Option.toList |> Seq.collect (fun sym -> sym.Locations))
 
+        // in a .cshtml, a tag helper's usages are its tags and attributes there
+        let! razorUsages = solutionFindRazorTagHelperUsages project.Solution ((=) filePath) symbol
+
+        let razorHighlights =
+            razorUsages
+            |> Seq.map (fun (_, span) ->
+                { Range = Range.fromLinePositionSpan span
+                  Kind = Some DocumentHighlightKind.Read })
+
         return
             locations
             |> Seq.choose (Location.fromRoslynLocation wfPathToUri)
             |> Seq.map (fun l ->
                 { Range = l.Range
                   Kind = Some DocumentHighlightKind.Read })
+            |> Seq.append razorHighlights
     }
 
     let handle

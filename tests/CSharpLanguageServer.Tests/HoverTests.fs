@@ -31,7 +31,15 @@ let testHoverWorksInCSharpFile () =
             Assert.That(c.Value.ReplaceLineEndings("\n"), Is.EqualTo("```csharp\nvoid Class.MethodA(string arg)\n```"))
         | _ -> failwith "C1 was expected"
 
-        Assert.That(hover.Range.IsNone, Is.True)
+        // the hovered token, `MethodA`
+        Assert.That(
+            hover.Range,
+            Is.EqualTo(
+                Some
+                    { Start = { Line = 4u; Character = 16u }
+                      End = { Line = 4u; Character = 23u } }
+            )
+        )
 
     | _ -> failwith "Some (U3.C1 c) was expected"
 
@@ -110,6 +118,61 @@ let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string, rollForward: strin
     | Some { Contents = U3.C1 c } ->
         Assert.That(c.Value.ReplaceLineEndings("\n"), Is.EqualTo("```csharp\nstring? IndexViewModel.Output\n```"))
     | _ -> failwithf "Some (U3.C1 c) was expected, got %A" hover
+
+    // a bound tag helper attribute: SDK 9 keeps its type and property names in metadata
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    let tagHelperHoverParams: HoverParams =
+        { TextDocument = { Uri = markupCshtmlFile.Uri }
+          Position = { Line = 4u; Character = 8u }
+          WorkDoneToken = None }
+
+    let tagHelperHover: Hover option =
+        client.Request("textDocument/hover", tagHelperHoverParams)
+
+    match tagHelperHover with
+    | None when sdkVersion.StartsWith "8." -> () // no code document, so no tag helpers
+    | Some { Contents = U3.C1 c } -> Assert.That(c.Value, Does.Contain "AnchorTagHelper.Action")
+    | _ -> failwithf "Some (U3.C1 c) was expected, got %A" tagHelperHover
+
+[<Test>]
+let testHoverWorksOnTagHelpersInRazorFile () =
+    use client = rentFixture "razorProject"
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    let hoverAt line character : Hover option =
+        let hoverParams: HoverParams =
+            { TextDocument = { Uri = markupCshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None }
+
+        client.Request("textDocument/hover", hoverParams)
+
+    let hoverText line character =
+        match hoverAt line character with
+        | Some { Contents = U3.C1 c } -> c.Value
+        | other -> failwithf "Some (U3.C1 c) was expected, got %A" other
+
+    // <environment include="Development">: the element is EnvironmentTagHelper, its
+    // attribute the Include property
+    Assert.That(hoverText 5u 6u, Does.Contain "EnvironmentTagHelper")
+    Assert.That(hoverText 5u 18u, Does.Contain "EnvironmentTagHelper.Include")
+
+    // <a asp-action="Index" href="#">: asp-action is bound, href isn't
+    Assert.That(hoverText 4u 8u, Does.Contain "AnchorTagHelper.Action")
+    Assert.That(hoverAt 4u 27u, Is.EqualTo(None: Hover option))
+
+    // the hover covers the whole name: the client would split `asp-action` at `-`
+    let hoverRange line character =
+        hoverAt line character
+        |> Option.bind _.Range
+        |> Option.map (fun r -> r.Start.Line, r.Start.Character, r.End.Line, r.End.Character)
+
+    Assert.That(hoverRange 4u 12u, Is.EqualTo(Some(4u, 7u, 4u, 17u)))
+    Assert.That(hoverRange 5u 6u, Is.EqualTo(Some(5u, 5u, 5u, 16u)))
+
+    // <input asp-for="Output">: the C# in the value
+    Assert.That(hoverRange 6u 22u, Is.EqualTo(Some(6u, 20u, 6u, 26u)))
 
 [<Test>]
 let testHoverWorksWithLowercasedDriveLetterUri () =
