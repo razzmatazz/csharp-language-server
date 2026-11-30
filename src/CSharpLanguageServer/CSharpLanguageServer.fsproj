@@ -28,6 +28,7 @@
     <Compile Include="Lsp/ProgressReporter.fs" />
     <Compile Include="Roslyn/Conversions.fs" />
     <Compile Include="Roslyn/WorkspaceServices.fs" />
+    <Compile Include="Roslyn/Razor.fs" />
     <Compile Include="Roslyn/Solution.fs" />
     <Compile Include="Roslyn/Analyzers.fs" />
     <Compile Include="Roslyn/Document.fs" />
