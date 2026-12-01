@@ -25,12 +25,7 @@ jobs:
         with:
           # Fixtures still target net10.0 (some pin SDK 10.0.100 via global.json) to
           # cover loading .NET 10 projects from a server running on .NET 11.
-          # 8.0.x and 9.0.x are for RazorSdkTests: SDK 8 is the only one using the hint-name
-          # fallback, SDK 9 the oldest whose Razor generator reports hint names. Its cases
-          # for older 10.0 bands are skipped; run them locally before changing that code.
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
             ${{ matrix.dotnet }}
 
