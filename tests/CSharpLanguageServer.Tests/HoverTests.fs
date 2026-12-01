@@ -175,6 +175,40 @@ let testHoverWorksOnTagHelpersInRazorFile () =
     Assert.That(hoverRange 6u 22u, Is.EqualTo(Some(6u, 20u, 6u, 26u)))
 
 [<Test>]
+let testHoverWorksOnDirectivesInRazorFile () =
+    use client = rentFixture "razorProject"
+    use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
+
+    let hoverAt line character : Hover option =
+        let hoverParams: HoverParams =
+            { TextDocument = { Uri = markupCshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None }
+
+        client.Request("textDocument/hover", hoverParams)
+
+    // @mo|del Project.Models.IndexViewModel: the directive's description, over its keyword
+    match hoverAt 0u 3u with
+    | Some { Contents = U3.C1 c; Range = range } ->
+        Assert.That(c.Value, Does.Contain "@model")
+        Assert.That(c.Value, Does.Contain "model for the page")
+
+        Assert.That(
+            range,
+            Is.EqualTo(
+                Some
+                    { Start = { Line = 0u; Character = 1u }
+                      End = { Line = 0u; Character = 6u } }
+            )
+        )
+    | other -> failwithf "Some (U3.C1 c) was expected, got %A" other
+
+    // @model Project.Models.Index|ViewModel: still the C# type
+    match hoverAt 0u 30u with
+    | Some { Contents = U3.C1 c } -> Assert.That(c.Value, Does.Contain "IndexViewModel")
+    | other -> failwithf "Some (U3.C1 c) was expected, got %A" other
+
+[<Test>]
 let testHoverWorksWithLowercasedDriveLetterUri () =
     use client = activateFixture "genericProject"
     use classFile = client.Open("Project/Class.cs")

@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
-* Completion of Razor directives and keywords after `@` in `.cshtml` files
+* Completion of Razor directives and keywords after `@` in `.cshtml` files, and hover on directives
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/438
 * Tag helpers in Razor (`.cshtml`) files: completion of tag helper elements and attributes, and hover, go to definition, type definition, implementation, references and document highlight on them, with .NET SDK 9 or later
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437

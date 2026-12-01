@@ -321,12 +321,13 @@ Both off by default at first, since they override the client's own colouring the
    - 3b. ~~Razor and markup from the syntax tree~~ Done.
 4. ~~Move existing code onto source mappings (table above), one piece at a time.~~ Done.
 5. Markup completion and hover:
-   - 5a. Directive and keyword completion after `@` outside C# (Design 2), with `@` as a
-     trigger character acting in `.cshtml` only, and hover on directives (Design 3).
-     *(In progress.)* Completion done: a fixed list of directives and keywords, offered
-     alongside the C# completions when the text before the cursor is `@` and a name start
-     (not an email address or `@@`); completion is registered per file kind for clients that
-     register dynamically, so `<` and `@` trigger in `.cshtml` only. Hover on directives left.
+   - 5a. ~~Directive and keyword completion after `@` outside C# (Design 2), with `@` as a
+     trigger character acting in `.cshtml` only, and hover on directives (Design 3)~~ Done:
+     a fixed list of directives and keywords, offered alongside the C# completions when the
+     text before the cursor is `@` and a name start (not an email address or `@@`);
+     completion is registered per file kind for clients that register dynamically, so `<`
+     and `@` trigger in `.cshtml` only. Hover on a directive keyword shows the description
+     from Razor's own `DirectiveDescriptor`.
    - 5b. HTML data (Design 1); HTML element, attribute and value completion, closing tag
      after `</`, and hover on them. *(Follow-up PR.)*
 6. ~~Tag helper completion, hover and definition~~ Done.
@@ -343,8 +344,9 @@ Both off by default at first, since they override the client's own colouring the
 9. Inline CSS colouring (Design 6), with ExCSS's tokenizer. *(Follow-up PR.)*
 
 Steps 1–4 and 6 landed in
-[#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5a is in progress; 5b
-and 7–9 are left for follow-up PRs.
+[#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5a in
+[#438](https://github.com/razzmatazz/csharp-language-server/pull/438); 5b and 7–9 are left
+for follow-up PRs.
 
 Each step: tests in the handler's own test file in `tests/CSharpLanguageServer.Tests`, against
 the `razorProject` fixture on SDK 10; only behaviour that goes through SDK-specific Razor

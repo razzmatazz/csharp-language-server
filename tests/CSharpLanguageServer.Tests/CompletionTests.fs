@@ -348,7 +348,7 @@ let ``completion offers tag helper elements and attributes in cshtml markup`` ()
     Assert.That(labelsAt 2u 9u, Is.Empty)
 
 [<Test>]
-let ``completion offers directives after @ in cshtml files`` () =
+let ``completion offers directives after the Razor transition in cshtml files`` () =
     use client = rentFixture "razorProject"
 
     use cshtmlFile = client.Open("Project/Views/Home/DirectiveCompletion.cshtml")
