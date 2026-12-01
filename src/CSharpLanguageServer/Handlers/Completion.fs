@@ -433,6 +433,41 @@ module Completion =
     let private razorKeywords =
         [ "do"; "for"; "foreach"; "if"; "lock"; "switch"; "try"; "while" ]
 
+    /// `RazorPage` members only generated code calls; the ones views use (`Html`, `Write`,
+    /// `RenderBody`, ...) stay.
+    let private razorPagePlumbing =
+        set
+            [ "AddHtmlAttributeValue"
+              "BeginAddHtmlAttributeValues"
+              "BeginContext"
+              "BeginWriteAttribute"
+              "BeginWriteTagHelperAttribute"
+              "CreateTagHelper"
+              "DefineSection"
+              "EndAddHtmlAttributeValues"
+              "EndContext"
+              "EndTagHelperWritingScope"
+              "EndWriteAttribute"
+              "EndWriteTagHelperAttribute"
+              "EnsureRenderedBodyOrSections"
+              "ExecuteAsync"
+              "InvalidTagHelperIndexerAssignment"
+              "PopWriter"
+              "PreviousSectionWriters"
+              "PushWriter"
+              "SectionWriters"
+              "StartTagHelperWritingScope"
+              "WriteAttributeValue"
+              "WriteLiteral" ]
+
+    /// C# completions in a `.cshtml` that come from the generated code rather than anything a
+    /// view would write: its `__` fields, the classes `getCompletionsForRazorDocument` renames
+    /// in its copy, and `RazorPage`'s plumbing.
+    let private isRazorGeneratedCodeNoise (label: string) =
+        label.StartsWith "__"
+        || label.EndsWith "__Completion"
+        || razorPagePlumbing.Contains label
+
     /// Whether the cursor follows a Razor transition and what may be the start of a directive
     /// or keyword after it (`@|`, `@mo|`), judged from the text before it; not an email
     /// address (`someone@|`), nor an escaped `@@`.
@@ -626,6 +661,7 @@ module Completion =
             | Some(roslynCompletions, doc) ->
                 let toLspCompletionItemsWithCacheInfo (completions: Microsoft.CodeAnalysis.Completion.CompletionList) =
                     completions.ItemsList
+                    |> Seq.filter (fun item -> not (isRazorDocument && isRazorGeneratedCodeNoise item.DisplayText))
                     |> Seq.map (fun item -> (item, Guid.NewGuid() |> string))
                     |> Seq.map (fun (item, cacheItemId) ->
                         let lspCompletionItem =

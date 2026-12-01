@@ -379,6 +379,18 @@ let ``completion offers directives after the Razor transition in cshtml files`` 
     Assert.That(afterDirectivePrefix, Does.Contain "section")
     Assert.That(afterDirectivePrefix, Does.Contain "Model")
 
+    // but not the generated code's own fields, our completion copy of the class, or the
+    // RazorPage members only generated code calls; the ones views use stay
+    Assert.That(afterDirectivePrefix, Does.Not.Contain "__tagHelperRunner")
+    Assert.That(afterDirectivePrefix, Does.Not.Contain "__tagHelperExecutionContext")
+    Assert.That(afterDirectivePrefix, Does.Not.Contain "Views_Home_DirectiveCompletion__Completion")
+    Assert.That(afterDirectivePrefix, Does.Not.Contain "BeginContext")
+    Assert.That(afterDirectivePrefix, Does.Not.Contain "WriteLiteral")
+    Assert.That(afterDirectivePrefix, Does.Contain "Html")
+    Assert.That(afterDirectivePrefix, Does.Contain "ViewBag")
+    Assert.That(afterDirectivePrefix, Does.Contain "RenderBody")
+    Assert.That(afterDirectivePrefix, Does.Contain "Write")
+
     // typing `@` itself
     let afterTransition = labelsAt 2u 1u (Some "@")
     Assert.That(afterTransition, Does.Contain "model")
