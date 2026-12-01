@@ -513,6 +513,52 @@ let ``completion works in tag helper asp-for values`` () =
     completionLabelsAtWith (Some "\"") 2u 16u |> assertModelMembers
 
 [<Test>]
+let ``completion ranks values of the attribute's type first in tag helper attribute values`` () =
+    use client = rentFixture "razorProject"
+
+    use cshtmlFile = client.Open("Project/Views/Home/EnumAttribute.cshtml")
+
+    let completionItemsAt character =
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = 1u; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context =
+                Some
+                    { TriggerKind = CompletionTriggerKind.TriggerCharacter
+                      TriggerCharacter = Some "\"" } }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items
+        | _ -> failwithf "Some (U2.C2 cl) was expected, got %A" completion
+
+    // the client orders by sortText (label when absent)
+    let topLabels count (items: CompletionItem array) =
+        items
+        |> Array.sortBy (fun i -> i.SortText |> Option.defaultValue i.Label)
+        |> Array.truncate count
+        |> Array.map _.Label
+
+    // <span return-status="|" return-delay=""></span>
+    let statusItems = completionItemsAt 21u
+
+    // the value can be any expression of the property's type, so the rest of the scope stays
+    Assert.That(statusItems |> Array.map _.Label, Does.Contain "Model")
+
+    let statusTopLabels = statusItems |> topLabels 3
+    Assert.That(statusTopLabels, Does.Contain "Project.TagHelpers.ReturnStatus.Draft")
+    Assert.That(statusTopLabels, Does.Contain "Project.TagHelpers.ReturnStatus.Approved")
+    Assert.That(statusItems |> Array.exists (fun i -> i.Preselect = Some true), Is.True)
+
+    // <span return-status="" return-delay="|"></span>: a type's static members of that type
+    let delayTopLabels = completionItemsAt 37u |> topLabels 3
+    Assert.That(delayTopLabels, Does.Contain "TimeSpan.Zero")
+
+[<Test>]
 let ``completionItem/resolve handles sentinel -1 positions in textEdit`` () =
     // Some editors (e.g. Neovim's built-in LSP client) echo back a completionItem
     // with "line": -1, "character": -1 as sentinel values when no real range is
