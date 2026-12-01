@@ -327,7 +327,10 @@ Both off by default at first, since they override the client's own colouring the
      text before the cursor is `@` and a name start (not an email address or `@@`);
      completion is registered per file kind for clients that register dynamically, so `<`
      and `@` trigger in `.cshtml` only. Hover on a directive keyword shows the description
-     from Razor's own `DirectiveDescriptor`.
+     from Razor's own `DirectiveDescriptor`. C# completions in `.cshtml` drop what only the
+     generated code uses: `__` fields, our `__Completion` class copies, and a fixed list of
+     `RazorPage` plumbing (`BeginContext`, `WriteLiteral`, ...; ASP.NET marks almost none of
+     them `[EditorBrowsable]`).
    - 5b. HTML data (Design 1); HTML element, attribute and value completion, closing tag
      after `</`, and hover on them. *(Follow-up PR.)*
 6. ~~Tag helper completion, hover and definition~~ Done.
