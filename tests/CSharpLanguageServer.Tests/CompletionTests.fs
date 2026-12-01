@@ -450,6 +450,7 @@ let ``completion offers directives after the Razor transition in cshtml files`` 
 
 [<TestCase("<")>]
 [<TestCase("@")>]
+[<TestCase("\"")>]
 let ``completion triggered by a Razor trigger character does nothing in cs files`` (triggerCharacter: string) =
     use client = rentFixture "genericProject"
     use classFile = client.Open("Project/ClassForCompletionTests.cs")
@@ -476,13 +477,17 @@ let ``completion works in tag helper asp-for values`` () =
 
     use aspForCshtmlFile = client.Open("Project/Views/Home/AspFor.cshtml")
 
-    let completionLabelsAt line character =
+    let completionLabelsAtWith (triggerCharacter: string option) line character =
         let completionParams: CompletionParams =
             { TextDocument = { Uri = aspForCshtmlFile.Uri }
               Position = { Line = line; Character = character }
               WorkDoneToken = None
               PartialResultToken = None
-              Context = None }
+              Context =
+                triggerCharacter
+                |> Option.map (fun c ->
+                    { TriggerKind = CompletionTriggerKind.TriggerCharacter
+                      TriggerCharacter = Some c }) }
 
         let completion: U2<CompletionItem array, CompletionList> option =
             client.Request("textDocument/completion", completionParams)
@@ -490,6 +495,8 @@ let ``completion works in tag helper asp-for values`` () =
         match completion with
         | Some(U2.C2 cl) -> cl.Items |> Array.map _.Label
         | _ -> failwithf "Some (U2.C2 cl) was expected, got %A" completion
+
+    let completionLabelsAt = completionLabelsAtWith None
 
     // The value is a model expression: members of the model, not everything in the page's scope.
     let assertModelMembers (labels: string array) =
@@ -501,6 +508,9 @@ let ``completion works in tag helper asp-for values`` () =
 
     // <input asp-for="|" />
     completionLabelsAt 2u 16u |> assertModelMembers
+
+    // typing the `"` that opens the value (or the client auto-inserting `""`) triggers it
+    completionLabelsAtWith (Some "\"") 2u 16u |> assertModelMembers
 
 [<Test>]
 let ``completionItem/resolve handles sentinel -1 positions in textEdit`` () =

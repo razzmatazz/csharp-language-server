@@ -139,8 +139,9 @@ module Completion =
 
     let private csharpTriggerCharacters = [| "."; "'" |]
 
-    // `<` and `@` start tag helper elements and directives in .cshtml markup
-    let private razorTriggerCharacters = [| "."; "'"; "<"; "@" |]
+    // `<` and `@` start tag helper elements and directives in .cshtml markup, `"` an
+    // attribute value: a model expression like `asp-for`'s, or an HTML attribute's value
+    let private razorTriggerCharacters = [| "."; "'"; "<"; "@"; "\"" |]
 
     let provider (cc: ClientCapabilities) : CompletionOptions option =
         match dynamicRegistration cc with
@@ -339,7 +340,12 @@ module Completion =
                                 |> _.WithBool("ShowItemsFromUnimportedNamespaces", false)
                                 |> _.WithBool("ShowNameSuggestions", false)
 
-                            let completionTrigger = p.Context |> codeActionContextToCompletionTrigger
+                            // Roslyn ignores a `"` it didn't see typed into C#: here it opens
+                            // an attribute value that maps to C#, like `asp-for="|"`
+                            let completionTrigger =
+                                match p.Context |> Option.bind _.TriggerCharacter with
+                                | Some "\"" -> Microsoft.CodeAnalysis.Completion.CompletionTrigger.Invoke
+                                | _ -> p.Context |> codeActionContextToCompletionTrigger
 
                             let! roslynCompletions =
                                 completionService.GetCompletionsAsync(
@@ -765,9 +771,9 @@ module Completion =
 
             let! csharpCompletions =
                 match isRazorDocument, triggerCharacter with
-                // `<` and `@` are Razor triggers, which reach .cs files only through the
+                // `<`, `@` and `"` are Razor triggers, which reach .cs files only through the
                 // static capability's single trigger list
-                | false, Some("<" | "@") -> async.Return None
+                | false, Some("<" | "@" | "\"") -> async.Return None
                 // `<` triggers completion of tag helper elements in .cshtml markup
                 | true, Some "<" -> async.Return None
                 | true, _ -> getCompletionsForRazorDocument p context
