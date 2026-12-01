@@ -353,7 +353,7 @@ let testSemanticTokensForCSharpInRazorFile () =
     )
 
 // Razor and markup tokens come from each SDK's tag-helper-rewritten syntax tree, whose
-// accessor changes between SDKs; SDK 8's generator has none, so its files get no tokens
+// accessor changes between SDKs
 [<TestCaseSource(typeof<RazorSdks>, "All")>]
 let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: string, rollForward: string, tfm: string) =
     use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
@@ -379,29 +379,26 @@ let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: strin
         |> Option.defaultValue [||]
         |> Array.map (fun t -> lines[int t.Line].Substring(int t.StartChar, int t.Length), t.TokenType)
 
-    if sdkVersion.StartsWith "8." then
-        Assert.That(tokens, Is.Empty)
-    else
-        // Tag helper elements are classes, their bound attributes properties; plain HTML
-        // (div, p, class, href, disabled, the HTML comment) is left to the editor.  `<a
-        // asp-action>` is a tag helper element too: AnchorTagHelper targets `a` by name.
-        let expected: (string * string) array =
-            [| ("@", "keyword")
-               ("model", "keyword")
-               ("Project", "namespace")
-               (".", "operator")
-               ("Models", "namespace")
-               (".", "operator")
-               ("IndexViewModel", "class")
-               ("@* razor comment *@", "comment")
-               ("a", "class")
-               ("asp-action", "property")
-               ("a", "class")
-               ("environment", "class")
-               ("include", "property")
-               ("environment", "class")
-               ("input", "class")
-               ("asp-for", "property")
-               ("Output", "property") |]
+    // Tag helper elements are classes, their bound attributes properties; plain HTML
+    // (div, p, class, href, disabled, the HTML comment) is left to the editor.  `<a
+    // asp-action>` is a tag helper element too: AnchorTagHelper targets `a` by name.
+    let expected: (string * string) array =
+        [| ("@", "keyword")
+           ("model", "keyword")
+           ("Project", "namespace")
+           (".", "operator")
+           ("Models", "namespace")
+           (".", "operator")
+           ("IndexViewModel", "class")
+           ("@* razor comment *@", "comment")
+           ("a", "class")
+           ("asp-action", "property")
+           ("a", "class")
+           ("environment", "class")
+           ("include", "property")
+           ("environment", "class")
+           ("input", "class")
+           ("asp-for", "property")
+           ("Output", "property") |]
 
-        Assert.That(tokens, Is.EqualTo<(string * string) array>(expected))
+    Assert.That(tokens, Is.EqualTo<(string * string) array>(expected))

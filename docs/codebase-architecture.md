@@ -584,7 +584,6 @@ Fixtures using this pattern:
 | `projectWithSlnx` | Project using a `.slnx` solution file |
 | `projectWithSourceGenerator` | Project with an incremental source generator for generated-document tests |
 | `testDiagnosticsWork` | Project with deliberate errors for diagnostic tests |
-| `testReferenceWorksDotnet8` | Project pinned to .NET 8 for reference/Go-to-def tests |
 
 ### 7.6 Test File Conventions
 
