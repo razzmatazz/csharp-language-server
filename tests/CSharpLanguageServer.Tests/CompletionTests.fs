@@ -557,3 +557,65 @@ let ``completionItem/resolve handles sentinel -1 positions in textEdit`` () =
     let resolved: CompletionItem = client.Request("completionItem/resolve", itemJson)
 
     Assert.That(resolved.Detail, Is.EqualTo(Some "void ClassForCompletion.MethodA(string arg)"))
+
+[<Test>]
+let ``completion offers HTML elements, attributes and values in cshtml markup`` () =
+    use client = rentFixture "razorProject"
+
+    /// The completion items at `|` in `text`
+    let itemsIn (text: string) =
+        let line, character =
+            let before = text.Substring(0, text.IndexOf '|')
+            let lines = before.Split '\n'
+            uint32 (lines.Length - 1), uint32 (Array.last lines).Length
+
+        use cshtmlFile =
+            client.OpenWithText("Project/Views/Home/HtmlMarkup.cshtml", text.Replace("|", ""))
+
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context = None }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items
+        | _ -> [||]
+
+    let labels text = itemsIn text |> Array.map _.Label
+
+    // <se|: HTML elements, described, beside the tag helpers
+    let elements = itemsIn "<se|"
+    Assert.That(elements |> Array.map _.Label, Does.Contain "section")
+    Assert.That(elements |> Array.map _.Label, Does.Contain "select")
+    Assert.That(elements |> Array.map _.Label, Does.Contain "environment")
+
+    let section = elements |> Array.find (fun i -> i.Label = "section")
+    Assert.That(section.Kind, Is.EqualTo(Some CompletionItemKind.Property))
+
+    match section.Documentation with
+    | Some(U2.C2 markup) -> Assert.That(markup.Value, Does.Contain "MDN Reference")
+    | _ -> failwith "documentation was expected on the section element"
+
+    // <input |: the element's own attributes, global ones and the tag helpers'
+    let inputAttributes = labels "<input |"
+    Assert.That(inputAttributes, Does.Contain "type")
+    Assert.That(inputAttributes, Does.Contain "class")
+    Assert.That(inputAttributes, Does.Contain "asp-for")
+    Assert.That(inputAttributes |> Array.filter ((=) "type"), Has.Length.EqualTo 1)
+
+    // <input type="|": the attribute's values
+    Assert.That(labels "<input type=\"|\" />", Does.Contain "checkbox")
+    Assert.That(labels "<input type='|' />", Does.Contain "checkbox")
+
+    // </|: the open element to close
+    let endTag = itemsIn "<div>\n    <section>\n    </|\n</div>"
+    Assert.That(endTag |> Array.map _.Label, Is.EqualTo<string array>([| "section" |]))
+    Assert.That(endTag |> Array.map _.InsertText, Is.EqualTo<string option array>([| Some "section>" |]))
+
+    // in element content: nothing
+    Assert.That(labels "<p>some |text</p>", Is.Empty)

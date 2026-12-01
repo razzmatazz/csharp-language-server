@@ -10,7 +10,9 @@ open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.JsonRpc
 open Ionide.LanguageServerProtocol.Server
 
+open CSharpLanguageServer
 open CSharpLanguageServer.Runtime.RequestScheduling
+open CSharpLanguageServer.Roslyn
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Roslyn.Document
 open CSharpLanguageServer.Lsp.Workspace
@@ -29,23 +31,63 @@ module DocumentOnTypeFormatting =
         match dynamicRegistration cc with
         | true -> None
         | false ->
+            // one list for every file: `handle` ignores `>` in .cs files
             Some
                 { FirstTriggerCharacter = ";"
-                  MoreTriggerCharacter = Some([| "}"; ")" |]) }
+                  MoreTriggerCharacter = Some([| "}"; ")"; ">" |]) }
 
-    let registration (_config: CSharpConfiguration) (cc: ClientCapabilities) : Registration option =
-        match dynamicRegistration cc with
-        | false -> None
-        | true ->
+    /// One registration per file kind: `;`, `}` and `)` format C# in .cs files, `>` closes
+    /// the element just started in .cshtml markup.
+    let registrations (config: CSharpConfiguration) (cc: ClientCapabilities) : Registration list =
+        let registration (documentSelector: DocumentSelector) (first: string) (more: string array) =
             let registerOptions: DocumentOnTypeFormattingRegistrationOptions =
-                { FirstTriggerCharacter = ";"
-                  MoreTriggerCharacter = Some([| "}"; ")" |])
-                  DocumentSelector = documentSelectorForCSharpDocuments |> Some }
+                { FirstTriggerCharacter = first
+                  MoreTriggerCharacter = Some more
+                  DocumentSelector = Some documentSelector }
 
-            Some
-                { Id = Guid.NewGuid() |> string
-                  Method = "textDocument/onTypeFormatting"
-                  RegisterOptions = registerOptions |> serialize |> Some }
+            { Id = Guid.NewGuid() |> string
+              Method = "textDocument/onTypeFormatting"
+              RegisterOptions = registerOptions |> serialize |> Some }
+
+        match dynamicRegistration cc with
+        | false -> []
+        | true ->
+            [ registration documentSelectorForCSharpDocuments ";" [| "}"; ")" |]
+              if config.razorSupport |> Option.defaultValue false then
+                  registration [| razorCsharpDocumentFilter |> U2.C1 |] ">" [||] ]
+
+    /// After `>` ends a start tag in `.cshtml` markup, the end tag to insert: none for void
+    /// and self-closing elements, or one that already has an end tag.
+    let private getClosingTagEdit (wf: LspWorkspaceFolder) (p: DocumentOnTypeFormattingParams) = async {
+        let cshtmlDocument =
+            workspaceFolderUriToPath p.TextDocument.Uri wf
+            |> Option.bind (fun path ->
+                workspaceFolderAdditionalTextDocumentForPath path wf
+                |> Option.map (fun d -> path, d))
+
+        match cshtmlDocument with
+        | None -> return None
+        | Some(cshtmlPath, cshtmlDocument) ->
+            let! ct = Async.CancellationToken
+            let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+            let offset = Position.toRoslynPosition text.Lines p.Position
+
+            let! elements = Razor.tryGetRazorMarkupElements cshtmlDocument.Project cshtmlPath
+
+            return
+                elements
+                |> Option.defaultValue []
+                |> List.filter (fun e ->
+                    e.StartTagSpan.End = offset
+                    && e.IsStartTagClosed
+                    && not e.IsSelfClosing
+                    && e.EndTagNameSpan.IsNone
+                    && not (HtmlData.Lookup.isVoidElement e.Name))
+                |> List.tryLast
+                |> Option.map (fun e ->
+                    [| { Range = { Start = p.Position; End = p.Position }
+                         NewText = sprintf "</%s>" e.Name } |])
+    }
 
     let rec getSyntaxNode (token: SyntaxToken) : SyntaxNode option =
         if token.IsKind(SyntaxKind.EndOfFileToken) then
@@ -82,9 +124,12 @@ module DocumentOnTypeFormatting =
             let docForUri =
                 wf |> Option.bind (workspaceFolderDocument UserDocument p.TextDocument.Uri)
 
-            match docForUri with
-            | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
-            | Some doc ->
+            match docForUri, wf with
+            | None, Some wf when p.Ch = ">" ->
+                let! closingTagEdit = getClosingTagEdit wf p
+                return closingTagEdit |> LspResult.success, LspWorkspaceUpdate.Empty
+            | None, _ -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
+            | Some doc, _ ->
                 let! options = getDocumentFormattingOptionSet doc lspFormattingOptions
                 let! ct = Async.CancellationToken
                 let! sourceText = doc.GetTextAsync(ct) |> Async.AwaitTask

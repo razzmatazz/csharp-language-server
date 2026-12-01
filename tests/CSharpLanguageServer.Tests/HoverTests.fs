@@ -159,9 +159,10 @@ let testHoverWorksOnTagHelpersInRazorFile () =
     Assert.That(hoverText 5u 6u, Does.Contain "EnvironmentTagHelper")
     Assert.That(hoverText 5u 18u, Does.Contain "EnvironmentTagHelper.Include")
 
-    // <a asp-action="Index" href="#">: asp-action is bound, href isn't
+    // <a asp-action="Index" href="#">: asp-action is bound, href is plain HTML
     Assert.That(hoverText 4u 8u, Does.Contain "AnchorTagHelper.Action")
-    Assert.That(hoverAt 4u 27u, Is.EqualTo(None: Hover option))
+    Assert.That(hoverText 4u 27u, Does.Not.Contain "AnchorTagHelper")
+    Assert.That(hoverText 4u 27u, Does.Contain "href")
 
     // the hover covers the whole name: the client would split `asp-action` at `-`
     let hoverRange line character =
@@ -208,6 +209,46 @@ let testHoverWorksOnDirectivesInRazorFile () =
     match hoverAt 0u 30u with
     | Some { Contents = U3.C1 c } -> Assert.That(c.Value, Does.Contain "IndexViewModel")
     | other -> failwithf "Some (U3.C1 c) was expected, got %A" other
+
+[<Test>]
+let testHoverWorksOnHtmlInRazorFile () =
+    use client = rentFixture "razorProject"
+    use cshtmlFile = client.Open("Project/Views/Home/HtmlMarkup.cshtml")
+
+    let hoverAt line character : Hover option =
+        let hoverParams: HoverParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None }
+
+        client.Request("textDocument/hover", hoverParams)
+
+    let hoverRangeAndText line character =
+        match hoverAt line character with
+        | Some { Contents = U3.C1 c
+                 Range = Some range } -> (range.Start.Line, range.Start.Character, range.End.Character), c.Value
+        | other -> failwithf "Some hover with a range was expected, got %A" other
+
+    // <u|l>: the element's description, over its name
+    let range, text = hoverRangeAndText 2u 6u
+    Assert.That(range, Is.EqualTo((2u, 5u, 7u)))
+    Assert.That(text, Does.Contain "<ul>")
+    Assert.That(text, Does.Contain "list of items")
+    Assert.That(text, Does.Contain "MDN Reference")
+
+    // </d|iv>: the end tag's name too
+    Assert.That(hoverRangeAndText 6u 3u |> fst, Is.EqualTo((6u, 2u, 5u)))
+
+    // <input ty|pe="checkbox" />: the element's own attribute
+    let range, text = hoverRangeAndText 5u 12u
+    Assert.That(range, Is.EqualTo((5u, 11u, 15u)))
+    Assert.That(text, Does.Contain "type")
+
+    // <div cl|ass="box">: a global attribute
+    Assert.That(hoverRangeAndText 1u 7u |> snd, Does.Contain "class")
+
+    // <li>o|ne</li>: element content
+    Assert.That(hoverAt 3u 13u, Is.EqualTo None)
 
 [<Test>]
 let testHoverWorksWithLowercasedDriveLetterUri () =

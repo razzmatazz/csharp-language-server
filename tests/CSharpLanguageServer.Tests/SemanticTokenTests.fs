@@ -88,7 +88,7 @@ let testSemanticTokens () =
 
     let legend = semanticTokensOptions.Value.Legend
     Assert.That(legend.TokenModifiers, Is.EqualTo(box [| "static" |]))
-    Assert.That(legend.TokenTypes.Length, Is.EqualTo(40))
+    Assert.That(legend.TokenTypes.Length, Is.EqualTo(41))
 
     // Make sure the server exposes the capability.
     let haveFullSemanticTokenCapability =
@@ -382,8 +382,9 @@ let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: strin
         |> Array.map (fun t -> lines[int t.Line].Substring(int t.StartChar, int t.Length), t.TokenType)
 
     // Tag helper elements are classes, their bound attributes properties; plain HTML
-    // (div, p, class, href, disabled, the HTML comment) is left to the editor.  `<a
-    // asp-action>` is a tag helper element too: AnchorTagHelper targets `a` by name.
+    // elements are types, their attributes properties, literal attribute values (with their
+    // quotes) strings.  `<a asp-action>` is a tag helper element: AnchorTagHelper targets `a`
+    // by name.
     let expected: (string * string) array =
         [| ("@", "keyword")
            ("model", "keyword")
@@ -393,14 +394,28 @@ let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: strin
            (".", "operator")
            ("IndexViewModel", "class")
            ("@* razor comment *@", "comment")
+           ("<!-- html comment -->", "comment")
+           ("div", "type")
+           ("class", "property")
+           ("\"", "string")
+           ("box", "string")
+           ("\"", "string")
            ("a", "class")
            ("asp-action", "property")
+           ("href", "property")
+           ("\"", "string")
+           ("#", "string")
+           ("\"", "string")
            ("a", "class")
            ("environment", "class")
            ("include", "property")
+           ("p", "type")
+           ("p", "type")
            ("environment", "class")
            ("input", "class")
            ("asp-for", "property")
-           ("Output", "property") |]
+           ("Output", "property")
+           ("disabled", "property")
+           ("div", "type") |]
 
     Assert.That(tokens, Is.EqualTo<(string * string) array>(expected))

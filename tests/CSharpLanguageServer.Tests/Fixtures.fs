@@ -138,6 +138,8 @@ let private readOnlyRequestMethods =
           "textDocument/documentHighlight"
           "textDocument/documentSymbol"
           "textDocument/foldingRange"
+          "textDocument/linkedEditingRange"
+          "textDocument/onTypeFormatting"
           "textDocument/selectionRange"
           "textDocument/semanticTokens/full"
           "textDocument/semanticTokens/range"

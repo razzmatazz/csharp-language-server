@@ -195,3 +195,16 @@ let ``textDocument/foldingRange on simple class file returns method ranges`` () 
     Assert.That(hasClass, Is.True, sprintf "Expected class range at line 2, got: %A" ranges)
     Assert.That(hasMethodA, Is.True, sprintf "Expected MethodA range at line 4, got: %A" ranges)
     Assert.That(hasMethodB, Is.True, sprintf "Expected MethodB range at line 10, got: %A" ranges)
+
+[<Test>]
+let ``textDocument/foldingRange folds elements, code blocks and comments in .cshtml`` () =
+    use client = rentFixture "razorProject"
+    use doc = client.Open "Project/Views/Home/HtmlMarkup.cshtml"
+
+    let ranges =
+        getRanges client doc |> Array.map (fun r -> r.StartLine, r.EndLine, r.Kind)
+
+    Assert.That(ranges, Does.Contain((1u, 6u, None)), "<div>")
+    Assert.That(ranges, Does.Contain((2u, 4u, None)), "<ul>")
+    Assert.That(ranges, Does.Contain((7u, 9u, None)), "@{ }")
+    Assert.That(ranges, Does.Contain((10u, 11u, Some FoldingRangeKind.Comment)), "@* *@")

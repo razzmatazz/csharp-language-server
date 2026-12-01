@@ -104,6 +104,10 @@ let private getPropertyValue (name: string) (o: obj) : obj =
     |> Option.defaultWith (fun () -> failwithf "%s.%s was not found" (o.GetType().Name) name)
     |> _.GetValue(o)
 
+let private tryGetChild (name: string) (node: obj) : obj option =
+    tryFindProperty (node.GetType()) name
+    |> Option.bind (fun p -> p.GetValue node |> Option.ofObj)
+
 let private toTextSpan (sourceSpan: obj) =
     TextSpan(
         sourceSpan |> getPropertyValue "AbsoluteIndex" |> unbox<int>,
@@ -153,14 +157,19 @@ let private tryGetRazorSourceMappings (project: Project) (cshtmlPath: string) : 
         return Some mappings
 }
 
-/// What a span of a `.cshtml`'s Razor syntax is, for colouring: the parts that are neither
-/// C# nor plain HTML, which editors colour with their own HTML grammars.
+/// What a span of a `.cshtml`'s Razor or HTML syntax is, for colouring; C# is coloured
+/// through the generated document.
 type RazorSyntaxClassification =
     | RazorTransition
     | RazorDirective
     | RazorComment
     | RazorTagHelperElement
     | RazorTagHelperAttribute
+    | HtmlElement
+    | HtmlAttribute
+    /// The literal text of an attribute value, and its quotes
+    | HtmlAttributeValue
+    | HtmlComment
 
 let private nodeSpan (node: obj) : TextSpan =
     match getPropertyValue "Span" node with
@@ -249,6 +258,32 @@ let tryGetRazorSyntaxClassifications
                 | "MarkupMinimizedTagHelperAttributeSyntax" when isBoundTagHelperAttribute node ->
                     classified RazorTagHelperAttribute (getPropertyValue "Name" node)
                     @ ofChildren ()
+
+                | "MarkupStartTagSyntax"
+                | "MarkupEndTagSyntax"
+                | "MarkupTagHelperStartTagSyntax"
+                | "MarkupTagHelperEndTagSyntax" ->
+                    (tryGetChild "Name" node
+                     |> Option.map (classified HtmlElement)
+                     |> Option.defaultValue [])
+                    @ ofChildren ()
+
+                | "MarkupAttributeBlockSyntax"
+                | "MarkupMinimizedAttributeBlockSyntax"
+                | "MarkupTagHelperAttributeSyntax"
+                | "MarkupMinimizedTagHelperAttributeSyntax" ->
+                    let part name classification =
+                        tryGetChild name node
+                        |> Option.map (classified classification)
+                        |> Option.defaultValue []
+
+                    part "Name" HtmlAttribute
+                    @ part "ValuePrefix" HtmlAttributeValue
+                    @ ofChildren ()
+                    @ part "ValueSuffix" HtmlAttributeValue
+
+                | "MarkupLiteralAttributeValueSyntax" -> classified HtmlAttributeValue node
+                | "MarkupCommentBlockSyntax" -> classified HtmlComment node
 
                 | _ -> ofChildren ()
 
@@ -467,6 +502,194 @@ let findRazorTagHelperUsages
 
             return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq
     }
+
+/// An HTML or tag helper element in `.cshtml` markup.
+type RazorMarkupElement =
+    {
+        Name: string
+        /// From the start tag's `<` to the end tag's `>`, or the start tag's without an end tag
+        Span: TextSpan
+        StartTagSpan: TextSpan
+        StartTagNameSpan: TextSpan
+        EndTagNameSpan: TextSpan option
+        /// Written `<name ... />`
+        IsSelfClosing: bool
+        /// The start tag's `>` is there; an element still being typed may lack it
+        IsStartTagClosed: bool
+    }
+
+/// A token that is there in the text: not null, and not an empty one the parser put in for
+/// a missing token.
+let private isPresentToken (token: obj option) =
+    token
+    |> Option.bind (stringProperty "Content")
+    |> Option.exists (fun content -> content <> "")
+
+let private isMarkupElement (node: obj) =
+    match node.GetType().Name with
+    | "MarkupElementSyntax"
+    | "MarkupTagHelperElementSyntax" -> true
+    | _ -> false
+
+let private toMarkupElement (element: obj) : RazorMarkupElement option =
+    let tagName (tag: obj) =
+        tryGetChild "Name" tag
+        |> Option.filter (Some >> isPresentToken)
+        |> Option.map (fun name -> nodeSpan name, stringProperty "Content" name |> Option.defaultValue "")
+
+    match tryGetChild "StartTag" element with
+    | None -> None
+    | Some startTag ->
+        tagName startTag
+        |> Option.map (fun (startTagNameSpan, name) ->
+            let endTagName = tryGetChild "EndTag" element |> Option.bind tagName
+
+            { Name = name
+              Span = nodeSpan element
+              StartTagSpan = nodeSpan startTag
+              StartTagNameSpan = startTagNameSpan
+              EndTagNameSpan = endTagName |> Option.map fst
+              IsSelfClosing = tryGetChild "ForwardSlash" startTag |> isPresentToken
+              IsStartTagClosed = tryGetChild "CloseAngle" startTag |> isPresentToken })
+
+/// The HTML and tag helper elements in `cshtmlPath`, outermost first; `None` where the
+/// generator has no code document.
+let tryGetRazorMarkupElements (project: Project) (cshtmlPath: string) : Async<RazorMarkupElement list option> = async {
+    match! tryGetRazorCodeDocument project cshtmlPath with
+    | None -> return None
+    | Some codeDocument ->
+        let rec find (node: obj) : RazorMarkupElement seq =
+            let own =
+                if isMarkupElement node then
+                    toMarkupElement node |> Option.toList
+                else
+                    []
+
+            Seq.append own (childNodes node |> Seq.collect find)
+
+        return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq |> Some
+}
+
+/// The start and end tag names of the element whose start or end tag name is at `offset` in
+/// `cshtmlPath`; `None` elsewhere, and for elements without an end tag.
+let tryGetRazorMatchingTagNamesAt
+    (project: Project)
+    (cshtmlPath: string)
+    (offset: int)
+    : Async<(TextSpan * TextSpan) option> =
+    async {
+        let covers (span: TextSpan) =
+            span.Start <= offset && offset <= span.End
+
+        let! elements = tryGetRazorMarkupElements project cshtmlPath
+
+        return
+            elements
+            |> Option.defaultValue []
+            |> List.choose (fun e -> e.EndTagNameSpan |> Option.map (fun endTag -> e.StartTagNameSpan, endTag))
+            |> List.filter (fun (startTag, endTag) -> covers startTag || covers endTag)
+            |> List.tryLast
+    }
+
+/// A name in `.cshtml` markup.
+type RazorMarkupName =
+    | RazorElementName of elementName: string
+    /// An attribute's name, in a start tag of `elementName`
+    | RazorAttributeName of elementName: string
+
+let private isStartTag (node: obj) =
+    match node.GetType().Name with
+    | "MarkupStartTagSyntax"
+    | "MarkupTagHelperStartTagSyntax" -> true
+    | _ -> false
+
+let rec private enclosingStartTag (node: obj) =
+    match getPropertyValue "Parent" node |> Option.ofObj with
+    | Some parent when isStartTag parent -> Some parent
+    | Some parent -> enclosingStartTag parent
+    | None -> None
+
+/// The element or attribute name at `offset` in `cshtmlPath`'s markup, with its span; `None`
+/// elsewhere.  Attribute names are left to the caller to read from the text.
+let tryGetRazorMarkupNameAt
+    (project: Project)
+    (cshtmlPath: string)
+    (offset: int)
+    : Async<(TextSpan * RazorMarkupName) option> =
+    async {
+        match! tryGetRazorCodeDocument project cshtmlPath with
+        | None -> return None
+        | Some codeDocument ->
+            let covers (span: TextSpan) =
+                not span.IsEmpty && span.Start <= offset && offset <= span.End
+
+            let tagName (tag: obj) =
+                tryGetChild "Name" tag
+                |> Option.bind (stringProperty "Content")
+                |> Option.defaultValue ""
+
+            let nameAt (node: obj) =
+                match node.GetType().Name with
+                | "MarkupStartTagSyntax"
+                | "MarkupEndTagSyntax"
+                | "MarkupTagHelperStartTagSyntax"
+                | "MarkupTagHelperEndTagSyntax" ->
+                    tryGetChild "Name" node
+                    |> Option.map nodeSpan
+                    |> Option.filter covers
+                    |> Option.map (fun span -> span, RazorElementName(tagName node))
+                | "MarkupAttributeBlockSyntax"
+                | "MarkupMinimizedAttributeBlockSyntax"
+                | "MarkupTagHelperAttributeSyntax"
+                | "MarkupMinimizedTagHelperAttributeSyntax" ->
+                    tryGetChild "Name" node
+                    |> Option.map nodeSpan
+                    |> Option.filter covers
+                    |> Option.bind (fun span ->
+                        enclosingStartTag node
+                        |> Option.map (fun tag -> span, RazorAttributeName(tagName tag)))
+                | _ -> None
+
+            let rec find (node: obj) =
+                match nameAt node with
+                | Some found -> Some found
+                | None ->
+                    childNodes node
+                    |> Seq.filter (fun child ->
+                        let span = nodeSpan child
+                        span.Start <= offset && offset <= span.End)
+                    |> Seq.tryPick find
+
+            return codeDocument |> getRazorSyntaxRoot |> find
+    }
+
+/// What a foldable span of a `.cshtml` is.
+type RazorFoldingKind =
+    | RazorFoldingElement
+    | RazorFoldingCodeBlock
+    | RazorFoldingComment
+
+/// The spans of `cshtmlPath` worth folding: elements, `@{ }` blocks, directives with a body
+/// (`@section`, `@functions`) and comments.  `None` where the generator has no code document.
+let tryGetRazorFoldingSpans (project: Project) (cshtmlPath: string) : Async<(TextSpan * RazorFoldingKind) list option> = async {
+    match! tryGetRazorCodeDocument project cshtmlPath with
+    | None -> return None
+    | Some codeDocument ->
+        let rec find (node: obj) : (TextSpan * RazorFoldingKind) seq =
+            let own =
+                match node.GetType().Name with
+                | "MarkupElementSyntax"
+                | "MarkupTagHelperElementSyntax" -> [ nodeSpan node, RazorFoldingElement ]
+                | "CSharpStatementSyntax"
+                | "RazorDirectiveSyntax" -> [ nodeSpan node, RazorFoldingCodeBlock ]
+                | "RazorCommentBlockSyntax"
+                | "MarkupCommentBlockSyntax" -> [ nodeSpan node, RazorFoldingComment ]
+                | _ -> []
+
+            Seq.append own (childNodes node |> Seq.collect find)
+
+        return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq |> Some
+}
 
 /// A tag helper attribute that can be written on an element: a bound attribute's name, or
 /// the prefix of an indexer like `asp-route-` (`IsPrefix`).

@@ -74,14 +74,19 @@ module SemanticTokens =
               ("json - string", "jsonString")
               ("json - text", "jsonText")
 
-              // Razor syntax in .cshtml files (see razorClassificationTypeName), as the
-              // standard token types editors already colour: a tag helper element is a C#
-              // class, its bound attributes the class's properties.
+              // Razor and HTML syntax in .cshtml files (see razorClassificationTypeName), as
+              // the standard token types editors already colour: a tag helper element is a C#
+              // class, its bound attributes the class's properties; an HTML element is a type,
+              // its attributes properties.
               ("razor - transition", "keyword")
               ("razor - directive", "keyword")
               ("razor - comment", "comment")
               ("razor - tag helper element", "class")
-              ("razor - tag helper attribute", "property") ]
+              ("razor - tag helper attribute", "property")
+              ("html - element", "type")
+              ("html - attribute", "property")
+              ("html - attribute value", "string")
+              ("html - comment", "comment") ]
 
     let private razorClassificationTypeName (classification: Razor.RazorSyntaxClassification) =
         match classification with
@@ -90,6 +95,10 @@ module SemanticTokens =
         | Razor.RazorComment -> "razor - comment"
         | Razor.RazorTagHelperElement -> "razor - tag helper element"
         | Razor.RazorTagHelperAttribute -> "razor - tag helper attribute"
+        | Razor.HtmlElement -> "html - element"
+        | Razor.HtmlAttribute -> "html - attribute"
+        | Razor.HtmlAttributeValue -> "html - attribute value"
+        | Razor.HtmlComment -> "html - comment"
 
     /// `span` cut at line breaks: clients don't assume tokens span lines.
     let private splitSpanByLine (lines: TextLineCollection) (span: TextSpan) : TextSpan list =
