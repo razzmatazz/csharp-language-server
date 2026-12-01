@@ -347,6 +347,46 @@ let ``completion offers tag helper elements and attributes in cshtml markup`` ()
     // <a href="|#": an attribute value, not an attribute name
     Assert.That(labelsAt 2u 9u, Is.Empty)
 
+[<Test>]
+let ``completion offers directives after @ in cshtml files`` () =
+    use client = rentFixture "razorProject"
+
+    use cshtmlFile = client.Open("Project/Views/Home/DirectiveCompletion.cshtml")
+
+    let labelsAt line character (triggerCharacter: string option) =
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context =
+                triggerCharacter
+                |> Option.map (fun c ->
+                    { TriggerKind = CompletionTriggerKind.TriggerCharacter
+                      TriggerCharacter = Some c }) }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items |> Array.map _.Label
+        | _ -> [||]
+
+    // @mo|: directives, alongside the C# an implicit expression may start with
+    let afterDirectivePrefix = labelsAt 1u 3u None
+    Assert.That(afterDirectivePrefix, Does.Contain "model")
+    Assert.That(afterDirectivePrefix, Does.Contain "inject")
+    Assert.That(afterDirectivePrefix, Does.Contain "section")
+    Assert.That(afterDirectivePrefix, Does.Contain "Model")
+
+    // typing `@` itself
+    let afterTransition = labelsAt 2u 1u (Some "@")
+    Assert.That(afterTransition, Does.Contain "model")
+    Assert.That(afterTransition, Does.Contain "using")
+
+    // someone@|example.com: an email address in markup, not a transition
+    Assert.That(labelsAt 3u 11u (Some "@"), Does.Not.Contain "model")
+
 [<TestCase("<")>]
 [<TestCase("@")>]
 let ``completion triggered by a Razor trigger character does nothing in cs files`` (triggerCharacter: string) =
