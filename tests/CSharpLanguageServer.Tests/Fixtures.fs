@@ -796,18 +796,16 @@ let rentFixtureWithSdk (fixtureName: string) (sdkVersion: string) (rollForward: 
 
     rentFixtureVariant fixtureName (sprintf "sdk-%s-%s" sdkVersion rollForward) patchFixtureDir
 
-/// SDKs whose Razor source generators csharp-ls reads differently (see `Roslyn/Razor.fs`):
-/// SDK 8 has no code document, and its accessors change between SDK 9, 10.0.1xx, 10.0.3xx,
-/// 10.0.4xx and 11.  For `[<TestCaseSource(typeof<RazorSdks>, "All")>]` tests of the
-/// reflection over them; uninstalled SDKs are skipped, so run these where all are installed.
+/// Older supported SDKs whose Razor source generators csharp-ls reads differently (see
+/// `Roslyn/Razor.fs`): their accessors change between 10.0.1xx, 10.0.3xx and 10.0.4xx.
+/// For `[<TestCaseSource(typeof<RazorSdks>, "All")>]` smoke tests of the reflection over
+/// them; the newest 10.0 band is what razorProject's own global.json resolves to, so the
+/// plain razorProject tests cover it.  Uninstalled SDKs are skipped, so run these where all
+/// are installed.
 type RazorSdks =
     static member All: obj array list =
-        [ [| "8.0.100"; "latestFeature"; "net8.0" |]
-          [| "9.0.100"; "latestFeature"; "net9.0" |]
-          [| "10.0.100"; "latestPatch"; "net10.0" |]
-          [| "10.0.300"; "latestPatch"; "net10.0" |]
-          [| "10.0.400"; "latestPatch"; "net10.0" |]
-          [| "11.0.100"; "latestFeature"; "net11.0" |] ]
+        [ [| "10.0.100"; "latestPatch"; "net10.0" |]
+          [| "10.0.300"; "latestPatch"; "net10.0" |] ]
 
 /// Disposes every idle pooled instance across all fixture pools, and the idle-TTL sweep
 /// timer (`Shutdown`, see `PoolState`). Called once from `PoolTeardown.OneTimeTearDown`

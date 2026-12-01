@@ -285,9 +285,8 @@ let ``completion works in cshtml files with each Razor SDK`` (sdkVersion: string
     // <p>@(Model.|)</p>
     Assert.That(completionLabelsAt 2u 11u, Does.Contain "Output")
 
-    // <env|: the tag helpers in scope are read differently per SDK; SDK 8 has none
-    if not (sdkVersion.StartsWith "8.") then
-        Assert.That(completionLabelsAt 3u 4u, Does.Contain "environment")
+    // <env|: the tag helpers in scope are read differently per SDK
+    Assert.That(completionLabelsAt 3u 4u, Does.Contain "environment")
 
 [<Test>]
 let ``completion offers tag helper elements and attributes in cshtml markup`` () =

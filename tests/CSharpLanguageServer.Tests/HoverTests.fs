@@ -99,7 +99,7 @@ let testHoverWorksInRazorFile () =
     | _ -> failwith "Some (U3.C1 c) was expected"
 
 // Finding the generated document and the position in it goes through each SDK's Razor
-// generator differently (SDK 8 through #line, the rest through the code document)
+// generator differently
 [<TestCaseSource(typeof<RazorSdks>, "All")>]
 let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string, rollForward: string, tfm: string) =
     use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
@@ -119,7 +119,7 @@ let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string, rollForward: strin
         Assert.That(c.Value.ReplaceLineEndings("\n"), Is.EqualTo("```csharp\nstring? IndexViewModel.Output\n```"))
     | _ -> failwithf "Some (U3.C1 c) was expected, got %A" hover
 
-    // a bound tag helper attribute: SDK 9 keeps its type and property names in metadata
+    // a bound tag helper attribute
     use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")
 
     let tagHelperHoverParams: HoverParams =
@@ -131,7 +131,6 @@ let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string, rollForward: strin
         client.Request("textDocument/hover", tagHelperHoverParams)
 
     match tagHelperHover with
-    | None when sdkVersion.StartsWith "8." -> () // no code document, so no tag helpers
     | Some { Contents = U3.C1 c } -> Assert.That(c.Value, Does.Contain "AnchorTagHelper.Action")
     | _ -> failwithf "Some (U3.C1 c) was expected, got %A" tagHelperHover
 
