@@ -206,8 +206,7 @@ let testReferenceIncludeDeclarationWorksAcrossProjectsWithDifferentMetadataRefer
     // The server's restore on load (like in the platformSpecificTfm regression test) is
     // what makes this meaningful: it produces a project.assets.json for ProjectB so
     // JsonConvert actually resolves to a real (metadata) symbol instead of a compile error.
-    use client =
-        activateFixtureExt "multiProjectReferencesMetadata" defaultClientProfile emptyFixturePatch id
+    use client = rentFixture "multiProjectReferencesMetadata"
 
     use classBFile = client.Open "ProjectB/ClassB.cs"
 

@@ -107,7 +107,7 @@ let ``rebuilding a loaded source generator does not fail due to DLL locking`` ()
 [<Test>]
 let ``go-to-definition on a generated symbol returns a csharp:/<proj>/generated/ URI`` () =
     use client =
-        activateFixtureExt "projectWithSourceGenerator" defaultClientProfile prebuildGenerator id
+        rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
 
     use classFile = client.Open "Project/Class.cs"
 
@@ -131,7 +131,7 @@ let ``go-to-definition on a generated symbol returns a csharp:/<proj>/generated/
 [<Test>]
 let ``csharp/metadata returns source text for a generated document`` () =
     use client =
-        activateFixtureExt "projectWithSourceGenerator" defaultClientProfile prebuildGenerator id
+        rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
 
     use classFile = client.Open "Project/Class.cs"
 
@@ -174,7 +174,7 @@ let ``go-to-definition on generated symbol works without obj directory`` () =
     // Roslyn in-memory compilation. This validates that our virtual URI path works
     // even when the generated file does not exist on disk.
     use client =
-        activateFixtureExt "projectWithSourceGenerator" defaultClientProfile prebuildGenerator id
+        rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
 
     use classFile = client.Open "Project/Class.cs"
 

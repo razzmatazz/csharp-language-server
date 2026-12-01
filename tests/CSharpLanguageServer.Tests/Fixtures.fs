@@ -27,7 +27,7 @@
 /// Idle instances are freed (semaphore permit released) two ways:
 ///   - Reactively, right before any new boot is committed to (`evictIfSaturated`, called
 ///     from `drainWaiters`'s boot branch and from `AdHocBoot`) if the semaphore currently
-///     has zero free permits: the globally-oldest idle instance (any fixture) is evicted
+///     has zero free permits: an idle instance of the least-rented fixture is evicted
 ///     to guarantee the upcoming boot won't wait forever. Also checked once more, from the
 ///     other direction, right when an instance would otherwise become newly idle
 ///     (`CheckIn`) -- closes the gap for a caller *already* blocked inside
@@ -259,31 +259,44 @@ let private disposeInBackground (client: LspTestClient) =
 /// + currently leased, *including* ones a boot has been reserved for but hasn't finished
 /// yet) so we never kick off more than `maxPoolSize ()` concurrent boots for this fixture.
 /// `Idle` instances carry the `DateTime` they became idle at, used both by TTL eviction and
-/// to pick the globally-oldest instance to evict under pressure (`evictOldestIdle`).
+/// to pick which of a fixture's instances to evict under pressure (`evictLeastPopularIdle`).
+/// `RentCount` counts every `Rent` of this fixture so far: under pressure, idle instances
+/// of the least-rented fixtures go first, so the popular ones stay warm.
 /// `Waiters` holds reply channels for `Rent` calls that arrived while the pool had no idle
 /// instance and no room to grow — satisfied in order as instances become available.
+/// `Booting` is set while a boot for this fixture is in flight: at most one boots at a
+/// time, so a burst of `Rent` calls queues for a warm instance (each lease of which is
+/// typically milliseconds long) instead of booting one server per waiter, all competing
+/// for CPU with each other — the pool only grows while waiters outlast each boot.
 type private FixturePoolState =
     { Idle: (LspTestClient * DateTime) list
       Waiters: AsyncReplyChannel<RentReply> list
-      CreatedCount: int }
+      CreatedCount: int
+      Booting: bool
+      RentCount: int }
 
 let private emptyFixturePoolState =
     { Idle = []
       Waiters = []
-      CreatedCount = 0 }
+      CreatedCount = 0
+      Booting = false
+      RentCount = 0 }
 
-/// Evicts the single globally-oldest idle instance across *every* fixture's pool (not just
-/// one particular fixture) — frees exactly one `activeClientsSemaphore` permit, eventually
-/// (`disposeInBackground` doesn't block on it). No-op if nothing is currently idle anywhere.
-let private evictOldestIdle (state: Map<string, FixturePoolState>) : Map<string, FixturePoolState> =
-    let oldest =
+/// Evicts a single idle instance across *every* fixture's pool (not just one particular
+/// fixture): the oldest idle one of the least-rented fixture that has any (see `RentCount`)
+/// — frees exactly one `activeClientsSemaphore` permit, eventually (`disposeInBackground`
+/// doesn't block on it). No-op if nothing is currently idle anywhere.
+let private evictLeastPopularIdle (state: Map<string, FixturePoolState>) : Map<string, FixturePoolState> =
+    let leastPopular =
         state
         |> Map.toSeq
-        |> Seq.collect (fun (name, fps) -> fps.Idle |> Seq.map (fun (client, since) -> name, client, since))
-        |> Seq.sortBy (fun (_, _, since) -> since)
+        |> Seq.collect (fun (name, fps) ->
+            fps.Idle
+            |> Seq.map (fun (client, since) -> name, client, (fps.RentCount, since)))
+        |> Seq.sortBy (fun (_, _, key) -> key)
         |> Seq.tryHead
 
-    match oldest with
+    match leastPopular with
     | None -> state
     | Some(fixtureName, client, _) ->
         disposeInBackground client
@@ -302,7 +315,7 @@ let private evictOldestIdle (state: Map<string, FixturePoolState>) : Map<string,
 /// (and, absent this, permanently) claimed by other idle pooled instances.
 let private evictIfSaturated (state: Map<string, FixturePoolState>) : Map<string, FixturePoolState> =
     if activeClientsSemaphore.CurrentCount = 0 then
-        evictOldestIdle state
+        evictLeastPopularIdle state
     else
         state
 
@@ -341,9 +354,10 @@ type private PoolMessage =
     | Shutdown of AsyncReplyChannel<unit>
 
 /// After any change that might free up capacity or add an idle instance, satisfies as
-/// many pending waiters as possible from `Idle`. If none are idle but there's still room
-/// to grow (`CreatedCount < maxPoolSize ()`), reserves the slot immediately (so a burst of
-/// concurrent `Rent` calls can't over-request boots), evicts an idle instance elsewhere if
+/// many pending waiters as possible from `Idle`. If none are idle, no boot for this fixture
+/// is already in flight (`Booting`), and there's still room to grow (`CreatedCount <
+/// maxPoolSize ()`), reserves the slot immediately (so a burst of concurrent `Rent` calls
+/// can't over-request boots), evicts an idle instance elsewhere if
 /// the semaphore looks saturated, and fires the actual boot off as a background `Async`
 /// that reports back via `BootCompleted` whenever it finishes — this function itself never
 /// blocks, regardless of how long that boot ends up taking.
@@ -366,7 +380,7 @@ let rec private drainWaiters
                  { fps with
                      Waiters = restWaiters
                      Idle = restIdle })
-    | rc :: restWaiters, [] when fps.CreatedCount < maxPoolSize () ->
+    | rc :: restWaiters, [] when not fps.Booting && fps.CreatedCount < maxPoolSize () ->
         // Evict here, right before committing to the boot -- not any earlier -- so it can
         // never cannibalize an idle instance this very fixture could otherwise have handed
         // straight to `rc` in the branch above.
@@ -380,7 +394,8 @@ let rec private drainWaiters
                  fixtureName
                  { fps with
                      Waiters = restWaiters
-                     CreatedCount = fps.CreatedCount + 1 })
+                     CreatedCount = fps.CreatedCount + 1
+                     Booting = true })
     | _ -> state
 
 and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
@@ -408,7 +423,8 @@ and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
                      |> Map.add
                          fixtureName
                          { fps with
-                             Waiters = fps.Waiters @ [ rc ] }) }
+                             Waiters = fps.Waiters @ [ rc ]
+                             RentCount = fps.RentCount + 1 }) }
 
     | CheckIn(fixtureName, client) ->
         let fps =
@@ -420,54 +436,56 @@ and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
             if isHealthy client then
                 client.ResetAccumulatedState()
 
-                if activeClientsSemaphore.CurrentCount = 0 then
-                    // Fully saturated right now: don't let this instance sit idle holding
-                    // a permit nobody else can get at -- free it immediately instead. A
-                    // caller already blocked inside `WaitAsync` at this exact moment isn't
-                    // reachable by `evictIfSaturated` (which only runs when *starting* a
-                    // new boot) or by the TTL sweep (which only runs periodically) -- this
-                    // closes that specific gap.
-                    disposeInBackground client
-
-                    { fps with
-                        CreatedCount = fps.CreatedCount - 1 }
-                else
-                    { fps with
-                        Idle = (client, DateTime.UtcNow) :: fps.Idle }
+                { fps with
+                    Idle = (client, DateTime.UtcNow) :: fps.Idle }
             else
                 disposeInBackground client
 
                 { fps with
                     CreatedCount = fps.CreatedCount - 1 }
 
+        let fixtures = state.Fixtures |> Map.add fixtureName fps
+
+        // Fully saturated right now: don't let every idle instance sit holding a permit
+        // nobody else can get at -- free one immediately instead, the least popular (which
+        // may well be this very instance, or one of a less-rented fixture's). A caller
+        // already blocked inside `WaitAsync` at this exact moment isn't reachable by
+        // `evictIfSaturated` (which only runs when *starting* a new boot) or by the TTL
+        // sweep (which only runs periodically) -- this closes that specific gap. Not while
+        // this fixture has waiters of its own, though: handing them this warm instance (via
+        // `drainWaiters` below) beats discarding it and booting a fresh one, and the permit
+        // still comes free on the check-in that finds the queue empty.
+        let fixtures =
+            if activeClientsSemaphore.CurrentCount = 0 && List.isEmpty fps.Waiters then
+                evictLeastPopularIdle fixtures
+            else
+                fixtures
+
         { state with
-            Fixtures = drainWaiters fixtureName (state.Fixtures |> Map.add fixtureName fps) }
+            Fixtures = drainWaiters fixtureName fixtures }
 
     | BootCompleted(fixtureName, rc, result) ->
         rc.Reply(result)
 
-        match result with
-        | Ok _ ->
-            // The slot was already reserved (CreatedCount bumped) when the boot was
-            // kicked off in `drainWaiters` — nothing further to update.
-            state
-        | Error _ ->
-            // The reserved slot never materialized; free it back up and let another
-            // still-pending waiter (if any) trigger a fresh boot attempt.
-            let fps =
-                state.Fixtures
-                |> Map.tryFind fixtureName
-                |> Option.defaultValue emptyFixturePoolState
+        let fps =
+            state.Fixtures
+            |> Map.tryFind fixtureName
+            |> Option.defaultValue emptyFixturePoolState
 
-            { state with
-                Fixtures =
-                    drainWaiters
-                        fixtureName
-                        (state.Fixtures
-                         |> Map.add
-                             fixtureName
-                             { fps with
-                                 CreatedCount = fps.CreatedCount - 1 }) }
+        // The slot was already reserved (CreatedCount bumped) when the boot was kicked off
+        // in `drainWaiters`; on failure it never materialized, so free it back up. Either
+        // way the boot is no longer in flight, so a still-pending waiter (if any) may now
+        // trigger the next one.
+        let fps =
+            match result with
+            | Ok _ -> { fps with Booting = false }
+            | Error _ ->
+                { fps with
+                    Booting = false
+                    CreatedCount = fps.CreatedCount - 1 }
+
+        { state with
+            Fixtures = drainWaiters fixtureName (state.Fixtures |> Map.add fixtureName fps) }
 
     | AdHocBoot(fixtureName, clientProfile, patchFixtureDir, initializeParamsUpdate, rc) ->
         let fixtures = evictIfSaturated state.Fixtures
