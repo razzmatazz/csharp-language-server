@@ -227,6 +227,35 @@ Tag helper completion (6b) judges the context from the text before the cursor ra
 the syntax tree, since markup being typed is often incomplete and the tree misleads there.
 HTML and `@` completion will likely need the same.
 
+#### Completion list behaviour (checked 2026-12-01)
+
+From a VS Code 1.148 session on a real project (`--rpclog`), VS Code's suggest widget
+source, and a probe against Roslyn:
+
+- **No 1000-item cap.** An earlier session's lists had exactly 1000 items, but Roslyn's
+  `CompletionService` returns 1501 items for a class with 1500 fields, and the same class
+  through csharp-ls reaches the client with all 1506. The later session's lists were 806
+  and 731 items. The 1000s weren't reproduced (that log is overwritten). The RPC log writer
+  in `Program.fs` takes no lock, which may explain a line cut mid-JSON in it (not checked).
+- **`isIncomplete` is always `true` for Roslyn lists** (`.cs` and `.cshtml`); only lists of
+  tag helpers or directives alone say `false`. VS Code then re-requests on every keystroke
+  while on a word (`suggestModel.ts`, `TriggerForIncompleteCompletions`): 10 of 13
+  requests in the session were such re-requests, each returning the same list. Roslyn
+  computes from the word start, not the typed prefix, so `true` gains nothing, and in
+  `.cshtml` each re-request rebuilds the completion copy of the generated document.
+  Roslyn's own LSP server says `true` only when it truncates. Fix: `false` for Roslyn
+  lists; `true` for `.cshtml` lists without a C# part (the position may map to C# after
+  the next keystroke). Not Razor-specific: a separate PR.
+- **Sorting in VS Code** (`completionModel.ts`, `suggest.ts`): fuzzy score against the
+  typed word first, which rewards matching case, so `@mo` ranks `model` and `@Mo` ranks
+  `Model`; then `sortText` compared lowercased, defaulting to the label; then the label.
+  Roslyn sets `sortText` to the label, and our directives have none. So after a bare `@`
+  directives interleave alphabetically with C#, case-insensitively.
+- **Plan for directives:** offer them only when the `@` starts its line (whitespace
+  before it), with `sortText = "0" + label` so they lead there; mid-line, offer the
+  keywords only (`if`, `foreach` are valid there, directives aren't) with `sortText =
+  label`. Inside `@{ }` blocks, leave as is until it bites.
+
 ### 3. Hover and definition
 
 Hover on an element, attribute or directive shows its description. On a tag helper, it
@@ -331,6 +360,8 @@ Both off by default at first, since they override the client's own colouring the
      generated code uses: `__` fields, our `__Completion` class copies, and a fixed list of
      `RazorPage` plumbing (`BeginContext`, `WriteLiteral`, ...; ASP.NET marks almost none of
      them `[EditorBrowsable]`).
+     Follow-up: directives only at the start of a line, sorted first there (see "Completion list
+     behaviour").
    - 5b. HTML data (Design 1); HTML element, attribute and value completion, closing tag
      after `</`, and hover on them. *(Follow-up PR.)*
 6. ~~Tag helper completion, hover and definition~~ Done.
@@ -345,6 +376,8 @@ Both off by default at first, since they override the client's own colouring the
    `.cshtml` isn't, so it returns none there yet.
 8. Inline JS colouring (Design 6). *(Follow-up PR.)*
 9. Inline CSS colouring (Design 6), with ExCSS's tokenizer. *(Follow-up PR.)*
+10. Completion `isIncomplete`: `false` for Roslyn lists, `true` for `.cshtml` lists without a
+    C# part (see "Completion list behaviour"). Not Razor-specific. *(Separate PR.)*
 
 Steps 1–4 and 6 landed in
 [#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5a in
