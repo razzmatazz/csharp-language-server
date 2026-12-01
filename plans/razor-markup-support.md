@@ -220,8 +220,8 @@ sets with descriptions (MIT) as a resource, with a script to regenerate it.
 - **comments and text:** nothing.
 
 Add `<` and `@` to the trigger characters. They're registered for `.cs` too, where `<`
-fires after generic names, so check `.cs` completion doesn't get noisy. `<` is in and acts
-in `.cshtml` only; `@` is not added yet.
+fires after generic names, so check `.cs` completion doesn't get noisy. Both are in and act
+in `.cshtml` only.
 
 Tag helper completion (6b) judges the context from the text before the cursor rather than
 the syntax tree, since markup being typed is often incomplete and the tree misleads there.
@@ -323,7 +323,10 @@ Both off by default at first, since they override the client's own colouring the
 5. Markup completion and hover:
    - 5a. Directive and keyword completion after `@` outside C# (Design 2), with `@` as a
      trigger character acting in `.cshtml` only, and hover on directives (Design 3).
-     *(In progress.)*
+     *(In progress.)* Completion done: a fixed list of directives and keywords, offered
+     alongside the C# completions when the text before the cursor is `@` and a name start
+     (not an email address or `@@`); completion is registered per file kind for clients that
+     register dynamically, so `<` and `@` trigger in `.cshtml` only. Hover on directives left.
    - 5b. HTML data (Design 1); HTML element, attribute and value completion, closing tag
      after `</`, and hover on them. *(Follow-up PR.)*
 6. ~~Tag helper completion, hover and definition~~ Done.

@@ -403,6 +403,82 @@ module Completion =
                     Some(AttributeName tagName)
         | _ -> None
 
+    let private tryGetCshtmlDocument (p: CompletionParams) (context: RequestContext) = async {
+        let! wf, _ = p.TextDocument.Uri |> context.LoadWorkspaceFolder
+
+        return
+            wf
+            |> Option.bind (fun wf ->
+                workspaceFolderUriToPath p.TextDocument.Uri wf
+                |> Option.bind (fun path ->
+                    workspaceFolderAdditionalTextDocumentForPath path wf
+                    |> Option.map (fun d -> path, d)))
+    }
+
+    let private razorDirectives =
+        [ "addTagHelper"
+          "attribute"
+          "functions"
+          "implements"
+          "inherits"
+          "inject"
+          "model"
+          "namespace"
+          "page"
+          "removeTagHelper"
+          "section"
+          "tagHelperPrefix"
+          "using" ]
+
+    let private razorKeywords =
+        [ "do"; "for"; "foreach"; "if"; "lock"; "switch"; "try"; "while" ]
+
+    /// Whether the cursor follows a Razor transition and what may be the start of a directive
+    /// or keyword after it (`@|`, `@mo|`), judged from the text before it; not an email
+    /// address (`someone@|`), nor an escaped `@@`.
+    let private isAfterRazorTransition (text: SourceText) (offset: int) =
+        let mutable nameStart = offset
+
+        while nameStart > 0 && Char.IsLetter text[nameStart - 1] do
+            nameStart <- nameStart - 1
+
+        let transition = nameStart - 1
+
+        let isWordChar c =
+            Char.IsLetterOrDigit c || c = '_' || c = '.' || c = '@'
+
+        transition >= 0
+        && text[transition] = '@'
+        && (transition = 0 || not (isWordChar text[transition - 1]))
+
+    /// Razor directives and keywords after `@` in a `.cshtml`, to go alongside the C#
+    /// completions an implicit expression gets there.
+    let getDirectiveCompletionsForRazorDocument
+        (p: CompletionParams)
+        (context: RequestContext)
+        : Async<CompletionItem array> =
+        async {
+            match! tryGetCshtmlDocument p context with
+            | None -> return [||]
+            | Some(_, cshtmlDocument) ->
+                let! ct = Async.CancellationToken
+                let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+                let offset = Position.toRoslynPosition text.Lines p.Position
+
+                if not (isAfterRazorTransition text offset) then
+                    return [||]
+                else
+                    let item detail name =
+                        { CompletionItem.Create name with
+                            Kind = Some CompletionItemKind.Keyword
+                            Detail = Some detail }
+
+                    return
+                        [ yield! razorDirectives |> List.map (item "Razor directive")
+                          yield! razorKeywords |> List.map (item "Razor keyword") ]
+                        |> Array.ofList
+        }
+
     /// Tag helper completions in a `.cshtml`'s markup: elements after `<`, and the attributes
     /// of the tag helpers that apply to the element being written.
     let getTagHelperCompletionsForRazorDocument
@@ -410,17 +486,7 @@ module Completion =
         (context: RequestContext)
         : Async<CompletionItem array option> =
         async {
-            let! wf, _ = p.TextDocument.Uri |> context.LoadWorkspaceFolder
-
-            let cshtmlDocument =
-                wf
-                |> Option.bind (fun wf ->
-                    workspaceFolderUriToPath p.TextDocument.Uri wf
-                    |> Option.bind (fun path ->
-                        workspaceFolderAdditionalTextDocumentForPath path wf
-                        |> Option.map (fun d -> path, d)))
-
-            match cshtmlDocument with
+            match! tryGetCshtmlDocument p context with
             | None -> return None
             | Some(cshtmlPath, cshtmlDocument) ->
                 let! ct = Async.CancellationToken
@@ -528,12 +594,26 @@ module Completion =
                 | true, _ -> getCompletionsForRazorDocument p context
                 | false, _ -> getCompletionsForCSharpDocument p context
 
+            let! directiveItems =
+                match isRazorDocument with
+                | true -> getDirectiveCompletionsForRazorDocument p context
+                | false -> async.Return [||]
+
             match csharpCompletions with
             | None when isRazorDocument ->
                 let! tagHelperItems = getTagHelperCompletionsForRazorDocument p context
 
+                let items =
+                    match tagHelperItems, directiveItems with
+                    | None, [||] -> None
+                    | _ ->
+                        tagHelperItems
+                        |> Option.defaultValue [||]
+                        |> Array.append directiveItems
+                        |> Some
+
                 return
-                    tagHelperItems
+                    items
                     |> Option.map (fun items ->
                         { IsIncomplete = false
                           Items = items
@@ -567,7 +647,9 @@ module Completion =
                     completionItemMemoryCacheSet cacheItemId roslynDoc roslynItem
 
                 let items =
-                    lspCompletionItemsWithCacheInfo |> Array.map (fun (item, _, _, _) -> item)
+                    lspCompletionItemsWithCacheInfo
+                    |> Array.map (fun (item, _, _, _) -> item)
+                    |> Array.append directiveItems
 
                 return
                     { IsIncomplete = true
