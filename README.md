@@ -157,9 +157,9 @@ Tag helper elements and attributes (`<environment>`, `asp-for`, ...) work like t
 property they stand for: hover, go to definition, type definition, implementation, and
 references and document highlight, which find their tags and attributes in `.cshtml` files.
 Completion offers the tag helper elements in scope after `<`, and inside a tag the attributes
-of the tag helpers that apply to it. After `@`, it offers Razor directives (`model`, `inject`,
-`section`, ...) and keywords (`if`, `foreach`, ...) alongside C#, and hover on a directive
-shows Razor's description of it.
+of the tag helpers that apply to it. After `@`, it offers Razor keywords (`if`, `foreach`, ...)
+alongside C#, and at the start of a line also directives (`model`, `inject`, `section`, ...),
+listed first there; hover on a directive shows Razor's description of it.
 
 # Clients
 

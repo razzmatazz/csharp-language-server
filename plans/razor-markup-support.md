@@ -251,7 +251,7 @@ source, and a probe against Roslyn:
   `Model`; then `sortText` compared lowercased, defaulting to the label; then the label.
   Roslyn sets `sortText` to the label, and our directives have none. So after a bare `@`
   directives interleave alphabetically with C#, case-insensitively.
-- **Plan for directives:** offer them only when the `@` starts its line (whitespace
+- **Directives** (done): offered only when the `@` starts its line (whitespace
   before it), with `sortText = "0" + label` so they lead there; mid-line, offer the
   keywords only (`if`, `foreach` are valid there, directives aren't) with `sortText =
   label`. Inside `@{ }` blocks, leave as is until it bites.
@@ -360,8 +360,9 @@ Both off by default at first, since they override the client's own colouring the
      generated code uses: `__` fields, our `__Completion` class copies, and a fixed list of
      `RazorPage` plumbing (`BeginContext`, `WriteLiteral`, ...; ASP.NET marks almost none of
      them `[EditorBrowsable]`).
-     Follow-up: directives only at the start of a line, sorted first there (see "Completion list
-     behaviour").
+     Directives are offered only where the `@` starts its line, with `sortText = "0" + label`
+     so they lead there; inline, only the keywords, sorting with C# by name (see "Completion
+     list behaviour").
    - 5b. HTML data (Design 1); HTML element, attribute and value completion, closing tag
      after `</`, and hover on them. *(Follow-up PR.)*
 6. ~~Tag helper completion, hover and definition~~ Done.
