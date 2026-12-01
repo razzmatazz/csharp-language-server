@@ -354,9 +354,11 @@ let testSemanticTokensForCSharpInRazorFile () =
 
 // Razor and markup tokens come from each SDK's tag-helper-rewritten syntax tree, whose
 // accessor changes between SDKs
-[<TestCaseSource(typeof<RazorSdks>, "All")>]
-let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: string, rollForward: string, tfm: string) =
-    use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
+// (older 10.0 bands only: the newest is what razorProject's own global.json resolves to)
+[<TestCase("10.0.100")>]
+[<TestCase("10.0.300")>]
+let testSemanticTokensForRazorAndMarkupInRazorFileWithEachSdk (sdkVersion: string) =
+    use client = rentFixtureWithSdk "razorProject" sdkVersion "latestPatch" "net10.0"
     let legend = semanticTokensLegend client
 
     use markupCshtmlFile = client.Open("Project/Views/Home/Markup.cshtml")

@@ -257,9 +257,11 @@ let ``completion works in Razor Pages cshtml files`` () =
 
 // The position in the generated C# comes from each SDK's Razor generator differently, and
 // `@Model.|` leaves the `.` out of what's mapped
-[<TestCaseSource(typeof<RazorSdks>, "All")>]
-let ``completion works in cshtml files with each Razor SDK`` (sdkVersion: string, rollForward: string, tfm: string) =
-    use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
+// (older 10.0 bands only: the newest is what razorProject's own global.json resolves to)
+[<TestCase("10.0.100")>]
+[<TestCase("10.0.300")>]
+let ``completion works in cshtml files with each Razor SDK`` (sdkVersion: string) =
+    use client = rentFixtureWithSdk "razorProject" sdkVersion "latestPatch" "net10.0"
 
     use completionCshtmlFile = client.Open("Project/Views/Home/Completion.cshtml")
 
