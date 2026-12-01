@@ -160,7 +160,7 @@ let testReferenceIncludeDeclarationWorksAcrossProjectsWithDifferentMetadataRefer
 
 [<Test>]
 let testReferenceWorksToRazorPageReferencedValue () =
-    use client = rentFixture "aspnetProject"
+    use client = rentFixture "razorProject"
 
     use testIndexViewModelCsFile = client.Open "Project/Models/Test/IndexViewModel.cs"
     use testControllerCsFile = client.Open "Project/Controllers/TestController.cs"
@@ -260,7 +260,7 @@ let testReferenceWorksToRazorPageReferencedValue () =
 
 [<Test>]
 let testReferenceWorksFromRazorPageReferencedValue () =
-    use client = rentFixture "aspnetProject"
+    use client = rentFixture "razorProject"
 
     use testIndexViewModelCsFile = client.Open "Project/Models/Test/IndexViewModel.cs"
     use testControllerCsFile = client.Open "Project/Controllers/TestController.cs"

@@ -144,7 +144,7 @@ let ``completion works for extension methods`` () =
 
 [<Test>]
 let ``completion works in cshtml files`` () =
-    use client = rentFixture "aspnetProject"
+    use client = rentFixture "razorProject"
 
     use cshtmlFile = client.Open "Project/Views/Test/CompletionTests.cshtml"
 

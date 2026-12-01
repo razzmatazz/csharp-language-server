@@ -39,7 +39,7 @@ let ``test textDocument/documentHighlight works in .cs file`` () =
 
 [<Test>]
 let ``test textDocument/documentHighlight works in .cshtml file`` () =
-    use client = rentFixture "aspnetProject"
+    use client = rentFixture "razorProject"
     use indexCshtmlFile = client.Open "Project/Views/Test/Index.cshtml"
 
 

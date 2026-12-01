@@ -59,7 +59,7 @@ csharp-language-server/
     ├── AssemblyInfo.fs                    # [<Parallelizable(ParallelScope.All)>]
     ├── Fixtures/                          # Sample C# projects for integration tests
     │   ├── genericProject/
-    │   ├── aspnetProject/
+    │   ├── razorProject/
     │   ├── multiFolderWorkspace/
     │   └── ...
     └── *Tests.fs                          # test files (one per feature area)
@@ -576,7 +576,7 @@ Fixtures using this pattern:
 | Fixture | Purpose |
 |---------|---------|
 | `genericProject` | General-purpose C# project used by most tests |
-| `aspnetProject` | ASP.NET project with controllers, views, and Razor files |
+| `razorProject` | ASP.NET MVC project with controllers, views, tag helpers and Razor files |
 | `multiFolderWorkspace` | Two separate project folders for multi-root workspace tests |
 | `multiTargetProject` | Project targeting multiple TFMs |
 | `projectWithEditorConfig` | Project with an `.editorconfig` for formatting-only rules |
