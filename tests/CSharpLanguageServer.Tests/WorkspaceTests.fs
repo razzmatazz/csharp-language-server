@@ -141,12 +141,12 @@ let testDidChangeWatchedFilesCreatedCsFileAddsDocument () =
         "Expected diagnostics for newly Created .cs file to appear in workspace/diagnostic"
 
 // ---------------------------------------------------------------------------
-// .cshtml tests (aspnetProject fixture)
+// .cshtml tests (razorProject fixture)
 // ---------------------------------------------------------------------------
 
 [<Test>]
 let testDidChangeWatchedFilesChangedCshtmlFileReloadsDocument () =
-    use client = activateFixture "aspnetProject"
+    use client = activateFixture "razorProject"
 
     let cshtmlPath =
         Path.Combine(client.SolutionDir, "Project", "Views", "Test", "Index.cshtml")
@@ -189,7 +189,7 @@ let testDidChangeWatchedFilesChangedCshtmlFileReloadsDocument () =
 
 [<Test>]
 let testDidChangeWatchedFilesDeletedCshtmlFileRemovesDocument () =
-    use client = activateFixture "aspnetProject"
+    use client = activateFixture "razorProject"
 
     let cshtmlPath =
         Path.Combine(client.SolutionDir, "Project", "Views", "Test", "Index.cshtml")

@@ -174,7 +174,7 @@ let testPullDiagnosticsWork () =
 
 [<Test>]
 let testPullDiagnosticsWorkForRazorFiles () =
-    use client = rentFixture "aspnetProject"
+    use client = rentFixture "razorProject"
     use cshtmlFile = client.Open("Project/Views/Test/ViewFileWithErrors.cshtml")
 
 

@@ -77,7 +77,7 @@ let testHoverWorksInCSharpFile () =
 
 [<Test>]
 let testHoverWorksInRazorFile () =
-    use client = rentFixture "aspnetProject"
+    use client = rentFixture "razorProject"
 
     use indexCshtmlFile = client.Open("Project/Views/Test/Index.cshtml")
 

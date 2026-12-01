@@ -146,7 +146,7 @@ let testDidCloseNotificationWillRevertFileToStateOnDisk () =
 
 [<Test>]
 let testDidCloseNotificationWillRevertCshtmlFileToStateOnDisk () =
-    use client = activateFixture "aspnetProject"
+    use client = activateFixture "razorProject"
 
     let mutable diagnosticParams: option<DocumentDiagnosticParams> = None
 
@@ -283,7 +283,7 @@ let testOpeningAndClosingNonExistingCsFileRemovesItFromSolution () =
 
 [<Test>]
 let testOpeningAndClosingNonExistingCshtmlFileRemovesItFromSolution () =
-    use client = rentFixture "aspnetProject"
+    use client = rentFixture "razorProject"
 
     let diagnosticsWaitTimeout = TimeSpan.FromSeconds(int64 10)
 
