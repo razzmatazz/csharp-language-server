@@ -16,10 +16,11 @@ All of it stays behind `razorSupport`.
 
 ---
 
-## Today
+## Before #437
 
-With `razorSupport`, `.cshtml` files are `AdditionalDocument`s. Every feature goes through
-the Razor source generator's output:
+What this plan started from; see "Steps" for what has changed since. With `razorSupport`,
+`.cshtml` files are `AdditionalDocument`s. Every feature goes through the Razor source
+generator's output:
 
 - `solutionGetRazorDocumentForPath` (`Roslyn/Solution.fs`) finds the generated tree by
   guessing its hint name, in two layouts that differ between SDKs;
@@ -141,8 +142,9 @@ an 80 KB view (the body repeated 200 times), each edit costs 490–620 ms, becau
 regenerates the whole file. That's acceptable; it's the cost csharp-ls already pays today
 for the generated C#.
 
-**Not checked yet:** completion inside `asp-for` through the mapping (the mapping exists);
-whether the `.` patch in `getCompletionsForRazorDocument` is still needed; `.razor` files.
+**Not checked in the spike**, answered since: completion inside `asp-for` works through the
+mapping (see "Open questions"); the `.` patch is still needed for `@Model.|` (see "Moving
+existing code onto it"). `.razor` files remain open.
 
 ### Roslyn's own Razor support and HTML
 
@@ -218,7 +220,12 @@ sets with descriptions (MIT) as a resource, with a script to regenerate it.
 - **comments and text:** nothing.
 
 Add `<` and `@` to the trigger characters. They're registered for `.cs` too, where `<`
-fires after generic names, so check `.cs` completion doesn't get noisy.
+fires after generic names, so check `.cs` completion doesn't get noisy. `<` is in and acts
+in `.cshtml` only; `@` is not added yet.
+
+Tag helper completion (6b) judges the context from the text before the cursor rather than
+the syntax tree, since markup being typed is often incomplete and the tree misleads there.
+HTML and `@` completion will likely need the same.
 
 ### 3. Hover and definition
 
@@ -236,10 +243,12 @@ then covers every file:
 
 - **C#:** classify the generated document with Roslyn's `Classifier` as for `.cs`, and
   carry the spans back through source mappings;
-- **markup and Razor:** from the syntax tree, with token types added to the legend and
-  named as VS Code's Razor extension names them (`razorTagHelperElement`,
-  `razorTagHelperAttribute`, `razorDirective`, `razorTransition`, `markupElement`,
-  `markupAttribute`, `markupComment`, ...). Clients that don't know a type ignore it.
+- **Razor:** from the syntax tree, as the standard token types editors already colour,
+  not VS Code's Razor-specific names (`razorTagHelperElement`, ...), which most clients
+  don't know: transitions and directive keywords are `keyword`, Razor comments `comment`,
+  a tag helper element `class` and its bound attributes `property` (the C# class and
+  properties they stand for). Plain HTML elements, attributes and comments get no tokens,
+  so the client's HTML grammar colours them.
 
 Range requests filter the same result. `<script>` and `<style>` bodies get no tokens until
 Design 6, so the client's own colours show there.
@@ -311,7 +320,12 @@ Both off by default at first, since they override the client's own colouring the
    - 3a. ~~C# through the source mappings~~ Done (SDK 9+; SDK 8 gets none).
    - 3b. ~~Razor and markup from the syntax tree~~ Done.
 4. ~~Move existing code onto source mappings (table above), one piece at a time.~~ Done.
-5. HTML data; markup completion and hover. *(Follow-up PR.)*
+5. Markup completion and hover:
+   - 5a. Directive and keyword completion after `@` outside C# (Design 2), with `@` as a
+     trigger character acting in `.cshtml` only, and hover on directives (Design 3).
+     *(In progress.)*
+   - 5b. HTML data (Design 1); HTML element, attribute and value completion, closing tag
+     after `</`, and hover on them. *(Follow-up PR.)*
 6. ~~Tag helper completion, hover and definition~~ Done.
    - 6a. ~~Hover, definition, type definition, implementation, references and document
      highlight~~ Done: the symbol at a tag helper tag or bound attribute is its class or
@@ -319,13 +333,15 @@ Both off by default at first, since they override the client's own colouring the
    - 6b. ~~Completion of tag helper elements and attributes in scope~~ Done: after `<` (also a
      trigger character, ignored in `.cs`), and between a start tag's attributes, judged from
      the text before the cursor since markup being typed is often incomplete.
-7. Typing and extras from Design 5. *(Follow-up PR.)*
+7. Typing and extras from Design 5. *(Follow-up PR.)* Folding ranges are already
+   registered for `.cshtml`, but the handler looks the file up as a `Document`, which a
+   `.cshtml` isn't, so it returns none there yet.
 8. Inline JS colouring (Design 6). *(Follow-up PR.)*
 9. Inline CSS colouring (Design 6), with ExCSS's tokenizer. *(Follow-up PR.)*
 
 Steps 1–4 and 6 landed in
-[#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5 and 7–9 are left for a
-follow-up PR.
+[#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5a is in progress; 5b
+and 7–9 are left for follow-up PRs.
 
 Each step: tests in the handler's own test file in `tests/CSharpLanguageServer.Tests`, against
 the `razorProject` fixture on SDK 10; only behaviour that goes through SDK-specific Razor

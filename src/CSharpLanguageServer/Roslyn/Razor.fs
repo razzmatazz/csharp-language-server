@@ -186,9 +186,10 @@ let private getRazorSyntaxRoot (codeDocument: obj) : obj =
     |> (fun getSyntaxTree -> getSyntaxTree ())
     |> getPropertyValue "Root"
 
-/// Classifies the Razor and markup syntax of `cshtmlPath` (directives, transitions, comments,
-/// elements, attributes, tag helpers), from the generator's tag-helper-rewritten syntax
-/// tree; `None` on SDK 8, whose generator has no code document.
+/// Classifies the Razor syntax of `cshtmlPath` (transitions, directive keywords, Razor
+/// comments, tag helper elements and bound attributes; not plain HTML), from the
+/// generator's tag-helper-rewritten syntax tree; `None` on SDK 8, whose generator has no
+/// code document.
 let tryGetRazorSyntaxClassifications
     (project: Project)
     (cshtmlPath: string)
