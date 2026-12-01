@@ -100,9 +100,11 @@ let testHoverWorksInRazorFile () =
 
 // Finding the generated document and the position in it goes through each SDK's Razor
 // generator differently
-[<TestCaseSource(typeof<RazorSdks>, "All")>]
-let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string, rollForward: string, tfm: string) =
-    use client = rentFixtureWithSdk "razorProject" sdkVersion rollForward tfm
+// (older 10.0 bands only: the newest is what razorProject's own global.json resolves to)
+[<TestCase("10.0.100")>]
+[<TestCase("10.0.300")>]
+let testHoverWorksInRazorFileWithEachSdk (sdkVersion: string) =
+    use client = rentFixtureWithSdk "razorProject" sdkVersion "latestPatch" "net10.0"
 
     use indexCshtmlFile = client.Open("Project/Views/Home/Index.cshtml")
 
