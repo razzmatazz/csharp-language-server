@@ -468,10 +468,17 @@ module Completion =
         || label.EndsWith "__Completion"
         || razorPagePlumbing.Contains label
 
-    /// Whether the cursor follows a Razor transition and what may be the start of a directive
-    /// or keyword after it (`@|`, `@mo|`), judged from the text before it; not an email
-    /// address (`someone@|`), nor an escaped `@@`.
-    let private isAfterRazorTransition (text: SourceText) (offset: int) =
+    /// Where a Razor transition before the cursor is, for which directives and keywords apply.
+    type private RazorTransitionPlace =
+        /// Only whitespace before the `@` on its line: where directives go
+        | LineStart
+        /// After markup or text on the same line: inline keywords only
+        | Inline
+
+    /// Where the Razor transition the cursor follows is, with what may be the start of a
+    /// directive or keyword after it (`@|`, `@mo|`), judged from the text before it; `None`
+    /// for an email address (`someone@|`), an escaped `@@`, or no transition.
+    let private razorTransitionPlace (text: SourceText) (offset: int) : RazorTransitionPlace option =
         let mutable nameStart = offset
 
         while nameStart > 0 && Char.IsLetter text[nameStart - 1] do
@@ -482,12 +489,27 @@ module Completion =
         let isWordChar c =
             Char.IsLetterOrDigit c || c = '_' || c = '.' || c = '@'
 
-        transition >= 0
-        && text[transition] = '@'
-        && (transition = 0 || not (isWordChar text[transition - 1]))
+        if
+            transition >= 0
+            && text[transition] = '@'
+            && (transition = 0 || not (isWordChar text[transition - 1]))
+        then
+            let line = text.Lines.GetLineFromPosition transition
+            let beforeTransition = text.ToString(TextSpan.FromBounds(line.Start, transition))
+
+            Some(
+                if String.IsNullOrWhiteSpace beforeTransition then
+                    LineStart
+                else
+                    Inline
+            )
+        else
+            None
 
     /// Razor directives and keywords after `@` in a `.cshtml`, to go alongside the C#
-    /// completions an implicit expression gets there.
+    /// completions an implicit expression gets there: at the start of a line, directives and
+    /// keywords, sorting before C# (Roslyn's sort text is the label, and no C# name starts
+    /// with a digit); inline, the keywords only, sorting with C# by name.
     let getDirectiveCompletionsForRazorDocument
         (p: CompletionParams)
         (context: RequestContext)
@@ -500,18 +522,20 @@ module Completion =
                 let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
                 let offset = Position.toRoslynPosition text.Lines p.Position
 
-                if not (isAfterRazorTransition text offset) then
-                    return [||]
-                else
-                    let item detail name =
-                        { CompletionItem.Create name with
-                            Kind = Some CompletionItemKind.Keyword
-                            Detail = Some detail }
+                let item detail sortText name =
+                    { CompletionItem.Create name with
+                        Kind = Some CompletionItemKind.Keyword
+                        Detail = Some detail
+                        SortText = Some(sortText name) }
 
-                    return
-                        [ yield! razorDirectives |> List.map (item "Razor directive")
-                          yield! razorKeywords |> List.map (item "Razor keyword") ]
+                return
+                    match razorTransitionPlace text offset with
+                    | None -> [||]
+                    | Some LineStart ->
+                        [ yield! razorDirectives |> List.map (item "Razor directive" ((+) "0"))
+                          yield! razorKeywords |> List.map (item "Razor keyword" ((+) "0")) ]
                         |> Array.ofList
+                    | Some Inline -> razorKeywords |> List.map (item "Razor keyword" id) |> Array.ofList
         }
 
     /// Tag helper completions in a `.cshtml`'s markup: elements after `<`, and the attributes

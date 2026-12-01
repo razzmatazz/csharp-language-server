@@ -353,7 +353,7 @@ let ``completion offers directives after the Razor transition in cshtml files`` 
 
     use cshtmlFile = client.Open("Project/Views/Home/DirectiveCompletion.cshtml")
 
-    let labelsAt line character (triggerCharacter: string option) =
+    let itemsAt line character (triggerCharacter: string option) =
         let completionParams: CompletionParams =
             { TextDocument = { Uri = cshtmlFile.Uri }
               Position = { Line = line; Character = character }
@@ -369,8 +369,14 @@ let ``completion offers directives after the Razor transition in cshtml files`` 
             client.Request("textDocument/completion", completionParams)
 
         match completion with
-        | Some(U2.C2 cl) -> cl.Items |> Array.map _.Label
+        | Some(U2.C2 cl) -> cl.Items
         | _ -> [||]
+
+    let labelsAt line character triggerCharacter =
+        itemsAt line character triggerCharacter |> Array.map _.Label
+
+    let sortTextOf label (items: CompletionItem array) =
+        items |> Array.tryFind (fun i -> i.Label = label) |> Option.bind _.SortText
 
     // @mo|: directives, alongside the C# an implicit expression may start with
     let afterDirectivePrefix = labelsAt 1u 3u None
@@ -398,6 +404,21 @@ let ``completion offers directives after the Razor transition in cshtml files`` 
 
     // someone@|example.com: an email address in markup, not a transition
     Assert.That(labelsAt 3u 11u (Some "@"), Does.Not.Contain "model")
+
+    // at the start of a line, directives and keywords sort before C#
+    let atLineStart = itemsAt 1u 3u None
+    Assert.That(sortTextOf "model" atLineStart, Is.EqualTo(Some "0model"))
+    Assert.That(sortTextOf "if" atLineStart, Is.EqualTo(Some "0if"))
+    Assert.That(sortTextOf "Model" atLineStart, Is.EqualTo(Some "Model"))
+
+    // <p>@Mo|</p>: inline, only keywords are valid, sorting with C# by name
+    let midLine = itemsAt 5u 6u None
+    Assert.That(midLine |> Array.map _.Label, Does.Not.Contain "model")
+    Assert.That(midLine |> Array.map _.Label, Does.Contain "Model")
+    Assert.That(sortTextOf "if" midLine, Is.EqualTo(Some "if"))
+
+    // an indented line still starts with the `@`
+    Assert.That(labelsAt 6u 7u None, Does.Contain "using")
 
 [<TestCase("<")>]
 [<TestCase("@")>]
