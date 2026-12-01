@@ -694,6 +694,13 @@ let testWorkspaceDiagnosticsReturnUnchangedOnSecondPoll () =
                 Assert.Fail(sprintf "expected Unchanged on second poll but got full report for %s" fullReport.Uri)
     | None -> Assert.Fail("expected Some WorkspaceDiagnosticReport on second poll")
 
+/// Default (push-diagnostics) client capabilities, with analyzers turned on.
+let private pushAnalyzersProfile =
+    { defaultClientProfile with
+        ServerConfig =
+            { defaultClientProfile.ServerConfig with
+                analyzersEnabled = Some true } }
+
 [<Test>]
 let testWorkspaceDiagnosticsEmitEmptyFullReportForDocumentThatBecomesClean () =
     // Regression: when a document goes from having diagnostics to having none (e.g. after
@@ -708,14 +715,8 @@ let testWorkspaceDiagnosticsEmitEmptyFullReportForDocumentThatBecomesClean () =
     // suffix, then sending a second poll whose previousResultIds have "/false" — forcing a
     // full re-scan.  Any URI that produces zero diagnostics must appear as an empty full
     // report, not be absent.
-    let profile =
-        { defaultClientProfile with
-            ServerConfig =
-                { defaultClientProfile.ServerConfig with
-                    analyzersEnabled = Some true } }
-
     use client =
-        activateFixtureExt "projectWithEditorConfigAnalyzers" profile emptyFixturePatch id
+        rentFixtureWithProfile "projectWithEditorConfigAnalyzers" "pushAnalyzers" pushAnalyzersProfile
 
     // Open a file to trigger solution loading before polling
     use _classFile = client.Open("Project/Class.cs")
@@ -887,14 +888,8 @@ let testWorkspaceDiagnosticsSecondPollIsUnchangedInMultiProjectSolution () =
 let testWorkspaceDiagnosticsStreamingEmitEmptyFullReportForDocumentThatBecomesClean () =
     // Streaming variant of the test above: mismatched resultIds (simulating analyzer toggle)
     // must cause a full re-scan; every URI from previousResultIds must appear in $/progress.
-    let profile =
-        { defaultClientProfile with
-            ServerConfig =
-                { defaultClientProfile.ServerConfig with
-                    analyzersEnabled = Some true } }
-
     use client =
-        activateFixtureExt "projectWithEditorConfigAnalyzers" profile emptyFixturePatch id
+        rentFixtureWithProfile "projectWithEditorConfigAnalyzers" "pushAnalyzers" pushAnalyzersProfile
 
     // Open a file to trigger solution loading before polling
     use _classFile = client.Open("Project/Class.cs")

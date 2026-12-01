@@ -167,7 +167,7 @@ let private analyzerClientProfile =
 [<Test>]
 let testPullDiagnosticsIncludeEditorConfigAnalyzerRules () =
     use client =
-        activateFixtureExt "projectWithEditorConfigAnalyzers" analyzerClientProfile emptyFixturePatch id
+        rentFixtureWithProfile "projectWithEditorConfigAnalyzers" "analyzers" analyzerClientProfile
 
     use classFile = client.Open("Project/Class.cs")
 
@@ -234,7 +234,7 @@ let testPushDiagnosticsIncludeEditorConfigAnalyzerRules () =
 [<Test>]
 let testWorkspaceDiagnosticsIncludeAnalyzerDiagnostics () =
     use client =
-        activateFixtureExt "projectWithEditorConfigAnalyzers" analyzerClientProfile emptyFixturePatch id
+        rentFixtureWithProfile "projectWithEditorConfigAnalyzers" "analyzers" analyzerClientProfile
 
     // Open a file to ensure the solution is fully loaded and the workspace/configuration
     // SettingsChange (analyzersEnabled = true) has been applied before we fire
@@ -362,7 +362,7 @@ let testAnalyzerPipelineDoesNotCrashWhenNoAnalyzersPresent () =
     // configured with diagnostic severity rules. Uses the genericProject fixture which has
     // no .editorconfig analyzer rules.
     use client =
-        activateFixtureExt "genericProject" analyzerClientProfile emptyFixturePatch id
+        rentFixtureWithProfile "genericProject" "analyzers" analyzerClientProfile
 
     use classFile = client.Open("Project/Class.cs")
 

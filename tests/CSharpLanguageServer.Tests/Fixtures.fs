@@ -220,10 +220,11 @@ let private activeClientsSemaphore =
 /// hanging `PostAndReply` forever or killing the pool actor).
 type private RentReply = Result<LspTestClient, exn>
 
-/// Pool keys of fixture variants (see `rentFixtureVariant`), each naming the fixture to boot
-/// and the patch to apply to its copy.  Any other pool key is a fixture name, booted unpatched.
+/// Pool keys of fixture variants (see `rentFixtureVariant`/`rentFixtureWithProfile`), each
+/// naming the fixture to boot, the client profile to boot it with and the patch to apply to
+/// its copy.  Any other pool key is a fixture name, booted unpatched with the default profile.
 let private fixtureVariants =
-    System.Collections.Concurrent.ConcurrentDictionary<string, string * (string -> unit)>()
+    System.Collections.Concurrent.ConcurrentDictionary<string, string * LspClientProfile * (string -> unit)>()
 
 /// Acquires a permit, then constructs and loads a fresh `LspTestClient` — the only place
 /// in this assembly that does either. On failure (including a `LoadSolution` failure after
@@ -572,13 +573,13 @@ and private poolManager: MailboxProcessor<PoolMessage> =
 /// ...` group) calls this before the compiler has otherwise inferred its type from its own
 /// definition here — without the annotation that lookup is of indeterminate type (FS0072).
 and private startPooledBoot (fixtureName: string) (rc: AsyncReplyChannel<RentReply>) : unit =
-    let fixtureToBoot, patchFixtureDir =
+    let fixtureToBoot, clientProfile, patchFixtureDir =
         match fixtureVariants.TryGetValue fixtureName with
         | true, variant -> variant
-        | false, _ -> fixtureName, emptyFixturePatch
+        | false, _ -> fixtureName, defaultClientProfile, emptyFixturePatch
 
     Async.StartWithContinuations(
-        bootClientAsync fixtureToBoot defaultClientProfile patchFixtureDir id,
+        bootClientAsync fixtureToBoot clientProfile patchFixtureDir id,
         (fun result -> poolManager.Post(BootCompleted(fixtureName, rc, result))),
         (fun ex -> poolManager.Post(BootCompleted(fixtureName, rc, Error ex))),
         (fun _ -> ())
@@ -726,7 +727,25 @@ let rentFixture (fixtureName: string) : PooledLspTestClient =
 /// variant share them; `patchFixtureDir` must be the same for every rent of a variant.
 let rentFixtureVariant (fixtureName: string) (variant: string) (patchFixtureDir: string -> unit) : PooledLspTestClient =
     let poolKey = sprintf "%s@%s" fixtureName variant
-    fixtureVariants.TryAdd(poolKey, (fixtureName, patchFixtureDir)) |> ignore
+
+    fixtureVariants.TryAdd(poolKey, (fixtureName, defaultClientProfile, patchFixtureDir))
+    |> ignore
+
+    rentFixture poolKey
+
+/// Like `rentFixture`, for a server booted with `clientProfile` instead of the default one.
+/// Instances are pooled per `profileName`, so tests renting the same one share them;
+/// `clientProfile` must be the same for every rent of a `profileName`.
+let rentFixtureWithProfile
+    (fixtureName: string)
+    (profileName: string)
+    (clientProfile: LspClientProfile)
+    : PooledLspTestClient =
+    let poolKey = sprintf "%s#%s" fixtureName profileName
+
+    fixtureVariants.TryAdd(poolKey, (fixtureName, clientProfile, emptyFixturePatch))
+    |> ignore
+
     rentFixture poolKey
 
 let private installedSdkVersions =
