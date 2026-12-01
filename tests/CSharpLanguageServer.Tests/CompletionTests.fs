@@ -38,7 +38,7 @@ let ``completion works in a .cs file`` () =
 
     match completion0 with
     | Some(U2.C2 cl) ->
-        Assert.That(cl.IsIncomplete, Is.True)
+        Assert.That(cl.IsIncomplete, Is.False)
         Assert.That(cl.ItemDefaults.IsSome, Is.False)
         Assert.That(cl.Items.Length, Is.EqualTo(6))
 
@@ -347,6 +347,33 @@ let ``completion offers tag helper elements and attributes in cshtml markup`` ()
 
     // <a href="|#": an attribute value, not an attribute name
     Assert.That(labelsAt 2u 9u, Is.Empty)
+
+[<Test>]
+let ``completion lists in cshtml files are incomplete only without C# items`` () =
+    use client = rentFixture "razorProject"
+
+    let isIncompleteAt (file: string) line character =
+        use cshtmlFile = client.Open(file)
+
+        let completionParams: CompletionParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None
+              Context = None }
+
+        let completion: U2<CompletionItem array, CompletionList> option =
+            client.Request("textDocument/completion", completionParams)
+
+        match completion with
+        | Some(U2.C2 cl) -> cl.IsIncomplete
+        | _ -> failwith "a completion list was expected at this position"
+
+    // @mo|: directives and C#; the client filters the list as the user types
+    Assert.That(isIncompleteAt "Project/Views/Home/DirectiveCompletion.cshtml" 1u 3u, Is.False)
+
+    // <env|: tag helpers only; the next keystroke may reach C#
+    Assert.That(isIncompleteAt "Project/Views/Home/TagHelperCompletion.cshtml" 1u 4u, Is.True)
 
 [<Test>]
 let ``completion offers directives after the Razor transition in cshtml files`` () =
