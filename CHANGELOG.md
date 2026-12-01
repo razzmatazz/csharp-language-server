@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Razor (`.cshtml`) support no longer works with .NET SDK 8, which is out of support
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
 * Completion no longer marks C# lists incomplete, so clients filter them as you type instead of asking the server again on every keystroke
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
 * .NET SDK 8 and 9 are out of support and no longer tested; they should keep working, but issues specific to them may not be fixed

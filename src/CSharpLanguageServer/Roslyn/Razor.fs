@@ -24,7 +24,7 @@ let private getSourceGeneratorRunResultAsyncMethod =
     |> Option.defaultWith (fun () -> failwith "Project.GetSourceGeneratorRunResultAsync was not found")
 
 /// The Razor generator's `RazorGeneratorResult` host output for the project, if the project
-/// runs the Razor source generator and it is SDK 9 or later (SDK 8's has no host outputs).
+/// runs the Razor source generator.
 let private tryGetRazorGeneratorResult (project: Project) : Async<obj option> = async {
     let! ct = Async.CancellationToken
 
@@ -111,7 +111,7 @@ let private toTextSpan (sourceSpan: obj) =
     )
 
 /// The `RazorCodeDocument` for `cshtmlPath`, or `None` where the generator has none to give
-/// (SDK 8, or a file outside the project).
+/// (a file outside the project).
 let private tryGetRazorCodeDocument (project: Project) (cshtmlPath: string) : Async<obj option> = async {
     match! tryGetRazorGeneratorResult project with
     | None -> return None
@@ -125,7 +125,7 @@ let private tryGetRazorCodeDocument (project: Project) (cshtmlPath: string) : As
 }
 
 /// Source mappings between `cshtmlPath` and its generated C#, or `None` where the generator
-/// has no code document to give (SDK 8, or a file outside the project).
+/// has no code document to give (a file outside the project).
 let private tryGetRazorSourceMappings (project: Project) (cshtmlPath: string) : Async<RazorSourceMapping list option> = async {
     match! tryGetRazorCodeDocument project cshtmlPath with
     | None -> return None
@@ -188,8 +188,8 @@ let private getRazorSyntaxRoot (codeDocument: obj) : obj =
 
 /// Classifies the Razor syntax of `cshtmlPath` (transitions, directive keywords, Razor
 /// comments, tag helper elements and bound attributes; not plain HTML), from the
-/// generator's tag-helper-rewritten syntax tree; `None` on SDK 8, whose generator has no
-/// code document.
+/// generator's tag-helper-rewritten syntax tree; `None` where the generator has no code
+/// document.
 let tryGetRazorSyntaxClassifications
     (project: Project)
     (cshtmlPath: string)
@@ -373,8 +373,7 @@ let private tagHelperNodeSymbols (node: obj) : (TextSpan * RazorTagHelperSymbol 
     | _ -> None
 
 /// The C# symbol behind the tag helper element name or bound tag helper attribute name at
-/// `offset` in `cshtmlPath`, with the name's span; `None` elsewhere, and on SDK 8, whose
-/// generator has no code document.
+/// `offset` in `cshtmlPath`, with the name's span; `None` elsewhere.
 let tryGetRazorTagHelperSymbolAt
     (project: Project)
     (cshtmlPath: string)
@@ -405,7 +404,7 @@ type RazorDirective =
     }
 
 /// The directive whose keyword is at `offset` in `cshtmlPath`, with the keyword's span;
-/// `None` elsewhere, and on SDK 8, whose generator has no code document.
+/// `None` elsewhere.
 let tryGetRazorDirectiveAt
     (project: Project)
     (cshtmlPath: string)
@@ -450,7 +449,7 @@ let tryGetRazorDirectiveAt
     }
 
 /// The spans in `cshtmlPath` naming `tagHelper`: the tags of elements bound to the class, or
-/// the attributes bound to the property.  Empty on SDK 8, whose generator has no code document.
+/// the attributes bound to the property.
 let findRazorTagHelperUsages
     (project: Project)
     (cshtmlPath: string)
@@ -484,8 +483,8 @@ type RazorTagHelperInScope =
       Attributes: RazorTagHelperAttributeInScope list }
 
 /// The tag helpers in scope of `cshtmlPath` (after `@addTagHelper`, `@removeTagHelper` and the
-/// `_ViewImports.cshtml` chain), with the `@tagHelperPrefix` its tags need; `None` on SDK 8,
-/// whose generator has no code document.
+/// `_ViewImports.cshtml` chain), with the `@tagHelperPrefix` its tags need; `None` where the
+/// generator has no code document.
 let tryGetRazorTagHelpersInScope
     (project: Project)
     (cshtmlPath: string)
@@ -576,57 +575,22 @@ let private tryPickCoveringSpan (spanOf: 'a -> TextSpan) (offset: int) (candidat
     |> Seq.sortBy (fun c -> (if (spanOf c).Contains offset then 0 else 1), (spanOf c).Length)
     |> Seq.tryHead
 
-/// A function mapping an offset in `cshtmlText` to the generated C# in `generatedTree`.
-/// Uses the code document's source mappings; on SDK 8, whose generator has none, the
-/// generated tree's #line directives instead.
-let getRazorOffsetMapper
-    (project: Project)
-    (cshtmlPath: string)
-    (cshtmlText: SourceText)
-    (generatedTree: SyntaxTree)
-    : Async<int -> int option> =
-    async {
-        match! tryGetRazorSourceMappings project cshtmlPath with
-        | Some mappings ->
-            return
-                fun cshtmlOffset ->
-                    mappings
-                    |> tryPickCoveringSpan _.OriginalSpan cshtmlOffset
-                    |> Option.map (fun m -> m.GeneratedSpan.Start + (cshtmlOffset - m.OriginalSpan.Start))
+/// A function mapping an offset in `cshtmlPath` to the generated C#, through the code
+/// document's source mappings; it maps nothing where the generator has no code document.
+let getRazorOffsetMapper (project: Project) (cshtmlPath: string) : Async<int -> int option> = async {
+    match! tryGetRazorSourceMappings project cshtmlPath with
+    | Some mappings ->
+        return
+            fun cshtmlOffset ->
+                mappings
+                |> tryPickCoveringSpan _.OriginalSpan cshtmlOffset
+                |> Option.map (fun m -> m.GeneratedSpan.Start + (cshtmlOffset - m.OriginalSpan.Start))
 
-        | None ->
-            // #line directives map whole lines; the generator pads the generated C# so
-            // columns line up within a token, which is all this relies on.
-            let tokensWithMappedSpans =
-                generatedTree.GetRoot().DescendantTokens()
-                |> Seq.choose (fun t ->
-                    let span = generatedTree.GetMappedLineSpan(t.Span)
-
-                    if
-                        span.Path = cshtmlPath
-                        && span.StartLinePosition.Line = span.EndLinePosition.Line
-                    then
-                        Some(t, span)
-                    else
-                        None)
-                |> List.ofSeq
-
-            return
-                fun cshtmlOffset ->
-                    let linePos = cshtmlText.Lines.GetLinePosition(cshtmlOffset)
-
-                    tokensWithMappedSpans
-                    |> Seq.filter (fun (_, span) -> span.StartLinePosition.Line = linePos.Line)
-                    |> tryPickCoveringSpan
-                        (fun (_, span) ->
-                            TextSpan.FromBounds(span.StartLinePosition.Character, span.EndLinePosition.Character))
-                        linePos.Character
-                    |> Option.map (fun (t, span) ->
-                        t.Span.Start + (linePos.Character - span.StartLinePosition.Character))
-    }
+    | None -> return fun _ -> None
+}
 
 /// A function mapping a span of the generated C# back to `cshtmlPath`, for spans that lie
-/// within a source mapping; `None` on SDK 8, whose generator has no code document.
+/// within a source mapping; `None` where the generator has no code document.
 let tryGetRazorGeneratedSpanMapper
     (project: Project)
     (cshtmlPath: string)
@@ -646,30 +610,8 @@ let tryGetRazorGeneratedSpanMapper
                         )))
     }
 
-/// Hint names the Razor generator may have used for `cshtmlPath`, derived from its
-/// project-relative path: flat (`Views_Test_Index_cshtml.g.cs`, SDK 8 to 10.0.1xx) or
-/// hierarchical (`Views/Test/Index_cshtml.g.cs`, from 10.0.3xx).
-let private guessRazorHintNames (project: Project) (cshtmlPath: string) =
-    let relativeCshtmlPath =
-        Path.GetRelativePath(Path.GetDirectoryName project.FilePath, cshtmlPath)
-
-    let flat =
-        relativeCshtmlPath
-        |> _.Replace(".", "_")
-        |> _.Replace(Path.DirectorySeparatorChar, '_')
-        |> (fun s -> s + ".g.cs")
-
-    let hierarchical =
-        relativeCshtmlPath
-        |> _.Replace(Path.DirectorySeparatorChar, '/')
-        |> _.Replace(".", "_")
-        |> (fun s -> s + ".g.cs")
-
-    [ flat; hierarchical ]
-
-/// The source-generated document the Razor generator produced for `cshtmlPath`.  Asks the
-/// generator for the hint name, and falls back to guessing it where the generator can't
-/// say (SDK 8).
+/// The source-generated document the Razor generator produced for `cshtmlPath`, found by
+/// the hint name the generator reports for it.
 let tryGetRazorGeneratedDocument (project: Project) (cshtmlPath: string) : Async<SourceGeneratedDocument option> = async {
     let! ct = Async.CancellationToken
 
@@ -678,11 +620,6 @@ let tryGetRazorGeneratedDocument (project: Project) (cshtmlPath: string) : Async
     let! generatedDocs = project.GetSourceGeneratedDocumentsAsync(ct).AsTask() |> Async.AwaitTask
 
     return
-        match hintName with
-        | Some hintName -> generatedDocs |> Seq.tryFind (fun d -> d.HintName = hintName)
-        | None ->
-            let guessedHintNames = guessRazorHintNames project cshtmlPath
-
-            generatedDocs
-            |> Seq.tryFind (fun d -> guessedHintNames |> List.exists d.HintName.EndsWith)
+        hintName
+        |> Option.bind (fun hintName -> generatedDocs |> Seq.tryFind (fun d -> d.HintName = hintName))
 }

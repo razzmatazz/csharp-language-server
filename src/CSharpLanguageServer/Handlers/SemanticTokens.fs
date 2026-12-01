@@ -167,7 +167,7 @@ module SemanticTokens =
         (deltaLine, deltaChar, cLen, cToken, cModifiers)
 
     /// Classified spans of a .cshtml's C#: the generated document's, carried back through the
-    /// Razor source mappings.  None on SDK 8, whose generator has no mappings to give.
+    /// Razor source mappings.  None where the generator has no mappings to give.
     let private getRazorClassifiedSpans
         (wf: LspWorkspaceFolder)
         (uri: string)

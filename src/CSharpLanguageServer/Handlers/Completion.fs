@@ -283,7 +283,7 @@ module Completion =
 
                     let root = cshtmlTree.GetRoot()
 
-                    let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath razorSourceText cshtmlTree
+                    let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath
 
                     // The position in the generated C#, and the changes to make there first.
                     let positionAndDotChange =
