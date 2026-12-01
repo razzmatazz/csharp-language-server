@@ -671,10 +671,12 @@ module Completion =
                         |> Array.append directiveItems
                         |> Some
 
+                // the position may map to C# after the next keystroke, so the client
+                // should ask again rather than filter this list
                 return
                     items
                     |> Option.map (fun items ->
-                        { IsIncomplete = false
+                        { IsIncomplete = true
                           Items = items
                           ItemDefaults = None }
                         |> U2.C2)
@@ -711,8 +713,10 @@ module Completion =
                     |> Array.map (fun (item, _, _, _) -> item)
                     |> Array.append directiveItems
 
+                // Roslyn completes from the start of the word, not the typed prefix, so the
+                // list doesn't change as the user types: let the client filter it
                 return
-                    { IsIncomplete = true
+                    { IsIncomplete = false
                       Items = items
                       ItemDefaults = None }
                     |> U2.C2

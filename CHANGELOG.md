@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Completion no longer marks C# lists incomplete, so clients filter them as you type instead of asking the server again on every keystroke
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
 * .NET SDK 8 and 9 are out of support and no longer tested; they should keep working, but issues specific to them may not be fixed
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/439
 * Completion of Razor directives and keywords after `@` in `.cshtml` files, and hover on directives
