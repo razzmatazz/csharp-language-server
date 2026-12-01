@@ -190,8 +190,8 @@ Where it maps nicely, after the new module exists:
 
 | Today | With the code document |
 |---|---|
-| ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), guessing only on SDK 8 (to be removed, step 11) |
-| ~~Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion~~ | Done: `Razor.tryMapRazorOffsetToGenerated`; the token scan stays for SDK 8 only (to be removed, step 11), without the 10.0.400 narrowest-span workaround. The `.` patch is now only needed for `@Model.|`, where Razor leaves the trailing `.` out of the mapping |
+| ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), no longer guessing (step 11) |
+| ~~Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion~~ | Done: `Razor.tryMapRazorOffsetToGenerated`; the token scan is gone (step 11). The `.` patch is now only needed for `@Model.|`, where Razor leaves the trailing `.` out of the mapping |
 | The `.` patch and class renaming in `getCompletionsForRazorDocument` | Kept. The `.` patch is one rule for all SDKs now (see above); the class renaming stays, since the completion copy sits next to the generator's output whatever the mappings say |
 | ~~`CS8019` suppression on `.cshtml` (`Diagnostic.fs`)~~ | Done, through #line rather than source mappings: pull diagnostics keep only those mapped to the `.cshtml` itself, as push diagnostics already did. Drops any other boilerplate or `_ViewImports.cshtml` diagnostic, not just CS8019 |
 
@@ -381,14 +381,14 @@ Both off by default at first, since they override the client's own colouring the
 9. Inline CSS colouring (Design 6), with ExCSS's tokenizer. *(Follow-up PR.)*
 10. ~~Completion `isIncomplete`: `false` for Roslyn lists, `true` for `.cshtml` lists without a
     C# part (see "Completion list behaviour")~~ Done.
-11. Remove the SDK 8 fallbacks, now that SDK 8 and 9 are dropped: hint-name guessing
+11. ~~Remove the SDK 8 fallbacks, now that SDK 8 and 9 are dropped: hint-name guessing
     (`guessRazorHintNames`) and the `#line` token scan in `Razor.fs`, and the "None on SDK 8"
-    branches and comments around them. *(Separate PR.)*
+    branches and comments around them~~ Done.
 
 Steps 1–4 and 6 landed in
 [#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5a in
-[#438](https://github.com/razzmatazz/csharp-language-server/pull/438); 10 in
-[#440](https://github.com/razzmatazz/csharp-language-server/pull/440); 5b, 7–9 and 11 are left
+[#438](https://github.com/razzmatazz/csharp-language-server/pull/438); 10 and 11 in
+[#440](https://github.com/razzmatazz/csharp-language-server/pull/440); 5b and 7–9 are left
 for follow-up PRs.
 
 Each step: tests in the handler's own test file in `tests/CSharpLanguageServer.Tests`, against

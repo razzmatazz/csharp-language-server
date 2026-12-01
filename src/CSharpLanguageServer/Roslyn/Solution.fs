@@ -822,7 +822,7 @@ let solutionFindSymbolAndSpanForRazorDocumentPath solution cshtmlPath pos = asyn
         | None -> return None
         | Some cshtmlDocument ->
             let! cshtmlText = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
-            let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath cshtmlText cshtmlTree
+            let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath
 
             let cshtmlOffset = Position.toRoslynPosition cshtmlText.Lines pos
 
