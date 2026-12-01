@@ -35,7 +35,6 @@ let getDynamicRegistrations (config: CSharpConfiguration) (clientCapabilities: C
       DocumentFormatting.registration
       DocumentHighlight.registration
       DocumentLink.registration
-      DocumentOnTypeFormatting.registration
       DocumentRangeFormatting.registration
       DocumentSymbol.registration
       ExecuteCommand.registration
@@ -63,6 +62,7 @@ let getDynamicRegistrations (config: CSharpConfiguration) (clientCapabilities: C
       WorkspaceSymbol.registration ]
     |> List.choose (fun regFunc -> regFunc config clientCapabilities)
     |> List.append (Completion.registrations config clientCapabilities)
+    |> List.append (DocumentOnTypeFormatting.registrations config clientCapabilities)
 
 let getServerCapabilities (config: CSharpConfiguration) (lspClient: InitializeParams) =
     { ServerCapabilities.Default with
@@ -88,7 +88,7 @@ let getServerCapabilities (config: CSharpConfiguration) (lspClient: InitializePa
         FoldingRangeProvider = FoldingRange.provider lspClient.Capabilities
         ExecuteCommandProvider = ExecuteCommand.provider lspClient.Capabilities
         // SelectionRangeProvider = SelectionRange.provider lspClient.Capabilities
-        // LinkedEditingRangeProvider = LinkedEditingRange.provider lspClient.Capabilities
+        LinkedEditingRangeProvider = LinkedEditingRange.provider lspClient.Capabilities
         CallHierarchyProvider = CallHierarchy.provider lspClient.Capabilities
         SemanticTokensProvider = SemanticTokens.provider lspClient.Capabilities
         // MonikerProvider = Moniker.provider lspClient.Capabilities
@@ -211,6 +211,7 @@ let configureRpcTransport
         |> Map.add "codeLens/resolve" (callHandler ReadOnly CodeLens.resolve)
         |> Map.add "textDocument/inlayHint" (callHandler ReadOnly InlayHint.handle)
         |> Map.add "textDocument/foldingRange" (callHandler ReadOnly FoldingRange.handle)
+        |> Map.add "textDocument/linkedEditingRange" (callHandler ReadOnly LinkedEditingRange.handle)
         |> Map.add
             "$/csharp/debugInfo"
             (callHandler OutOfBand (Debug.handle (fun () -> stateActor.PostAndAsyncReply(GetDebugInfo))))

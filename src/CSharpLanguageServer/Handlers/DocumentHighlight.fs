@@ -10,6 +10,7 @@ open Ionide.LanguageServerProtocol.JsonRpc
 open Ionide.LanguageServerProtocol.Server
 
 open CSharpLanguageServer.Runtime.RequestScheduling
+open CSharpLanguageServer.Roslyn
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Roslyn.Solution
 open CSharpLanguageServer.Lsp.Workspace
@@ -88,6 +89,32 @@ module DocumentHighlight =
             |> Seq.append razorHighlights
     }
 
+    /// In `.cshtml` markup, an element's start and end tag names highlight each other.
+    let private getMatchingTagHighlights (wf: LspWorkspaceFolder) (p: DocumentHighlightParams) = async {
+        let cshtmlDocument =
+            workspaceFolderUriToPath p.TextDocument.Uri wf
+            |> Option.bind (fun path ->
+                workspaceFolderAdditionalTextDocumentForPath path wf
+                |> Option.map (fun d -> path, d))
+
+        match cshtmlDocument with
+        | None -> return None
+        | Some(cshtmlPath, cshtmlDocument) ->
+            let! ct = Async.CancellationToken
+            let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+            let offset = Position.toRoslynPosition text.Lines p.Position
+
+            let! tagNames = Razor.tryGetRazorMatchingTagNamesAt cshtmlDocument.Project cshtmlPath offset
+
+            return
+                tagNames
+                |> Option.map (fun (startTag, endTag) ->
+                    [| startTag; endTag |]
+                    |> Array.map (fun span ->
+                        { Range = Range.fromTextSpan text.Lines span
+                          Kind = Some DocumentHighlightKind.Text }))
+    }
+
     let handle
         (context: RequestContext)
         (p: DocumentHighlightParams)
@@ -101,7 +128,9 @@ module DocumentHighlight =
                 let! symInfo = workspaceFolderDocumentSymbol AnyDocument p.TextDocument.Uri p.Position wf
 
                 match symInfo with
-                | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
+                | None ->
+                    let! tagHighlights = getMatchingTagHighlights wf p
+                    return tagHighlights |> LspResult.success, LspWorkspaceUpdate.Empty
 
                 | Some(symbol, project, docMaybe) ->
                     if shouldHighlight symbol then

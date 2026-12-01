@@ -82,3 +82,30 @@ let ``test textDocument/documentHighlight works on tag helpers in .cshtml file``
         |> Array.sort
 
     Assert.That(ranges, Is.EqualTo<(uint32 * uint32 * uint32) array>([| (5u, 5u, 16u); (5u, 51u, 62u) |]))
+
+[<Test>]
+let ``test textDocument/documentHighlight highlights matching tags in .cshtml markup`` () =
+    use client = rentFixture "razorProject"
+    use cshtmlFile = client.Open "Project/Views/Home/HtmlMarkup.cshtml"
+
+    let highlightsAt line character =
+        let highlightParams: DocumentHighlightParams =
+            { TextDocument = { Uri = cshtmlFile.Uri }
+              Position = { Line = line; Character = character }
+              WorkDoneToken = None
+              PartialResultToken = None }
+
+        let highlights: DocumentHighlight[] option =
+            client.Request("textDocument/documentHighlight", highlightParams)
+
+        highlights
+        |> Option.map (Array.map (fun h -> h.Range.Start.Line, h.Range.Start.Character, h.Range.End.Character))
+
+    let divTags = Some [| (1u, 1u, 4u); (6u, 2u, 5u) |]
+
+    // <d|iv class="box"> and </d|iv>
+    Assert.That(highlightsAt 1u 2u, Is.EqualTo divTags)
+    Assert.That(highlightsAt 6u 3u, Is.EqualTo divTags)
+
+    // <input ... />: no end tag to match
+    Assert.That(highlightsAt 5u 6u, Is.EqualTo None)

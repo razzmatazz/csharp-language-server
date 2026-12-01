@@ -11,6 +11,7 @@ open Ionide.LanguageServerProtocol.JsonRpc
 open Ionide.LanguageServerProtocol.Server
 
 open CSharpLanguageServer.Runtime.RequestScheduling
+open CSharpLanguageServer.Roslyn
 open CSharpLanguageServer.Types
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
@@ -203,9 +204,40 @@ module FoldingRange =
             let docMaybe =
                 wf |> Option.bind (workspaceFolderDocument AnyDocument p.TextDocument.Uri)
 
-            match docMaybe with
-            | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
-            | Some doc ->
+            let cshtmlDocMaybe =
+                wf
+                |> Option.bind (fun wf ->
+                    workspaceFolderUriToPath p.TextDocument.Uri wf
+                    |> Option.bind (fun path ->
+                        workspaceFolderAdditionalTextDocumentForPath path wf
+                        |> Option.map (fun d -> path, d)))
+
+            match docMaybe, cshtmlDocMaybe with
+            | None, Some(cshtmlPath, cshtmlDoc) ->
+                let! ct = Async.CancellationToken
+                let! sourceText = cshtmlDoc.GetTextAsync(ct) |> Async.AwaitTask
+
+                let! spans = Razor.tryGetRazorFoldingSpans cshtmlDoc.Project cshtmlPath
+
+                let kindOf =
+                    function
+                    | Razor.RazorFoldingComment -> Some FoldingRangeKind.Comment
+                    | Razor.RazorFoldingElement
+                    | Razor.RazorFoldingCodeBlock -> None
+
+                let ranges =
+                    spans
+                    |> Option.defaultValue []
+                    |> List.choose (fun (span, kind) ->
+                        makeFoldingRange sourceText.Lines span (kindOf kind) lineFoldingOnly)
+                    |> List.distinctBy (fun r -> r.StartLine, r.EndLine)
+                    |> List.sortBy (fun r -> r.StartLine)
+                    |> Array.ofList
+
+                return ranges |> Some |> LspResult.success, LspWorkspaceUpdate.Empty
+
+            | None, None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
+            | Some doc, _ ->
                 let! ct = Async.CancellationToken
                 let! sourceText = doc.GetTextAsync(ct) |> Async.AwaitTask
                 let! syntaxTree = doc.GetSyntaxTreeAsync(ct) |> Async.AwaitTask

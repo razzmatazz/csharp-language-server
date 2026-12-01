@@ -148,10 +148,10 @@ This can be enabled via the `csharp.useMetadataUris` configuration setting, the
 Can be enabled via the `csharp.razorSupport` configuration setting or by passing
 the `--features razor-support` CLI flag.
 
-`.cshtml` files get semantic tokens for their C# and Razor syntax when the project is built by
-.NET SDK 9 or later, using standard token types only: tag helper elements are `class`es,
-their bound attributes `property`s, `@` and directives `keyword`s. Plain HTML is left to the
-editor's own highlighting, as is everything with SDK 8.
+`.cshtml` files get semantic tokens for their C#, Razor and HTML syntax, using standard token
+types only: tag helper elements are `class`es, their bound attributes `property`s, HTML
+elements `type`s, their attributes `property`s and literal values `string`s, `@` and directives
+`keyword`s. Inline JavaScript and CSS are left to the editor's own highlighting.
 
 Tag helper elements and attributes (`<environment>`, `asp-for`, ...) work like the C# class and
 property they stand for: hover, go to definition, type definition, implementation, and
@@ -160,6 +160,12 @@ Completion offers the tag helper elements in scope after `<`, and inside a tag t
 of the tag helpers that apply to it. After `@`, it offers Razor keywords (`if`, `foreach`, ...)
 alongside C#, and at the start of a line also directives (`model`, `inject`, `section`, ...),
 listed first there; hover on a directive shows Razor's description of it.
+
+HTML gets completion of elements after `<`, of the element to close after `</`, of attributes
+inside a tag and of attribute values, and hover on element and attribute names, with
+descriptions from VS Code's HTML data. Typing `>` after a start tag inserts its end tag (for
+clients using `textDocument/onTypeFormatting`), renaming a tag renames its pair (linked editing),
+document highlight shows the matching tag, and elements, `@{ }` blocks and comments fold.
 
 # Clients
 

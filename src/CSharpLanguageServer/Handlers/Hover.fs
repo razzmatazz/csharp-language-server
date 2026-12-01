@@ -91,6 +91,50 @@ module Hover =
                           Range = Some(Range.fromTextSpan text.Lines span) }
     }
 
+    /// Hover on an HTML element or attribute name in `.cshtml` markup: its description.
+    let private tryGetHtmlHover (wf: LspWorkspaceFolder) (p: HoverParams) : Async<Hover option> = async {
+        let cshtmlDocument =
+            workspaceFolderUriToPath p.TextDocument.Uri wf
+            |> Option.bind (fun path ->
+                workspaceFolderAdditionalTextDocumentForPath path wf
+                |> Option.map (fun d -> path, d))
+
+        match cshtmlDocument with
+        | None -> return None
+        | Some(cshtmlPath, cshtmlDocument) ->
+            let! ct = Async.CancellationToken
+            let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+            let offset = Position.toRoslynPosition text.Lines p.Position
+
+            let! markupName = Razor.tryGetRazorMarkupNameAt cshtmlDocument.Project cshtmlPath offset
+
+            let described =
+                markupName
+                |> Option.bind (fun (span, name) ->
+                    match name with
+                    | Razor.RazorElementName elementName ->
+                        HtmlData.Lookup.tryFindElement elementName
+                        |> Option.map (fun e -> span, sprintf "<%s>" e.Name, e.Description, e.Reference)
+                    | Razor.RazorAttributeName elementName ->
+                        HtmlData.Lookup.tryFindAttribute elementName (text.ToString span)
+                        |> Option.map (fun a -> span, a.Name, a.Description, a.Reference))
+
+            return
+                described
+                |> Option.map (fun (span, title, description, reference) ->
+                    let content =
+                        [ yield sprintf "```html\n%s\n```" title
+                          yield! description |> Option.toList
+                          yield! reference |> Option.map (sprintf "[MDN Reference](%s)") |> Option.toList ]
+                        |> String.concat "\n\n"
+
+                    { Contents =
+                        { Kind = MarkupKind.Markdown
+                          Value = content }
+                        |> U3.C1
+                      Range = Some(Range.fromTextSpan text.Lines span) })
+    }
+
     let handle (context: RequestContext) (p: HoverParams) : Async<LspResult<Hover option> * LspWorkspaceUpdate> = async {
         let! wf, _ = context.LoadWorkspaceFolder(p.TextDocument.Uri)
 
@@ -106,6 +150,9 @@ module Hover =
                 let! hover = makeHoverForSymbol project sym range
                 return hover |> LspResult.success, LspWorkspaceUpdate.Empty
             | None ->
-                let! directive = tryGetRazorDirectiveHover wf p
-                return directive |> LspResult.success, LspWorkspaceUpdate.Empty
+                match! tryGetRazorDirectiveHover wf p with
+                | Some directive -> return Some directive |> LspResult.success, LspWorkspaceUpdate.Empty
+                | None ->
+                    let! markup = tryGetHtmlHover wf p
+                    return markup |> LspResult.success, LspWorkspaceUpdate.Empty
     }

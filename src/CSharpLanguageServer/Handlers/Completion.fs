@@ -14,6 +14,7 @@ open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.JsonRpc
 open Microsoft.Extensions.Logging
 
+open CSharpLanguageServer
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Util
 open CSharpLanguageServer.Roslyn.Conversions
@@ -356,10 +357,14 @@ module Completion =
     /// Where in markup the cursor is, judged from the text before it: markup being typed is
     /// often incomplete, so the syntax tree can't be relied on.
     type private MarkupCompletionContext =
-        /// After `<` or `</`
+        /// After `<`
         | ElementName
+        /// After `</`
+        | EndTagName
         /// In a start tag, between attributes; the tag's name
         | AttributeName of tagName: string
+        /// In a quoted attribute value in a start tag
+        | AttributeValue of tagName: string * attributeName: string
 
     let private markupCompletionContext (text: SourceText) (offset: int) : MarkupCompletionContext option =
         let isNameChar c =
@@ -373,12 +378,9 @@ module Completion =
         let charBefore i =
             if i > 0 then Some text[i - 1] else None
 
-        match charBefore nameStart with
-        | Some '<' -> Some ElementName
-        | Some '/' when charBefore (nameStart - 1) = Some '<' -> Some ElementName
-        | Some c when Char.IsWhiteSpace c ->
-            // In a start tag: the last `<` before the cursor isn't closed by a `>`, and the
-            // quotes since it are balanced (the cursor isn't in an attribute value).
+        // The start tag the cursor is in, up to `nameStart`: the last `<` before it isn't
+        // closed by a `>`.
+        let startTagBefore () =
             let window = text.ToString(TextSpan.FromBounds(max 0 (nameStart - 4096), nameStart))
             let tagStart = window.LastIndexOf '<'
 
@@ -386,22 +388,63 @@ module Completion =
                 None
             else
                 let tag = window.Substring(tagStart + 1)
-
-                let count (quote: char) =
-                    tag |> Seq.filter ((=) quote) |> Seq.length
-
                 let tagName = tag |> Seq.takeWhile isNameChar |> Seq.toArray |> String
 
-                if
-                    tagName = ""
-                    || tagName.StartsWith "/"
-                    || count '"' % 2 <> 0
-                    || count '\'' % 2 <> 0
-                then
+                if tagName = "" || tagName.StartsWith "/" then
                     None
                 else
-                    Some(AttributeName tagName)
+                    Some(tagName, tag)
+
+        let count (quote: char) (s: string) =
+            s |> Seq.filter ((=) quote) |> Seq.length
+
+        match charBefore nameStart with
+        | Some '<' -> Some ElementName
+        | Some '/' when charBefore (nameStart - 1) = Some '<' -> Some EndTagName
+        | Some c when Char.IsWhiteSpace c ->
+            // between attributes: the quotes since the tag's start are balanced
+            match startTagBefore () with
+            | Some(tagName, tag) when count '"' tag % 2 = 0 && count '\'' tag % 2 = 0 -> Some(AttributeName tagName)
+            | _ -> None
+        | Some('"' | '\'' as quote) ->
+            // `name="|`: this quote opens the value of the attribute named before the `=`
+            match startTagBefore () with
+            | Some(tagName, tag) when count quote tag % 2 = 1 ->
+                let beforeValue = tag.Substring(0, tag.Length - 1).TrimEnd()
+
+                if beforeValue.EndsWith "=" then
+                    let beforeEquals = beforeValue.Substring(0, beforeValue.Length - 1).TrimEnd()
+
+                    let attributeName =
+                        beforeEquals
+                        |> Seq.rev
+                        |> Seq.takeWhile isNameChar
+                        |> Seq.rev
+                        |> Seq.toArray
+                        |> String
+
+                    if attributeName = "" || attributeName.Length = beforeEquals.Length then
+                        None
+                    else
+                        Some(AttributeValue(tagName, attributeName))
+                else
+                    None
+            | _ -> None
         | _ -> None
+
+    /// An HTML description as markdown, with its MDN link.
+    let private htmlDocumentation (description: string option) (reference: string option) =
+        match description, reference with
+        | None, None -> None
+        | _ ->
+            [ yield! description |> Option.toList
+              yield! reference |> Option.map (sprintf "[MDN Reference](%s)") |> Option.toList ]
+            |> String.concat "\n\n"
+            |> fun value ->
+                { Kind = MarkupKind.Markdown
+                  Value = value }
+                |> U2.C2
+                |> Some
 
     let private tryGetCshtmlDocument (p: CompletionParams) (context: RequestContext) = async {
         let! wf, _ = p.TextDocument.Uri |> context.LoadWorkspaceFolder
@@ -538,9 +581,10 @@ module Completion =
                     | Some Inline -> razorKeywords |> List.map (item "Razor keyword" id) |> Array.ofList
         }
 
-    /// Tag helper completions in a `.cshtml`'s markup: elements after `<`, and the attributes
-    /// of the tag helpers that apply to the element being written.
-    let getTagHelperCompletionsForRazorDocument
+    /// Completions in a `.cshtml`'s markup: HTML and tag helper elements after `<`, the
+    /// element to close after `</`, the HTML and tag helper attributes of the element being
+    /// written, and HTML attribute values.
+    let getMarkupCompletionsForRazorDocument
         (p: CompletionParams)
         (context: RequestContext)
         : Async<CompletionItem array option> =
@@ -555,26 +599,80 @@ module Completion =
                 match markupCompletionContext text offset with
                 | None -> return None
                 | Some markupContext ->
-                    match! Razor.tryGetRazorTagHelpersInScope cshtmlDocument.Project cshtmlPath with
-                    | None -> return None
-                    | Some(prefix, tagHelpers) ->
-                        let items =
-                            match markupContext with
-                            | ElementName ->
+                    let! tagHelpersInScope = Razor.tryGetRazorTagHelpersInScope cshtmlDocument.Project cshtmlPath
+
+                    let prefix, tagHelpers = tagHelpersInScope |> Option.defaultValue ("", [])
+
+                    let! items =
+                        match markupContext with
+                        | ElementName ->
+                            let tagHelperNames =
                                 tagHelpers
                                 |> List.collect (fun t ->
                                     t.TagNames |> List.filter ((<>) "*") |> List.map (fun name -> prefix + name, t))
                                 |> List.groupBy fst
                                 |> List.map (fun (name, tagHelpers) ->
+                                    name, tagHelpers |> List.map (snd >> _.TypeName) |> String.concat ", ")
+                                |> Map.ofList
+
+                            let htmlElements =
+                                HtmlData.Generated.elements
+                                |> Array.map (fun e ->
+                                    { CompletionItem.Create e.Name with
+                                        Kind = Some CompletionItemKind.Property
+                                        Detail = tagHelperNames.TryFind e.Name
+                                        Documentation = htmlDocumentation e.Description e.Reference })
+
+                            let tagHelperElements =
+                                tagHelperNames
+                                |> Map.toArray
+                                |> Array.filter (fun (name, _) -> HtmlData.Lookup.tryFindElement name |> Option.isNone)
+                                |> Array.map (fun (name, typeNames) ->
                                     { CompletionItem.Create name with
                                         Kind = Some CompletionItemKind.Class
-                                        Detail =
-                                            tagHelpers |> List.map (snd >> _.TypeName) |> String.concat ", " |> Some })
+                                        Detail = Some typeNames })
 
-                            | AttributeName tagName ->
-                                let appliesTo (t: Razor.RazorTagHelperInScope) =
-                                    t.TagNames |> List.exists (fun name -> name = "*" || prefix + name = tagName)
+                            Array.append tagHelperElements htmlElements |> async.Return
 
+                        | EndTagName -> async {
+                            let! elements = Razor.tryGetRazorMarkupElements cshtmlDocument.Project cshtmlPath
+
+                            let covers (span: TextSpan) =
+                                span.Start <= offset && offset <= span.End
+
+                            // the innermost element started before the cursor that the
+                            // end tag being typed could close
+                            let elementToClose =
+                                elements
+                                |> Option.defaultValue []
+                                |> List.filter (fun e ->
+                                    e.StartTagSpan.End <= offset
+                                    && e.IsStartTagClosed
+                                    && not e.IsSelfClosing
+                                    && not (HtmlData.Lookup.isVoidElement e.Name)
+                                    && (e.EndTagNameSpan |> Option.forall covers))
+                                |> List.tryLast
+
+                            let closeAngle =
+                                if offset < text.Length && text[offset] = '>' then
+                                    ""
+                                else
+                                    ">"
+
+                            return
+                                elementToClose
+                                |> Option.map (fun e ->
+                                    { CompletionItem.Create e.Name with
+                                        Kind = Some CompletionItemKind.Property
+                                        InsertText = Some(e.Name + closeAngle) })
+                                |> Option.toArray
+                          }
+
+                        | AttributeName tagName ->
+                            let appliesTo (t: Razor.RazorTagHelperInScope) =
+                                t.TagNames |> List.exists (fun name -> name = "*" || prefix + name = tagName)
+
+                            let tagHelperAttributes =
                                 tagHelpers
                                 |> List.filter appliesTo
                                 |> List.collect (fun t -> t.Attributes |> List.map (fun a -> a, t))
@@ -586,8 +684,30 @@ module Completion =
                                             a.PropertyName
                                             |> Option.map (fun property -> t.TypeName + "." + property)
                                             |> Option.orElse (Some t.TypeName) })
+                                |> Array.ofList
 
-                        return items |> Array.ofList |> Some
+                            let htmlAttributes =
+                                HtmlData.Lookup.attributesOf tagName
+                                |> Array.map (fun a ->
+                                    { CompletionItem.Create a.Name with
+                                        Kind = Some CompletionItemKind.Value
+                                        Documentation = htmlDocumentation a.Description a.Reference })
+
+                            Array.append tagHelperAttributes htmlAttributes
+                            |> Array.distinctBy _.Label
+                            |> async.Return
+
+                        | AttributeValue(tagName, attributeName) ->
+                            HtmlData.Lookup.tryFindAttribute tagName attributeName
+                            |> Option.map HtmlData.Lookup.valuesOf
+                            |> Option.defaultValue [||]
+                            |> Array.map (fun v ->
+                                { CompletionItem.Create v.Name with
+                                    Kind = Some CompletionItemKind.EnumMember
+                                    Documentation = htmlDocumentation v.Description None })
+                            |> async.Return
+
+                    return items |> Some
         }
 
     let getCompletionsForCSharpDocument
@@ -660,16 +780,12 @@ module Completion =
 
             match csharpCompletions with
             | None when isRazorDocument ->
-                let! tagHelperItems = getTagHelperCompletionsForRazorDocument p context
+                let! markupItems = getMarkupCompletionsForRazorDocument p context
 
                 let items =
-                    match tagHelperItems, directiveItems with
+                    match markupItems, directiveItems with
                     | None, [||] -> None
-                    | _ ->
-                        tagHelperItems
-                        |> Option.defaultValue [||]
-                        |> Array.append directiveItems
-                        |> Some
+                    | _ -> markupItems |> Option.defaultValue [||] |> Array.append directiveItems |> Some
 
                 // the position may map to C# after the next keystroke, so the client
                 // should ask again rather than filter this list

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* HTML in Razor (`.cshtml`) files: completion and hover for elements, attributes and values, colouring, closing tags on `>`, linked editing and highlight of matching tags, and folding
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
 * Razor (`.cshtml`) support no longer works with .NET SDK 8, which is out of support
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
 * Completion no longer marks C# lists incomplete, so clients filter them as you type instead of asking the server again on every keystroke

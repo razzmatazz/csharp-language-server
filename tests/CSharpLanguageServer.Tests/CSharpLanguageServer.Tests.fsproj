@@ -46,6 +46,8 @@
     <Compile Include="WorkspaceFolderRegressionTests.fs" />
     <Compile Include="CallHierarchyTests.fs" />
     <Compile Include="FoldingRangeTests.fs" />
+    <Compile Include="LinkedEditingRangeTests.fs" />
+    <Compile Include="DocumentOnTypeFormattingTests.fs" />
     <Compile Include="InlayHintTests.fs" />
     <Compile Include="SourceGeneratorTests.fs" />
     <Compile Include="JsonRpcTests.fs" />
