@@ -29,7 +29,6 @@ let getDynamicRegistrations (config: CSharpConfiguration) (clientCapabilities: C
       CodeAction.registration
       CodeLens.registration
       Color.registration
-      Completion.registration
       Declaration.registration
       Definition.registration
       Diagnostic.registration
@@ -63,6 +62,7 @@ let getDynamicRegistrations (config: CSharpConfiguration) (clientCapabilities: C
       Workspace.didChangeWatchedFilesRegistration
       WorkspaceSymbol.registration ]
     |> List.choose (fun regFunc -> regFunc config clientCapabilities)
+    |> List.append (Completion.registrations config clientCapabilities)
 
 let getServerCapabilities (config: CSharpConfiguration) (lspClient: InitializeParams) =
     { ServerCapabilities.Default with

@@ -347,20 +347,22 @@ let ``completion offers tag helper elements and attributes in cshtml markup`` ()
     // <a href="|#": an attribute value, not an attribute name
     Assert.That(labelsAt 2u 9u, Is.Empty)
 
-[<Test>]
-let ``completion triggered by < does nothing in cs files`` () =
+[<TestCase("<")>]
+[<TestCase("@")>]
+let ``completion triggered by a Razor trigger character does nothing in cs files`` (triggerCharacter: string) =
     use client = rentFixture "genericProject"
-    use classFile = client.Open("Project/Class.cs")
+    use classFile = client.Open("Project/ClassForCompletionTests.cs")
 
+    // `this.|`, where completion without the trigger character offers members
     let completionParams: CompletionParams =
         { TextDocument = { Uri = classFile.Uri }
-          Position = { Line = 4u; Character = 16u }
+          Position = { Line = 4u; Character = 13u }
           WorkDoneToken = None
           PartialResultToken = None
           Context =
             Some
                 { TriggerKind = CompletionTriggerKind.TriggerCharacter
-                  TriggerCharacter = Some "<" } }
+                  TriggerCharacter = Some triggerCharacter } }
 
     let completion: U2<CompletionItem array, CompletionList> option =
         client.Request("textDocument/completion", completionParams)
