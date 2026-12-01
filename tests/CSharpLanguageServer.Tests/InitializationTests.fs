@@ -113,7 +113,7 @@ let testServerRegistersCapabilitiesWithTheClient () =
         serverCaps.CompletionProvider,
         Is.EqualTo(
             { WorkDoneProgress = None
-              TriggerCharacters = Some [| "."; "'"; "<"; "@" |]
+              TriggerCharacters = Some [| "."; "'"; "<"; "@"; "\"" |]
               AllCommitCharacters = None
               ResolveProvider = Some true
               CompletionItem = None }
@@ -524,7 +524,7 @@ let testCompletionIsRegisteredPerFileKindWithItsTriggerCharacters () =
         completionRegistrations,
         Is.EquivalentTo(
             [| box csharpDocumentSelector, [| "."; "'" |]
-               box razorDocumentSelector, [| "."; "'"; "<"; "@" |] |]
+               box razorDocumentSelector, [| "."; "'"; "<"; "@"; "\"" |] |]
         )
     )
 
