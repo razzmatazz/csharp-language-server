@@ -396,6 +396,59 @@ let tryGetRazorTagHelperSymbolAt
             return codeDocument |> getRazorSyntaxRoot |> find
     }
 
+/// A Razor directive as written in a `.cshtml`: `model` in `@model T`.
+type RazorDirective =
+    {
+        Name: string
+        /// The description Razor's own directive descriptor gives, where it has one
+        Description: string option
+    }
+
+/// The directive whose keyword is at `offset` in `cshtmlPath`, with the keyword's span;
+/// `None` elsewhere, and on SDK 8, whose generator has no code document.
+let tryGetRazorDirectiveAt
+    (project: Project)
+    (cshtmlPath: string)
+    (offset: int)
+    : Async<(TextSpan * RazorDirective) option> =
+    async {
+        match! tryGetRazorCodeDocument project cshtmlPath with
+        | None -> return None
+        | Some codeDocument ->
+            let covers (span: TextSpan) =
+                span.Start <= offset && offset <= span.End
+
+            let directiveKeyword (directive: obj) =
+                let body = getPropertyValue "Body" directive
+
+                tryFindProperty (body.GetType()) "Keyword"
+                |> Option.bind (fun keyword -> keyword.GetValue body |> Option.ofObj)
+
+            let rec find (node: obj) : (TextSpan * RazorDirective) option =
+                let keyword =
+                    match node.GetType().Name with
+                    | "RazorDirectiveSyntax" -> directiveKeyword node
+                    | _ -> None
+
+                match keyword with
+                | Some keyword when covers (nodeSpan keyword) ->
+                    let descriptor =
+                        tryFindProperty (node.GetType()) "DirectiveDescriptor"
+                        |> Option.bind (fun p -> p.GetValue node |> Option.ofObj)
+
+                    Some(
+                        nodeSpan keyword,
+                        { Name =
+                            descriptor
+                            |> Option.bind (stringProperty "Directive")
+                            |> Option.defaultWith (fun () -> string keyword)
+                          Description = descriptor |> Option.bind (stringProperty "Description") }
+                    )
+                | _ -> childNodes node |> Seq.filter (nodeSpan >> covers) |> Seq.tryPick find
+
+            return codeDocument |> getRazorSyntaxRoot |> find
+    }
+
 /// The spans in `cshtmlPath` naming `tagHelper`: the tags of elements bound to the class, or
 /// the attributes bound to the property.  Empty on SDK 8, whose generator has no code document.
 let findRazorTagHelperUsages

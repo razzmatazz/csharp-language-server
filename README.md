@@ -158,7 +158,8 @@ property they stand for: hover, go to definition, type definition, implementatio
 references and document highlight, which find their tags and attributes in `.cshtml` files.
 Completion offers the tag helper elements in scope after `<`, and inside a tag the attributes
 of the tag helpers that apply to it. After `@`, it offers Razor directives (`model`, `inject`,
-`section`, ...) and keywords (`if`, `foreach`, ...) alongside C#.
+`section`, ...) and keywords (`if`, `foreach`, ...) alongside C#, and hover on a directive
+shows Razor's description of it.
 
 # Clients
 

@@ -12,6 +12,8 @@ open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Util
+open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Conversions
 
 [<RequireQualifiedAccess>]
 module Hover =
@@ -57,6 +59,38 @@ module Hover =
             |> Some
     }
 
+    /// Hover on a directive's keyword in a `.cshtml`: `model` in `@model T`.
+    let private tryGetRazorDirectiveHover (wf: LspWorkspaceFolder) (p: HoverParams) : Async<Hover option> = async {
+        let cshtmlDocument =
+            workspaceFolderUriToPath p.TextDocument.Uri wf
+            |> Option.bind (fun path ->
+                workspaceFolderAdditionalTextDocumentForPath path wf
+                |> Option.map (fun d -> path, d))
+
+        match cshtmlDocument with
+        | None -> return None
+        | Some(cshtmlPath, cshtmlDocument) ->
+            let! ct = Async.CancellationToken
+            let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
+            let offset = Position.toRoslynPosition text.Lines p.Position
+
+            match! Razor.tryGetRazorDirectiveAt cshtmlDocument.Project cshtmlPath offset with
+            | None -> return None
+            | Some(span, directive) ->
+                let content =
+                    [ yield sprintf "```razor\n@%s\n```" directive.Name
+                      yield! directive.Description |> Option.toList ]
+                    |> String.concat "\n\n"
+
+                return
+                    Some
+                        { Contents =
+                            { Kind = MarkupKind.Markdown
+                              Value = content }
+                            |> U3.C1
+                          Range = Some(Range.fromTextSpan text.Lines span) }
+    }
+
     let handle (context: RequestContext) (p: HoverParams) : Async<LspResult<Hover option> * LspWorkspaceUpdate> = async {
         let! wf, _ = context.LoadWorkspaceFolder(p.TextDocument.Uri)
 
@@ -71,5 +105,7 @@ module Hover =
                 // `asp-for` and other tag helper names at `-`
                 let! hover = makeHoverForSymbol project sym range
                 return hover |> LspResult.success, LspWorkspaceUpdate.Empty
-            | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
+            | None ->
+                let! directive = tryGetRazorDirectiveHover wf p
+                return directive |> LspResult.success, LspWorkspaceUpdate.Empty
     }
