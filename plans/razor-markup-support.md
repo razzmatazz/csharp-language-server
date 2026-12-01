@@ -12,7 +12,8 @@ Make `.cshtml` editing cover more than the C# inside it:
 Along the way, move the existing custom Razor code onto the Razor compiler's own data
 where it maps cleanly.
 
-All of it stays behind `razorSupport`.
+All of it stays behind `razorSupport`, and targets .NET SDK 10 and later: SDK 8 and 9 are
+out of support and no longer tested.
 
 ---
 
@@ -76,15 +77,16 @@ means fixing one file.
 ### Spike results (2026-11-30)
 
 A scratch console app (outside the repo) referenced `CSharpLanguageServer.fsproj` for
-`initializeMSBuild` and `CSharpLspHostServices`. It opened a copy of `aspnetProject` with an
-added `Views/Test/MarkupTests.cshtml`: `@model`, `@inject`, `@{ }`, `@*  *@`, `<!-- -->`,
+`initializeMSBuild` and `CSharpLspHostServices`. It opened a copy of `aspnetProject` (since
+merged into `razorProject`) with an added `Views/Test/MarkupTests.cshtml`: `@model`, `@inject`, `@{ }`, `@*  *@`, `<!-- -->`,
 `<a asp-controller asp-action asp-route-id>`, `<input asp-for>`, `<partial>`,
 `<environment>`, `@for` with markup inside, `@Model.Output`, `@section Scripts`. It ran on
 SDKs 10.0.101, 10.0.301, 10.0.404 and 11.0.100 (pinned by `global.json`), with Roslyn 5.12.0.
 
 **Way 1 works on all four SDKs, and on 9.0.305; not on SDK 8.** SDK 8.0.416's generator has
 no `RazorGeneratorResult` or `RegisterHostOutput`, so SDK 8 projects keep the old
-hint-name guessing and get none of the code-document features.
+hint-name guessing and get none of the code-document features. (SDK 8 and 9 have since been
+dropped; see step 11.)
 
 - `Project.GetSourceGeneratorRunResultAsync(CancellationToken)` is internal and returns a
   `ValueTask<GeneratorDriverRunResult>`. After `GetCompilationAsync` it returns in about
@@ -188,10 +190,10 @@ Where it maps nicely, after the new module exists:
 
 | Today | With the code document |
 |---|---|
-| ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), guessing only on SDK 8. `RazorSdkTests` covers SDK 8, 9, 10.0.1xx/3xx/4xx and 11, skipping ones not installed |
-| ~~Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion~~ | Done: `Razor.tryMapRazorOffsetToGenerated`; the token scan stays for SDK 8 only, without the 10.0.400 narrowest-span workaround. The `.` patch is now only needed for `@Model.|`, where Razor leaves the trailing `.` out of the mapping |
+| ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), guessing only on SDK 8 (to be removed, step 11) |
+| ~~Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion~~ | Done: `Razor.tryMapRazorOffsetToGenerated`; the token scan stays for SDK 8 only (to be removed, step 11), without the 10.0.400 narrowest-span workaround. The `.` patch is now only needed for `@Model.|`, where Razor leaves the trailing `.` out of the mapping |
 | The `.` patch and class renaming in `getCompletionsForRazorDocument` | Kept. The `.` patch is one rule for all SDKs now (see above); the class renaming stays, since the completion copy sits next to the generator's output whatever the mappings say |
-| ~~`CS8019` suppression on `.cshtml` (`Diagnostic.fs`)~~ | Done, through #line rather than source mappings: pull diagnostics keep only those mapped to the `.cshtml` itself, as push diagnostics already did. Works on SDK 8 too, and drops any other boilerplate or `_ViewImports.cshtml` diagnostic, not just CS8019 |
+| ~~`CS8019` suppression on `.cshtml` (`Diagnostic.fs`)~~ | Done, through #line rather than source mappings: pull diagnostics keep only those mapped to the `.cshtml` itself, as push diagnostics already did. Drops any other boilerplate or `_ViewImports.cshtml` diagnostic, not just CS8019 |
 
 Each move is a separate step with the existing Razor tests as the guard. If a move doesn't
 simplify the code, skip it.
@@ -343,10 +345,10 @@ Both off by default at first, since they override the client's own colouring the
 1. ~~**Spike**~~ Done; see "Spike results". Way 1 chosen.
 2. ~~`Roslyn/Razor.fs`, with tests that fail loudly when an SDK renames something~~ Done: the
    generator lookup, `GetHintName`, source mappings (`GetCSharpDocument` and the mappings
-   property in their SDK 9, 10 and 11 shapes), the tag-helper-rewritten syntax tree, the tag
+   property in their SDK 10 and 11 shapes), the tag-helper-rewritten syntax tree, the tag
    helpers bound to each element and the tag helpers in scope.
 3. Semantic tokens for `.cshtml`:
-   - 3a. ~~C# through the source mappings~~ Done (SDK 9+; SDK 8 gets none).
+   - 3a. ~~C# through the source mappings~~ Done.
    - 3b. ~~Razor and markup from the syntax tree~~ Done.
 4. ~~Move existing code onto source mappings (table above), one piece at a time.~~ Done.
 5. Markup completion and hover:
@@ -379,6 +381,9 @@ Both off by default at first, since they override the client's own colouring the
 9. Inline CSS colouring (Design 6), with ExCSS's tokenizer. *(Follow-up PR.)*
 10. Completion `isIncomplete`: `false` for Roslyn lists, `true` for `.cshtml` lists without a
     C# part (see "Completion list behaviour"). Not Razor-specific. *(Separate PR.)*
+11. Remove the SDK 8 fallbacks, now that SDK 8 and 9 are dropped: hint-name guessing
+    (`guessRazorHintNames`) and the `#line` token scan in `Razor.fs`, and the "None on SDK 8"
+    branches and comments around them. *(Separate PR.)*
 
 Steps 1–4 and 6 landed in
 [#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5a in
@@ -387,7 +392,8 @@ for follow-up PRs.
 
 Each step: tests in the handler's own test file in `tests/CSharpLanguageServer.Tests`, against
 the `razorProject` fixture on SDK 10; only behaviour that goes through SDK-specific Razor
-reflection also runs per SDK (`[<TestCaseSource(typeof<RazorSdks>, "All")>]`). Plus a README
+reflection also runs on the older SDK 10 bands (`[<TestCase("10.0.100")>]`,
+`[<TestCase("10.0.300")>]` with `rentFixtureWithSdk`). Plus a README
 update (Razor section) and a CHANGELOG line.
 
 ---
