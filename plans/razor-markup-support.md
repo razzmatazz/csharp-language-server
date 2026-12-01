@@ -379,15 +379,16 @@ Both off by default at first, since they override the client's own colouring the
    `.cshtml` isn't, so it returns none there yet.
 8. Inline JS colouring (Design 6). *(Follow-up PR.)*
 9. Inline CSS colouring (Design 6), with ExCSS's tokenizer. *(Follow-up PR.)*
-10. Completion `isIncomplete`: `false` for Roslyn lists, `true` for `.cshtml` lists without a
-    C# part (see "Completion list behaviour"). Not Razor-specific. *(Separate PR.)*
+10. ~~Completion `isIncomplete`: `false` for Roslyn lists, `true` for `.cshtml` lists without a
+    C# part (see "Completion list behaviour")~~ Done.
 11. Remove the SDK 8 fallbacks, now that SDK 8 and 9 are dropped: hint-name guessing
     (`guessRazorHintNames`) and the `#line` token scan in `Razor.fs`, and the "None on SDK 8"
     branches and comments around them. *(Separate PR.)*
 
 Steps 1–4 and 6 landed in
 [#437](https://github.com/razzmatazz/csharp-language-server/pull/437); 5a in
-[#438](https://github.com/razzmatazz/csharp-language-server/pull/438); 5b and 7–9 are left
+[#438](https://github.com/razzmatazz/csharp-language-server/pull/438); 10 in
+[#440](https://github.com/razzmatazz/csharp-language-server/pull/440); 5b, 7–9 and 11 are left
 for follow-up PRs.
 
 Each step: tests in the handler's own test file in `tests/CSharpLanguageServer.Tests`, against
