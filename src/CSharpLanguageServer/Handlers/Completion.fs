@@ -136,33 +136,44 @@ module Completion =
         |> Option.bind _.DynamicRegistration
         |> Option.defaultValue false
 
+    let private csharpTriggerCharacters = [| "."; "'" |]
+
+    // `<` and `@` start tag helper elements and directives in .cshtml markup
+    let private razorTriggerCharacters = [| "."; "'"; "<"; "@" |]
+
     let provider (cc: ClientCapabilities) : CompletionOptions option =
         match dynamicRegistration cc with
         | true -> None
         | false ->
+            // one list for every file: `handle` ignores the Razor-only triggers in .cs files
             Some
                 { ResolveProvider = Some true
-                  TriggerCharacters = Some([| "."; "'"; "<" |])
+                  TriggerCharacters = Some razorTriggerCharacters
                   AllCommitCharacters = None
                   WorkDoneProgress = None
                   CompletionItem = None }
 
-    let registration (config: CSharpConfiguration) (cc: ClientCapabilities) : Registration option =
-        match dynamicRegistration cc with
-        | false -> None
-        | true ->
+    /// One registration per file kind, so clients send `<` and `@` triggers from .cshtml only.
+    let registrations (config: CSharpConfiguration) (cc: ClientCapabilities) : Registration list =
+        let registration (documentSelector: DocumentSelector) (triggerCharacters: string array) =
             let registerOptions: CompletionRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = Some documentSelector
                   ResolveProvider = Some true
-                  TriggerCharacters = Some [| "."; "'"; "<" |]
+                  TriggerCharacters = Some triggerCharacters
                   AllCommitCharacters = None
                   CompletionItem = None
                   WorkDoneProgress = None }
 
-            Some
-                { Id = Guid.NewGuid() |> string
-                  Method = "textDocument/completion"
-                  RegisterOptions = registerOptions |> serialize |> Some }
+            { Id = Guid.NewGuid() |> string
+              Method = "textDocument/completion"
+              RegisterOptions = registerOptions |> serialize |> Some }
+
+        match dynamicRegistration cc with
+        | false -> []
+        | true ->
+            [ registration documentSelectorForCSharpDocuments csharpTriggerCharacters
+              if config.razorSupport |> Option.defaultValue false then
+                  registration [| razorCsharpDocumentFilter |> U2.C1 |] razorTriggerCharacters ]
 
     let private roslynTagToLspCompletion tag =
         match tag with
@@ -505,14 +516,17 @@ module Completion =
         async {
             let isRazorDocument = p.TextDocument.Uri.EndsWith ".cshtml"
 
-            // `<` triggers completion of tag helper elements in .cshtml markup only
-            let triggeredByLessThan = p.Context |> Option.bind _.TriggerCharacter = Some "<"
+            let triggerCharacter = p.Context |> Option.bind _.TriggerCharacter
 
             let! csharpCompletions =
-                match isRazorDocument, triggeredByLessThan with
-                | _, true -> async.Return None
-                | true, false -> getCompletionsForRazorDocument p context
-                | false, false -> getCompletionsForCSharpDocument p context
+                match isRazorDocument, triggerCharacter with
+                // `<` and `@` are Razor triggers, which reach .cs files only through the
+                // static capability's single trigger list
+                | false, Some("<" | "@") -> async.Return None
+                // `<` triggers completion of tag helper elements in .cshtml markup
+                | true, Some "<" -> async.Return None
+                | true, _ -> getCompletionsForRazorDocument p context
+                | false, _ -> getCompletionsForCSharpDocument p context
 
             match csharpCompletions with
             | None when isRazorDocument ->

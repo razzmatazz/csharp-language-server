@@ -115,7 +115,7 @@ let testServerRegistersCapabilitiesWithTheClient () =
         serverCaps.CompletionProvider,
         Is.EqualTo(
             { WorkDoneProgress = None
-              TriggerCharacters = Some [| "."; "'"; "<" |]
+              TriggerCharacters = Some [| "."; "'"; "<"; "@" |]
               AllCommitCharacters = None
               ResolveProvider = Some true
               CompletionItem = None }
@@ -465,6 +465,74 @@ let testDynamicRegistrationsUsePulledWorkspaceConfiguration () =
         [| csharpDocumentFilter |> U2.C1; razorCsharpDocumentFilter |> U2.C1 |]
 
     Assert.That(diagnosticOptions.DocumentSelector.Value, Is.EqualTo(box expectedDocumentSelector))
+
+[<Test>]
+let testCompletionIsRegisteredPerFileKindWithItsTriggerCharacters () =
+    // `<` and `@` are Razor triggers: a client that registers dynamically gets them for
+    // .cshtml only, so it doesn't send them from .cs files.
+    let completionCapability: CompletionClientCapabilities =
+        { DynamicRegistration = Some true
+          CompletionItem = None
+          CompletionItemKind = None
+          InsertTextMode = None
+          ContextSupport = None
+          CompletionList = None }
+
+    let clientCaps =
+        { defaultClientCapabilities with
+            TextDocument =
+                Some
+                    { defaultClientCapabilities.TextDocument.Value with
+                        Completion = Some completionCapability } }
+
+    use client =
+        activateFixtureExt
+            "genericProject"
+            { defaultClientProfile with
+                ClientCapabilities = clientCaps }
+            emptyFixturePatch
+            id
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds 5.0)
+        (fun () -> client.ServerDidInvoke "client/registerCapability")
+        "server never sent client/registerCapability after initialized"
+
+    Assert.That(client.GetState().ServerCapabilities.Value.CompletionProvider, Is.EqualTo(None))
+
+    let registrationParams =
+        client.GetRpcLog()
+        |> Seq.find (fun message ->
+            message.Source = Server
+            && (Some message.Message |> jeStringProp "method") = Some "client/registerCapability")
+        |> _.Message
+        |> Some
+        |> indexJE "params"
+        |> Option.get
+        |> LSPAny.fromJsonElement
+        |> deserialize<RegistrationParams>
+
+    let completionRegistrations =
+        registrationParams.Registrations
+        |> Array.filter (fun registration -> registration.Method = "textDocument/completion")
+        |> Array.map (fun registration ->
+            let options =
+                registration.RegisterOptions.Value |> deserialize<CompletionRegistrationOptions>
+
+            options.DocumentSelector.Value, options.TriggerCharacters.Value)
+
+    let csharpDocumentSelector: DocumentSelector = [| csharpDocumentFilter |> U2.C1 |]
+
+    let razorDocumentSelector: DocumentSelector =
+        [| razorCsharpDocumentFilter |> U2.C1 |]
+
+    Assert.That(
+        completionRegistrations,
+        Is.EquivalentTo(
+            [| box csharpDocumentSelector, [| "."; "'" |]
+               box razorDocumentSelector, [| "."; "'"; "<"; "@" |] |]
+        )
+    )
 
 [<Test>]
 let testCodeActionIsNotAdvertisedStaticallyWhenRegisteredDynamically () =
