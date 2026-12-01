@@ -274,7 +274,7 @@ let testWorkspaceDiagnosticsWork () =
 
 [<Test>]
 let testWorkspaceDiagnosticsWorkWithStreaming () =
-    use client = activateFixture "testDiagnosticsWork"
+    use client = rentFixture "testDiagnosticsWork"
 
     let partialResultToken: ProgressToken = System.Guid.NewGuid() |> string |> U2.C2
 
@@ -329,7 +329,7 @@ let testWorkspaceDiagnosticsStreamingReturnUnchangedOnSecondPoll () =
     //
     // The fix: the final response body must echo back at least the uri+resultId of each
     // document that was streamed, so the client can populate previousResultIds.
-    use client = activateFixture "testDiagnosticsWork"
+    use client = rentFixture "testDiagnosticsWork"
 
     // First streaming poll — collect resultIds from $/progress notifications
     let token1: ProgressToken = System.Guid.NewGuid() |> string |> U2.C2
@@ -495,7 +495,7 @@ let testWorkspaceDiagnosticsReturnUnchangedOnSecondPollWhenDocumentResultIdProvi
 [<Test>]
 let testWorkspaceDiagnosticsStreamingReturnUnchangedOnSecondPollWhenDocumentResultIdProvided () =
     // Streaming variant of the test above: same VS Code scenario but with partialResultToken.
-    use client = activateFixture "testDiagnosticsWork"
+    use client = rentFixture "testDiagnosticsWork"
     use classFile = client.Open("Project/Class.cs")
 
     // Pull textDocument/diagnostic to get the resultId VS Code would store

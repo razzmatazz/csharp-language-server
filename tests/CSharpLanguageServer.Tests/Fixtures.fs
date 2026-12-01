@@ -677,6 +677,11 @@ type PooledLspTestClient internal (fixtureName: string, client: LspTestClient) =
 
         client.Request<'Request, 'Response>(method, request)
 
+    /// `$/progress` params the server sent for `token` during this lease (the RPC log is
+    /// reset on every check-in). Plain read of what the server already sent, not a
+    /// mutation vector; pass a fresh token per request so leases can't see each other's.
+    member __.GetProgressParams(token: ProgressToken) = client.GetProgressParams token
+
     interface ILspRequestClient with
         member this.Request<'Request, 'Response>(method: string, request: 'Request) : 'Response =
             this.Request<'Request, 'Response>(method, request)

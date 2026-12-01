@@ -12,11 +12,9 @@ open CSharpLanguageServer.Tests.Tooling
 open CSharpLanguageServer.Tests.Fixtures
 open CSharpLanguageServer.Types
 
-let assertHoverWorks (client: LspTestClient) file pos (expectedMarkupContent: string) =
-    use classFile = client.Open(file)
-
+let assertHoverWorks (client: ILspRequestClient) uri pos (expectedMarkupContent: string) =
     let hover0Params: HoverParams =
-        { TextDocument = { Uri = classFile.Uri }
+        { TextDocument = { Uri = uri }
           Position = pos
           WorkDoneToken = None }
 
@@ -178,9 +176,11 @@ let testSlnxSolutionFileWillBeFoundAndLoaded () =
     Assert.That(client.ServerDidRespondTo "initialize", Is.True)
     Assert.That(client.ClientDidSendNotification "initialized", Is.True)
 
+    use classFile = client.Open "Project/Class.cs"
+
     assertHoverWorks
         client
-        "Project/Class.cs"
+        classFile.Uri
         { Line = 2u; Character = 16u }
         "```csharp\nvoid Class.MethodA(string arg)\n```"
 
@@ -189,12 +189,9 @@ let testSlnxSolutionFileWillBeFoundAndLoaded () =
 [<Test>]
 let testMultiTargetProjectLoads () =
     use client = activateFixture "multiTargetProject"
+    use classFile = client.Open "Project/Class.cs"
 
-    assertHoverWorks
-        client
-        "Project/Class.cs"
-        { Line = 2u; Character = 16u }
-        "```csharp\nvoid Class.Method(string arg)\n```"
+    assertHoverWorks client classFile.Uri { Line = 2u; Character = 16u } "```csharp\nvoid Class.Method(string arg)\n```"
 
     Assert.That(client.ServerMessageLogContains(fun m -> m.Contains "loading project"), Is.True)
 
@@ -206,13 +203,10 @@ let testMultiTargetProjectLoads () =
 /// verifies the best-TFM flavor (net8.0, not net6.0) is the one answering.
 [<Test>]
 let testMultiTargetProjectWithNoCommonTfmAnswersFromBestFlavor () =
-    use client = activateFixture "multiTargetProjectNoCommonTfm"
+    use client = rentFixture "multiTargetProjectNoCommonTfm"
+    use classFile = client.Open "Project/Class.cs"
 
-    assertHoverWorks
-        client
-        "Project/Class.cs"
-        { Line = 3u; Character = 16u }
-        "```csharp\nvoid Class.Method(string arg)\n```"
+    assertHoverWorks client classFile.Uri { Line = 3u; Character = 16u } "```csharp\nvoid Class.Method(string arg)\n```"
 
 /// Regression test for https://github.com/razzmatazz/csharp-language-server/issues/405:
 /// a solution mixing a plain net10.0 project with a net10.0-windows one used to have the
@@ -227,13 +221,13 @@ let testPlatformSpecificTfmDoesNotBreakSiblingProjects () =
     use client =
         activateFixtureExt "platformSpecificTfm" defaultClientProfile emptyFixturePatch id
 
+    use classFile = client.Open("Project/Class.cs")
+
     assertHoverWorks
         client
-        "Project/Class.cs"
+        classFile.Uri
         { Line = 5u; Character = 17u }
         "```csharp\nvoid Class.MethodA(string arg)\n```"
-
-    use classFile = client.Open("Project/Class.cs")
 
     let diagnosticParams: DocumentDiagnosticParams =
         { WorkDoneToken = None
