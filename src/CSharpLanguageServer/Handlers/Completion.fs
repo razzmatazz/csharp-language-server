@@ -51,6 +51,14 @@ module Completion =
         else
             None
 
+    // the tag Roslyn puts on the values it offers of the type the position expects
+    let private roslynTargetTypeMatchTag: string =
+        typeof<Microsoft.CodeAnalysis.Tags.WellKnownTags>
+        |> _.GetField("TargetTypeMatch", BindingFlags.Static ||| BindingFlags.NonPublic)
+        |> nonNull "Microsoft.CodeAnalysis.Tags.WellKnownTags.TargetTypeMatch"
+        |> _.GetValue(null)
+        |> string
+
     let emptyRoslynOptionSet: Microsoft.CodeAnalysis.Options.OptionSet =
         let osEmptyOptionSetField =
             typeof<Microsoft.CodeAnalysis.Options.OptionSet>
@@ -808,14 +816,29 @@ module Completion =
             | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
             | Some(roslynCompletions, doc) ->
                 let toLspCompletionItemsWithCacheInfo (completions: Microsoft.CodeAnalysis.Completion.CompletionList) =
+                    let isPreselected (item: Microsoft.CodeAnalysis.Completion.CompletionItem) =
+                        item.Rules.MatchPriority = Microsoft.CodeAnalysis.Completion.MatchPriority.Preselect
+
+                    // Roslyn preselects the type the position expects, like an enum's, and tags
+                    // the values it offers of that type (`Status.Draft`, `TimeSpan.Zero`): rank
+                    // them above the rest of the scope, which the client would sort first
+                    let isRankedFirst (item: Microsoft.CodeAnalysis.Completion.CompletionItem) =
+                        isPreselected item || item.Tags.Contains roslynTargetTypeMatchTag
+
                     completions.ItemsList
                     |> Seq.filter (fun item -> not (isRazorDocument && isRazorGeneratedCodeNoise item.DisplayText))
                     |> Seq.map (fun item -> (item, Guid.NewGuid() |> string))
                     |> Seq.map (fun (item, cacheItemId) ->
+                        let sortText =
+                            match isRankedFirst item with
+                            | true -> "0" + item.SortText
+                            | false -> item.SortText
+
                         let lspCompletionItem =
                             { Ionide.LanguageServerProtocol.Types.CompletionItem.Create item.DisplayText with
                                 Kind = item.Tags |> Seq.tryHead |> Option.map roslynTagToLspCompletion
-                                SortText = item.SortText |> optionOfString
+                                Preselect = if isPreselected item then Some true else None
+                                SortText = sortText |> optionOfString
                                 FilterText = item.FilterText |> optionOfString
                                 InsertText = item.DisplayText |> optionOfString
                                 Data = cacheItemId |> serialize |> Some }
