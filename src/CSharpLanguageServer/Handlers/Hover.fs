@@ -13,6 +13,7 @@ open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Util
 open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Razor
 open CSharpLanguageServer.Roslyn.Conversions
 
 [<RequireQualifiedAccess>]
@@ -74,7 +75,7 @@ module Hover =
             let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
             let offset = Position.toRoslynPosition text.Lines p.Position
 
-            match! Razor.tryGetRazorDirectiveAt cshtmlDocument.Project cshtmlPath offset with
+            match! razorDirectiveAt cshtmlDocument.Project cshtmlPath offset with
             | None -> return None
             | Some(span, directive) ->
                 let content =
@@ -106,16 +107,16 @@ module Hover =
             let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
             let offset = Position.toRoslynPosition text.Lines p.Position
 
-            let! markupName = Razor.tryGetRazorMarkupNameAt cshtmlDocument.Project cshtmlPath offset
+            let! markupName = razorMarkupNameAt cshtmlDocument.Project cshtmlPath offset
 
             let described =
                 markupName
                 |> Option.bind (fun (span, name) ->
                     match name with
-                    | Razor.RazorElementName elementName ->
+                    | RazorElementName elementName ->
                         HtmlData.Lookup.tryFindElement elementName
                         |> Option.map (fun e -> span, sprintf "<%s>" e.Name, e.Description, e.Reference)
-                    | Razor.RazorAttributeName elementName ->
+                    | RazorAttributeName elementName ->
                         HtmlData.Lookup.tryFindAttribute elementName (text.ToString span)
                         |> Option.map (fun a -> span, a.Name, a.Description, a.Reference))
 

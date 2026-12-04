@@ -25,6 +25,7 @@ open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Util
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Roslyn.WorkspaceServices
+open CSharpLanguageServer.Roslyn.Razor
 
 let private logger = Logging.getLoggerByName "Roslyn.Solution"
 
@@ -793,7 +794,7 @@ let solutionGetRazorDocumentForPath
         | Some project ->
             let! ct = Async.CancellationToken
 
-            match! Razor.tryGetRazorGeneratedDocument project cshtmlPath with
+            match! razorGeneratedDocument project cshtmlPath with
             | None -> return None
             | Some doc ->
                 let! tree = doc.GetSyntaxTreeAsync(ct) |> Async.AwaitTask
@@ -822,7 +823,7 @@ let solutionFindSymbolAndSpanForRazorDocumentPath solution cshtmlPath pos = asyn
         | None -> return None
         | Some cshtmlDocument ->
             let! cshtmlText = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
-            let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath
+            let! mapOffset = razorOffsetMapper project cshtmlPath
 
             let cshtmlOffset = Position.toRoslynPosition cshtmlText.Lines pos
 
@@ -844,7 +845,7 @@ let solutionFindSymbolAndSpanForRazorDocumentPath solution cshtmlPath pos = asyn
             | Some(symbol, span) -> return Some(symbol, project, span)
             | None ->
                 // Not C#: a tag helper element or attribute stands for a C# class or property
-                let! tagHelperSymbol = Razor.tryGetRazorTagHelperSymbolAt project cshtmlPath cshtmlOffset
+                let! tagHelperSymbol = razorTagHelperSymbolAt project cshtmlPath cshtmlOffset
 
                 let symbol =
                     tagHelperSymbol
@@ -877,7 +878,7 @@ let solutionFindRazorTagHelperUsages
     (symbol: ISymbol)
     : Async<(string * LinePositionSpan) list> =
     async {
-        match Razor.tryRazorTagHelperSymbolOf symbol with
+        match razorTagHelperSymbolOf symbol with
         | None -> return []
         | Some tagHelper ->
             let! ct = Async.CancellationToken
@@ -897,7 +898,7 @@ let solutionFindRazorTagHelperUsages
             let! usages =
                 cshtmlDocuments
                 |> List.map (fun (project, path, document) -> async {
-                    match! Razor.findRazorTagHelperUsages project path tagHelper with
+                    match! razorTagHelperUsages project path tagHelper with
                     | [] -> return []
                     | spans ->
                         let! text = document.GetTextAsync(ct) |> Async.AwaitTask

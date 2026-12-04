@@ -13,6 +13,7 @@ open Ionide.LanguageServerProtocol.Server
 open CSharpLanguageServer
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Razor
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Roslyn.Document
 open CSharpLanguageServer.Lsp.Workspace
@@ -72,7 +73,7 @@ module DocumentOnTypeFormatting =
             let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
             let offset = Position.toRoslynPosition text.Lines p.Position
 
-            let! elements = Razor.tryGetRazorMarkupElements cshtmlDocument.Project cshtmlPath
+            let! elements = razorMarkupElements cshtmlDocument.Project cshtmlPath
 
             return
                 elements

@@ -19,6 +19,7 @@ open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Util
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Razor
 open CSharpLanguageServer.Roslyn.Solution
 open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Lsp.Workspace
@@ -293,7 +294,7 @@ module Completion =
 
                     let root = cshtmlTree.GetRoot()
 
-                    let! mapOffset = Razor.getRazorOffsetMapper project cshtmlPath
+                    let! mapOffset = razorOffsetMapper project cshtmlPath
 
                     // The position in the generated C#, and the changes to make there first.
                     let positionAndDotChange =
@@ -613,7 +614,7 @@ module Completion =
                 match markupCompletionContext text offset with
                 | None -> return None
                 | Some markupContext ->
-                    let! tagHelpersInScope = Razor.tryGetRazorTagHelpersInScope cshtmlDocument.Project cshtmlPath
+                    let! tagHelpersInScope = razorTagHelpersInScope cshtmlDocument.Project cshtmlPath
 
                     let prefix, tagHelpers = tagHelpersInScope |> Option.defaultValue ("", [])
 
@@ -649,7 +650,7 @@ module Completion =
                             Array.append tagHelperElements htmlElements |> async.Return
 
                         | EndTagName -> async {
-                            let! elements = Razor.tryGetRazorMarkupElements cshtmlDocument.Project cshtmlPath
+                            let! elements = razorMarkupElements cshtmlDocument.Project cshtmlPath
 
                             let covers (span: TextSpan) =
                                 span.Start <= offset && offset <= span.End
@@ -683,7 +684,7 @@ module Completion =
                           }
 
                         | AttributeName tagName ->
-                            let appliesTo (t: Razor.RazorTagHelperInScope) =
+                            let appliesTo (t: RazorTagHelperInScope) =
                                 t.TagNames |> List.exists (fun name -> name = "*" || prefix + name = tagName)
 
                             let tagHelperAttributes =
