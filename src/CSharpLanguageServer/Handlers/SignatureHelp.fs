@@ -193,7 +193,7 @@ module SignatureHelp =
                           ActiveSignature =
                             matchingMethodMaybe
                             |> Option.map (fun m -> List.findIndex ((=) m) methodGroup |> uint32)
-                          ActiveParameter = activeParameterMaybe }
+                          ActiveParameter = activeParameterMaybe |> Option.map Some }
 
                     return Some signatureHelpResult |> LspResult.success, LspWorkspaceUpdate.Empty
         }

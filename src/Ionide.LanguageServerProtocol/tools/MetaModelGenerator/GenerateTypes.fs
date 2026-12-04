@@ -227,16 +227,20 @@ module GenerateTypes =
             let ts =
               ts
               |> Array.map (fun (a, b, c) -> a)
-            // if this is already marked as Optional in the schema, ignore the union case
-            // as we'll wrap it in an option type near the end
-            if
-              isOptional
-              && not currentProperty.IsOptional
-            then
-              // No longer attributed with Newtonsoft's `[<JsonProperty(NullValueHandling = ...)>]`
-              // (see plans/system-text-json-migration.md) — inert on the STJ path csharp-ls uses.
+            // `T | null` becomes `T option`:
+            // - required (`key: T | null`): None must still be sent, as an explicit `null`,
+            //   so the field opts out of the serializer's `WhenWritingNull`.
+            // - optional (`key?: T | null`): wrapped again near the end, giving
+            //   `T option option`: None is omitted and Some None is sent as `null`.
+            if isOptional then
+              let attribute =
+                if currentProperty.IsOptional then
+                  None
+                else
+                  Some(Attribute "JsonIgnore(Condition = JsonIgnoreCondition.Never)")
+
               createOption (createErasedUnion ts),
-              None,
+              attribute,
               namedAnonRecs
             else
               createErasedUnion ts, None, namedAnonRecs
