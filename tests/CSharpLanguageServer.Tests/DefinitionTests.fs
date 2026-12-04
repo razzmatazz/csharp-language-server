@@ -86,3 +86,43 @@ let testDefinitionWorksOnTagHelperInRazorFile () =
     match definition with
     | Some(U2.C2 [| location |]) -> Assert.That(location.Uri, Does.Contain "EnvironmentTagHelper")
     | _ -> failwithf "one Location was expected but %A received" definition
+
+[<Test>]
+let testDefinitionOnNamespaceFromMetadataReturnsNothing () =
+    use client = rentFixture "genericProject"
+    use classFile = client.Open("Project/Class.cs")
+
+    // using System;
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 0u; Character = 6u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let definition: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match definition with
+    | None
+    | Some(U2.C2 [||]) -> ()
+    | _ -> failwithf "no location was expected but %A received" definition
+
+[<Test>]
+let testDefinitionOnNamespaceFromMetadataInRazorFileReturnsNothing () =
+    use client = rentFixture "razorProject"
+    use definitionCshtmlFile = client.Open("Project/Views/Home/Definition.cshtml")
+
+    // @inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer Localizer — on `AspNetCore`
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = definitionCshtmlFile.Uri }
+          Position = { Line = 0u; Character = 20u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let definition: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match definition with
+    | None
+    | Some(U2.C2 [||]) -> ()
+    | _ -> failwithf "no location was expected but %A received" definition
