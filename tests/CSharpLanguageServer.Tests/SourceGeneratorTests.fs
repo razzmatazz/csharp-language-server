@@ -202,7 +202,11 @@ let ``go-to-definition on generated symbol works without obj directory`` () =
             sprintf "expected Some Location[] with csharp:/<proj>/generated/ URI even without obj/, got: %A" definition
         )
 
-let private requestImplementationOfPartialRegex (client: PooledLspTestClient) =
+[<Test>]
+let ``go-to-implementation on a partial method returns its source-generated implementing part`` () =
+    use client =
+        rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
+
     use patternsFile = client.Open "Project/Patterns.cs"
 
     let implementationParams: ImplementationParams =
@@ -214,16 +218,10 @@ let private requestImplementationOfPartialRegex (client: PooledLspTestClient) =
     let implementation: U2<Definition, DefinitionLink array> option =
         client.Request("textDocument/implementation", implementationParams)
 
-    match implementation with
-    | Some(U2.C1(U2.C2 locations)) -> locations
-    | _ -> failwithf "expected Some Location[], got: %A" implementation
-
-[<Test>]
-let ``go-to-implementation on a partial method returns its source-generated implementing part`` () =
-    use client =
-        rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
-
-    let locations = requestImplementationOfPartialRegex client
+    let locations =
+        match implementation with
+        | Some(U2.C1(U2.C2 locations)) -> locations
+        | _ -> failwithf "expected Some Location[], got: %A" implementation
 
     let expectedUri = expectedGeneratedUriFor "RegexGenerator.g.cs" client.SolutionDir
 
@@ -238,7 +236,21 @@ let ``csharp/metadata returns source text for a partial method's generated imple
     use client =
         rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
 
-    let locations = requestImplementationOfPartialRegex client
+    use patternsFile = client.Open "Project/Patterns.cs"
+
+    let implementationParams: ImplementationParams =
+        { TextDocument = { Uri = patternsFile.Uri }
+          Position = partialRegexPosition
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let implementation: U2<Definition, DefinitionLink array> option =
+        client.Request("textDocument/implementation", implementationParams)
+
+    let locations =
+        match implementation with
+        | Some(U2.C1(U2.C2 locations)) -> locations
+        | _ -> failwithf "expected Some Location[], got: %A" implementation
 
     let expectedUri = expectedGeneratedUriFor "RegexGenerator.g.cs" client.SolutionDir
 
