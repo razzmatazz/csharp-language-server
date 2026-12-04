@@ -87,7 +87,7 @@ let getServerCapabilities (config: CSharpConfiguration) (lspClient: InitializePa
         RenameProvider = Rename.provider lspClient.Capabilities
         FoldingRangeProvider = FoldingRange.provider lspClient.Capabilities
         ExecuteCommandProvider = ExecuteCommand.provider lspClient.Capabilities
-        // SelectionRangeProvider = SelectionRange.provider lspClient.Capabilities
+        SelectionRangeProvider = SelectionRange.provider lspClient.Capabilities
         LinkedEditingRangeProvider = LinkedEditingRange.provider lspClient.Capabilities
         CallHierarchyProvider = CallHierarchy.provider lspClient.Capabilities
         SemanticTokensProvider = SemanticTokens.provider lspClient.Capabilities
@@ -211,6 +211,7 @@ let configureRpcTransport
         |> Map.add "codeLens/resolve" (callHandler ReadOnly CodeLens.resolve)
         |> Map.add "textDocument/inlayHint" (callHandler ReadOnly InlayHint.handle)
         |> Map.add "textDocument/foldingRange" (callHandler ReadOnly FoldingRange.handle)
+        |> Map.add "textDocument/selectionRange" (callHandler ReadOnly SelectionRange.handle)
         |> Map.add "textDocument/linkedEditingRange" (callHandler ReadOnly LinkedEditingRange.handle)
         |> Map.add
             "$/csharp/debugInfo"
