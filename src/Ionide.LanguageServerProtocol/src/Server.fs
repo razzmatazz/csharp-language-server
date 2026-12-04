@@ -212,6 +212,14 @@ type LspServer() =
 
   default __.TextDocumentRangeFormatting(_) = notImplemented
 
+  /// The document ranges formatting request is sent from the client to the server to format multiple
+  /// ranges at once in a document.
+  ///
+  /// @since 3.18.0
+  abstract member TextDocumentRangesFormatting: DocumentRangesFormattingParams -> AsyncLspResult<TextEdit[] option>
+
+  default __.TextDocumentRangesFormatting(_) = notImplemented
+
   /// The document on type formatting request is sent from the client to the server to format parts
   /// of the document during typing.
   abstract member TextDocumentOnTypeFormatting: DocumentOnTypeFormattingParams -> AsyncLspResult<TextEdit[] option>
@@ -404,6 +412,22 @@ type LspServer() =
 
   default __.TextDocumentInlineValue(_) = notImplemented
 
+  /// A request to provide inline completions in a document.
+  ///
+  /// @since 3.18.0
+  abstract member TextDocumentInlineCompletion:
+    InlineCompletionParams -> AsyncLspResult<U2<InlineCompletionList, InlineCompletionItem[]> option>
+
+  default __.TextDocumentInlineCompletion(_) = notImplemented
+
+  /// The `workspace/textDocumentContent` request is sent from the client to the server to request the content of
+  /// a text document. Clients should treat the content returned from this request as readonly.
+  ///
+  /// @since 3.18.0
+  abstract member WorkspaceTextDocumentContent: TextDocumentContentParams -> AsyncLspResult<TextDocumentContentResult>
+
+  default __.WorkspaceTextDocumentContent(_) = notImplemented
+
   /// The call hierarchy request is sent from the client to the server to return a call hierarchy for the
   /// language element of given text document positions. The call hierarchy requests are executed in two
   /// steps:
@@ -503,6 +527,7 @@ type LspServer() =
     member this.TextDocumentColorPresentation(p: ColorPresentationParams) = this.TextDocumentColorPresentation(p)
     member this.TextDocumentFormatting(p: DocumentFormattingParams) = this.TextDocumentFormatting(p)
     member this.TextDocumentRangeFormatting(p: DocumentRangeFormattingParams) = this.TextDocumentRangeFormatting(p)
+    member this.TextDocumentRangesFormatting(p: DocumentRangesFormattingParams) = this.TextDocumentRangesFormatting(p)
     member this.TextDocumentOnTypeFormatting(p: DocumentOnTypeFormattingParams) = this.TextDocumentOnTypeFormatting(p)
     member this.TextDocumentDocumentSymbol(p: DocumentSymbolParams) = this.TextDocumentDocumentSymbol(p)
     member this.TextDocumentMoniker(p: MonikerParams) = this.TextDocumentMoniker(p)
@@ -540,6 +565,8 @@ type LspServer() =
     member this.InlayHintResolve(p: InlayHint) = this.InlayHintResolve(p)
     member this.WindowWorkDoneProgressCancel(p: WorkDoneProgressCancelParams) = this.WindowWorkDoneProgressCancel(p)
     member this.TextDocumentInlineValue(p: InlineValueParams) = this.TextDocumentInlineValue(p)
+    member this.TextDocumentInlineCompletion(p: InlineCompletionParams) = this.TextDocumentInlineCompletion(p)
+    member this.WorkspaceTextDocumentContent(p: TextDocumentContentParams) = this.WorkspaceTextDocumentContent(p)
 
     member this.TextDocumentPrepareCallHierarchy(p: CallHierarchyPrepareParams) =
       this.TextDocumentPrepareCallHierarchy(p)

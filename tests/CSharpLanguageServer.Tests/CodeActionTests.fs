@@ -118,7 +118,7 @@ let ``extract interface code action should extract an interface`` () =
     match codeAction.Edit with
     | Some { DocumentChanges = Some [| U4.C1 create; U4.C1 implement |] } ->
         match create.Edits, implement.Edits with
-        | [| U2.C1 createEdits |], [| U2.C1 implementEdits |] ->
+        | [| U3.C1 createEdits |], [| U3.C1 implementEdits |] ->
             Assert.That(createEdits |> TextEdit.normalizeNewText, Is.EqualTo(expectedCreateInterfaceEdits))
 
             Assert.That(implementEdits |> TextEdit.normalizeNewText, Is.EqualTo(expectedImplementInterfaceEdits))

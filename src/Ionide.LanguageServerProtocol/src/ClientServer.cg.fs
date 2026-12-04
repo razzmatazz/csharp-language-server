@@ -103,7 +103,7 @@ type ILspServer =
   abstract TextDocumentDocumentColor: DocumentColorParams -> AsyncLspResult<array<ColorInformation>>
   /// A request to list all presentation for a color. The request's
   /// parameter is of type {@link ColorPresentationParams} the
-  /// response is of type {@link ColorInformation ColorInformation[]} or a Thenable
+  /// response is of type {@link ColorPresentation ColorPresentation[]} or a Thenable
   /// that resolves to such.
   abstract TextDocumentColorPresentation: ColorPresentationParams -> AsyncLspResult<array<ColorPresentation>>
   /// A request to provide folding ranges in a document. The request's
@@ -213,12 +213,27 @@ type ILspServer =
   abstract InlayHintResolve: InlayHint -> AsyncLspResult<InlayHint>
   /// The document diagnostic request definition.
   ///
+  ///
   /// @since 3.17.0
   abstract TextDocumentDiagnostic: DocumentDiagnosticParams -> AsyncLspResult<DocumentDiagnosticReport>
   /// The workspace diagnostic request definition.
   ///
   /// @since 3.17.0
   abstract WorkspaceDiagnostic: WorkspaceDiagnosticParams -> AsyncLspResult<WorkspaceDiagnosticReport>
+
+  /// A request to provide inline completions in a document. The request's parameter is of
+  /// type {@link InlineCompletionParams}, the response is of type
+  /// {@link InlineCompletion InlineCompletion[]} or a Thenable that resolves to such.
+  ///
+  /// @since 3.18.0
+  abstract TextDocumentInlineCompletion:
+    InlineCompletionParams -> AsyncLspResult<option<U2<InlineCompletionList, array<InlineCompletionItem>>>>
+
+  /// The `workspace/textDocumentContent` request is sent from the client to the
+  /// server to request the content of a text document.
+  ///
+  /// @since 3.18.0
+  abstract WorkspaceTextDocumentContent: TextDocumentContentParams -> AsyncLspResult<TextDocumentContentResult>
   /// The initialize request is sent from the client to the server.
   /// It is sent once as the request after starting up the server.
   /// The requests parameter is of type {@link InitializeParams}
@@ -316,6 +331,10 @@ type ILspServer =
   abstract TextDocumentFormatting: DocumentFormattingParams -> AsyncLspResult<option<array<TextEdit>>>
   /// A request to format a range in a document.
   abstract TextDocumentRangeFormatting: DocumentRangeFormattingParams -> AsyncLspResult<option<array<TextEdit>>>
+  /// A request to format ranges in a document.
+  ///
+  /// @since 3.18.0
+  abstract TextDocumentRangesFormatting: DocumentRangesFormattingParams -> AsyncLspResult<option<array<TextEdit>>>
   /// A request to format a document on type.
   abstract TextDocumentOnTypeFormatting: DocumentOnTypeFormattingParams -> AsyncLspResult<option<array<TextEdit>>>
   /// A request to rename a symbol.
@@ -352,11 +371,15 @@ type ILspClient =
   /// The 'workspace/configuration' request is sent from the server to the client to fetch a certain
   /// configuration setting.
   ///
-  /// This pull model replaces the old push model where the client signaled configuration change via an
+  /// This pull model replaces the old push model were the client signaled configuration change via an
   /// event. If the server still needs to react to configuration changes (since the server caches the
   /// result of `workspace/configuration` requests) the server should register for an empty configuration
   /// change event and empty the cache if such an event is received.
   abstract WorkspaceConfiguration: ConfigurationParams -> AsyncLspResult<array<LSPAny>>
+  /// A request to refresh the folding ranges in a document.
+  ///
+  /// @since 3.18.0
+  abstract WorkspaceFoldingRangeRefresh: unit -> AsyncLspResult<unit>
   /// The `window/workDoneProgress/create` request is sent from the server to the client to initiate progress
   /// reporting from the server.
   abstract WindowWorkDoneProgressCreate: WorkDoneProgressCreateParams -> AsyncLspResult<unit>
@@ -377,6 +400,11 @@ type ILspClient =
   ///
   /// @since 3.17.0
   abstract WorkspaceDiagnosticRefresh: unit -> AsyncLspResult<unit>
+  /// The `workspace/textDocumentContent` request is sent from the server to the client to refresh
+  /// the content of a specific text document.
+  ///
+  /// @since 3.18.0
+  abstract WorkspaceTextDocumentContentRefresh: TextDocumentContentRefreshParams -> AsyncLspResult<unit>
   /// The `client/registerCapability` request is sent from the server to the client to register a new capability
   /// handler on the client side.
   abstract ClientRegisterCapability: RegistrationParams -> AsyncLspResult<unit>
@@ -449,6 +477,10 @@ module Mappings =
       "inlayHint/resolve", serverRequestHandling (fun server request -> server.InlayHintResolve(request))
       "textDocument/diagnostic", serverRequestHandling (fun server request -> server.TextDocumentDiagnostic(request))
       "workspace/diagnostic", serverRequestHandling (fun server request -> server.WorkspaceDiagnostic(request))
+      "textDocument/inlineCompletion",
+      serverRequestHandling (fun server request -> server.TextDocumentInlineCompletion(request))
+      "workspace/textDocumentContent",
+      serverRequestHandling (fun server request -> server.WorkspaceTextDocumentContent(request))
       "initialize", serverRequestHandling (fun server request -> server.Initialize(request))
       "shutdown", serverRequestHandling (fun server request -> server.Shutdown())
       "textDocument/willSaveWaitUntil",
@@ -476,6 +508,8 @@ module Mappings =
       "textDocument/formatting", serverRequestHandling (fun server request -> server.TextDocumentFormatting(request))
       "textDocument/rangeFormatting",
       serverRequestHandling (fun server request -> server.TextDocumentRangeFormatting(request))
+      "textDocument/rangesFormatting",
+      serverRequestHandling (fun server request -> server.TextDocumentRangesFormatting(request))
       "textDocument/onTypeFormatting",
       serverRequestHandling (fun server request -> server.TextDocumentOnTypeFormatting(request))
       "textDocument/rename", serverRequestHandling (fun server request -> server.TextDocumentRename(request))

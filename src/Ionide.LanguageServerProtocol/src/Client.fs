@@ -128,6 +128,22 @@ type LspClient() =
 
   default __.WorkspaceInlineValueRefresh() = notImplemented
 
+  /// The `workspace/foldingRange/refresh` request is sent from the server to the client. Servers can use it to ask
+  /// clients to refresh the folding ranges currently shown in editors.
+  ///
+  /// @since 3.18.0
+  abstract member WorkspaceFoldingRangeRefresh: unit -> AsyncLspResult<unit>
+
+  default __.WorkspaceFoldingRangeRefresh() = notImplemented
+
+  /// The `workspace/textDocumentContent/refresh` request is sent from the server to the client to refresh
+  /// the content of a specific text document.
+  ///
+  /// @since 3.18.0
+  abstract member WorkspaceTextDocumentContentRefresh: TextDocumentContentRefreshParams -> AsyncLspResult<unit>
+
+  default __.WorkspaceTextDocumentContentRefresh(_) = notImplemented
+
   /// Diagnostics notification are sent from the server to the client to signal results of validation runs.
   ///
   /// Diagnostics are “owned” by the server so it is the server’s responsibility to clear them if necessary.
@@ -182,6 +198,11 @@ type LspClient() =
     member this.WorkspaceInlayHintRefresh() = this.WorkspaceInlayHintRefresh()
     member this.WorkspaceCodeLensRefresh() = this.WorkspaceCodeLensRefresh()
     member this.WorkspaceInlineValueRefresh() = this.WorkspaceInlineValueRefresh()
+    member this.WorkspaceFoldingRangeRefresh() = this.WorkspaceFoldingRangeRefresh()
+
+    member this.WorkspaceTextDocumentContentRefresh(p: TextDocumentContentRefreshParams) =
+      this.WorkspaceTextDocumentContentRefresh(p)
+
     member this.TextDocumentPublishDiagnostics(p: PublishDiagnosticsParams) = this.TextDocumentPublishDiagnostics(p)
     member this.WorkspaceDiagnosticRefresh() = this.WorkspaceDiagnosticRefresh()
     member this.WindowWorkDoneProgressCreate(p: WorkDoneProgressCreateParams) = this.WindowWorkDoneProgressCreate(p)

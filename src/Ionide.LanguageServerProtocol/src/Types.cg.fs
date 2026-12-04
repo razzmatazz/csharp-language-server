@@ -6,19 +6,16 @@ open System.Diagnostics
 open System.Text.Json.Serialization
 /// URI's are transferred as strings. The URI's format is defined in https://tools.ietf.org/html/rfc3986
 ///
-/// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#uri
+/// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#uri
 type URI = string
 /// URI's are transferred as strings. The URI's format is defined in https://tools.ietf.org/html/rfc3986
 ///
-/// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#uri
+/// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#uri
 type DocumentUri = string
 /// Regular expressions are transferred as strings.
 ///
-/// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#regExp
+/// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#regExp
 type RegExp = string
-
-type IWorkDoneProgressOptions =
-  abstract WorkDoneProgress: bool option
 
 type IWorkDoneProgressParams =
   /// An optional token that a server can use to report work done progress.
@@ -28,6 +25,9 @@ type IPartialResultParams =
   /// An optional token that a server can use to report partial results (e.g. streaming) to
   /// the client.
   abstract PartialResultToken: ProgressToken option
+
+type IWorkDoneProgressOptions =
+  abstract WorkDoneProgress: bool option
 
 /// A parameter literal used in requests to pass a text document and a position inside that
 /// document.
@@ -75,7 +75,7 @@ type ISemanticTokensOptions =
   /// of a document.
   abstract Range: U2<bool, System.Text.Json.JsonElement> option
   /// Server supports providing semantic tokens for a full document.
-  abstract Full: U2<bool, SemanticTokensOptionsFullC2> option
+  abstract Full: U2<bool, SemanticTokensFullDelta> option
   inherit IWorkDoneProgressOptions
 
 type ILinkedEditingRangeOptions =
@@ -121,6 +121,39 @@ type IDiagnosticOptions =
   abstract WorkspaceDiagnostics: bool
   inherit IWorkDoneProgressOptions
 
+/// Options specific to a notebook plus its cells
+/// to be synced to the server.
+///
+/// If a selector provides a notebook document
+/// filter but no cell selector all cells of a
+/// matching notebook document will be synced.
+///
+/// If a selector provides no notebook document
+/// filter but only a cell selector all notebook
+/// document that contain at least one matching
+/// cell will be synced.
+///
+/// @since 3.17.0
+type INotebookDocumentSyncOptions =
+  /// The notebooks to be synced
+  abstract NotebookSelector: U2<NotebookDocumentFilterWithNotebook, NotebookDocumentFilterWithCells>[]
+  /// Whether save notification should be forwarded to
+  /// the server. Will only be honored if mode === `notebook`.
+  abstract Save: bool option
+
+/// Inline completion options used during static registration.
+///
+/// @since 3.18.0
+type IInlineCompletionOptions =
+  inherit IWorkDoneProgressOptions
+
+/// Text document content provider options.
+///
+/// @since 3.18.0
+type ITextDocumentContentOptions =
+  /// The schemes for which the server provides content.
+  abstract Schemes: string[]
+
 /// The initialize parameters
 type I_InitializeParams =
   /// The process Id of the parent process that started
@@ -132,7 +165,7 @@ type I_InitializeParams =
   /// Information about the client
   ///
   /// @since 3.15.0
-  abstract ClientInfo: _InitializeParamsClientInfo option
+  abstract ClientInfo: ClientInfo option
   /// The locale the client is currently showing the user interface
   /// in. This must not necessarily be the locale of the operating
   /// system.
@@ -158,7 +191,7 @@ type I_InitializeParams =
   /// User provided initialization options.
   abstract InitializationOptions: LSPAny option
   /// The initial trace setting. If omitted trace is disabled ('off').
-  abstract Trace: TraceValues option
+  abstract Trace: TraceValue option
   inherit IWorkDoneProgressParams
 
 type IWorkspaceFoldersInitializeParams =
@@ -203,7 +236,7 @@ type ICompletionOptions =
   /// capabilities.
   ///
   /// @since 3.17.0
-  abstract CompletionItem: CompletionOptionsCompletionItem option
+  abstract CompletionItem: ServerCompletionItemOptions option
   inherit IWorkDoneProgressOptions
 
 /// Hover options.
@@ -267,6 +300,21 @@ type ICodeActionOptions =
   /// The list of kinds may be generic, such as `CodeActionKind.Refactor`, or the server
   /// may list out every specific kind they provide.
   abstract CodeActionKinds: CodeActionKind[] option
+  /// Static documentation for a class of code actions.
+  ///
+  /// Documentation from the provider should be shown in the code actions menu if either:
+  ///
+  /// - Code actions of `kind` are requested by the editor. In this case, the editor will show the documentation that
+  ///   most closely matches the requested code action kind. For example, if a provider has documentation for
+  ///   both `Refactor` and `RefactorExtract`, when the user requests code actions for `RefactorExtract`,
+  ///   the editor will use the documentation for `RefactorExtract` instead of the documentation for `Refactor`.
+  ///
+  /// - Any code actions of `kind` are returned by the provider.
+  ///
+  /// At most one documentation entry should be shown per provider.
+  ///
+  /// @since 3.18.0
+  abstract Documentation: CodeActionKindDocumentation[] option
   /// The server provides support to resolve additional
   /// information for a code action.
   ///
@@ -301,6 +349,10 @@ type IDocumentFormattingOptions =
 
 /// Provider options for a {@link DocumentRangeFormattingRequest}.
 type IDocumentRangeFormattingOptions =
+  /// Whether the server supports formatting multiple ranges at once.
+  ///
+  /// @since 3.18.0
+  abstract RangesSupport: bool option
   inherit IWorkDoneProgressOptions
 
 /// Provider options for a {@link DocumentOnTypeFormattingRequest}.
@@ -374,25 +426,25 @@ type ITextEdit =
   /// empty string.
   abstract NewText: string
 
-/// Options specific to a notebook plus its cells
-/// to be synced to the server.
-///
-/// If a selector provides a notebook document
-/// filter but no cell selector all cells of a
-/// matching notebook document will be synced.
-///
-/// If a selector provides no notebook document
-/// filter but only a cell selector all notebook
-/// document that contain at least one matching
-/// cell will be synced.
-///
-/// @since 3.17.0
-type INotebookDocumentSyncOptions =
-  /// The notebooks to be synced
-  abstract NotebookSelector: NotebookDocumentSyncOptionsNotebookSelector[]
-  /// Whether save notification should be forwarded to
-  /// the server. Will only be honored if mode === `notebook`.
-  abstract Save: bool option
+/// General diagnostics capabilities for pull and push model.
+type IDiagnosticsCapabilities =
+  /// Whether the clients accepts diagnostics with related information.
+  abstract RelatedInformation: bool option
+  /// Client supports the tag property to provide meta data about a diagnostic.
+  /// Clients supporting tags have to handle unknown tags gracefully.
+  ///
+  /// @since 3.15.0
+  abstract TagSupport: ClientDiagnosticsTagOptions option
+  /// Client supports a codeDescription property
+  ///
+  /// @since 3.16.0
+  abstract CodeDescriptionSupport: bool option
+  /// Whether code action supports the `data` property which is
+  /// preserved between a `textDocument/publishDiagnostics` and
+  /// `textDocument/codeAction` request.
+  ///
+  /// @since 3.16.0
+  abstract DataSupport: bool option
 
 type InitializedParams = obj
 
@@ -598,25 +650,6 @@ type ColorPresentation = {
   AdditionalTextEdits: TextEdit[] option
 }
 
-type WorkDoneProgressOptions = {
-  WorkDoneProgress: bool option
-} with
-
-  interface IWorkDoneProgressOptions with
-    member x.WorkDoneProgress = x.WorkDoneProgress
-
-/// General text document registration options.
-type TextDocumentRegistrationOptions = {
-  /// A document selector to identify the scope of the registration. If set to null
-  /// the document selector provided on the client side will be used.
-  DocumentSelector: DocumentSelector option
-} with
-
-  interface ITextDocumentRegistrationOptions with
-    /// A document selector to identify the scope of the registration. If set to null
-    /// the document selector provided on the client side will be used.
-    member x.DocumentSelector = x.DocumentSelector
-
 /// Parameters for a {@link FoldingRangeRequest}.
 type FoldingRangeParams = {
   /// An optional token that a server can use to report work done progress.
@@ -650,7 +683,7 @@ type FoldingRange = {
   EndLine: uint32
   /// The zero-based character offset before the folded range ends. If not defined, defaults to the length of the end line.
   EndCharacter: uint32 option
-  /// Describes the kind of the folding range such as `comment' or 'region'. The kind
+  /// Describes the kind of the folding range such as 'comment' or 'region'. The kind
   /// is used to categorize folding ranges and used by commands like 'Fold all comments'.
   /// See {@link FoldingRangeKind} for an enumeration of standardized kinds.
   Kind: FoldingRangeKind option
@@ -959,11 +992,6 @@ type SemanticTokens = {
 /// @since 3.16.0
 type SemanticTokensPartialResult = { Data: uint32[] }
 
-type SemanticTokensOptionsFullC2 = {
-  /// The server supports deltas for full documents.
-  Delta: bool option
-}
-
 /// @since 3.16.0
 type SemanticTokensRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
@@ -976,7 +1004,7 @@ type SemanticTokensRegistrationOptions = {
   /// of a document.
   Range: U2<bool, System.Text.Json.JsonElement> option
   /// Server supports providing semantic tokens for a full document.
-  Full: U2<bool, SemanticTokensOptionsFullC2> option
+  Full: U2<bool, SemanticTokensFullDelta> option
   /// The id used to register the request. The id can be used to deregister
   /// the request again. See also Registration#id.
   Id: string option
@@ -1385,11 +1413,14 @@ type TypeHierarchySubtypesParams = {
 type InlineValueParams = {
   /// An optional token that a server can use to report work done progress.
   WorkDoneToken: ProgressToken option
+  /// An optional token that a server can use to report partial results (e.g. streaming) to
+  /// the client.
+  PartialResultToken: ProgressToken option
   /// The text document.
   TextDocument: TextDocumentIdentifier
-  /// The document range for which inline values should be computed.
+  /// The document range for which inline values information will be returned.
   Range: Range
-  /// Additional information about the context in which inline values were
+  /// Additional information about the context in which inline values information was
   /// requested.
   Context: InlineValueContext
 } with
@@ -1397,6 +1428,11 @@ type InlineValueParams = {
   interface IWorkDoneProgressParams with
     /// An optional token that a server can use to report work done progress.
     member x.WorkDoneToken = x.WorkDoneToken
+
+  interface IPartialResultParams with
+    /// An optional token that a server can use to report partial results (e.g. streaming) to
+    /// the client.
+    member x.PartialResultToken = x.PartialResultToken
 
 /// Inline value options used during static or dynamic registration.
 ///
@@ -1427,6 +1463,9 @@ type InlineValueRegistrationOptions = {
 type InlayHintParams = {
   /// An optional token that a server can use to report work done progress.
   WorkDoneToken: ProgressToken option
+  /// An optional token that a server can use to report partial results (e.g. streaming) to
+  /// the client.
+  PartialResultToken: ProgressToken option
   /// The text document.
   TextDocument: TextDocumentIdentifier
   /// The document range for which inlay hints should be computed.
@@ -1436,6 +1475,11 @@ type InlayHintParams = {
   interface IWorkDoneProgressParams with
     /// An optional token that a server can use to report work done progress.
     member x.WorkDoneToken = x.WorkDoneToken
+
+  interface IPartialResultParams with
+    /// An optional token that a server can use to report partial results (e.g. streaming) to
+    /// the client.
+    member x.PartialResultToken = x.PartialResultToken
 
 /// Inlay hint information.
 ///
@@ -1534,13 +1578,6 @@ type DocumentDiagnosticParams = {
     /// the client.
     member x.PartialResultToken = x.PartialResultToken
 
-/// A partial result for a document diagnostic report.
-///
-/// @since 3.17.0
-type DocumentDiagnosticReportPartialResult = {
-  RelatedDocuments: Map<DocumentUri, U2<FullDocumentDiagnosticReport, UnchangedDocumentDiagnosticReport>>
-}
-
 /// Cancellation data returned from a diagnostic request.
 ///
 /// @since 3.17.0
@@ -1634,6 +1671,27 @@ type DidOpenNotebookDocumentParams = {
   CellTextDocuments: TextDocumentItem[]
 }
 
+/// Registration options specific to a notebook.
+///
+/// @since 3.17.0
+type NotebookDocumentSyncRegistrationOptions = {
+  /// The notebooks to be synced
+  NotebookSelector: U2<NotebookDocumentFilterWithNotebook, NotebookDocumentFilterWithCells>[]
+  /// Whether save notification should be forwarded to
+  /// the server. Will only be honored if mode === `notebook`.
+  Save: bool option
+  /// The id used to register the request. The id can be used to deregister
+  /// the request again. See also Registration#id.
+  Id: string option
+} with
+
+  interface INotebookDocumentSyncOptions with
+    /// The notebooks to be synced
+    member x.NotebookSelector = x.NotebookSelector
+    /// Whether save notification should be forwarded to
+    /// the server. Will only be honored if mode === `notebook`.
+    member x.Save = x.Save
+
 /// The params sent in a change notebook document notification.
 ///
 /// @since 3.17.0
@@ -1678,15 +1736,128 @@ type DidCloseNotebookDocumentParams = {
   CellTextDocuments: TextDocumentIdentifier[]
 }
 
+/// A parameter literal used in inline completion requests.
+///
+/// @since 3.18.0
+type InlineCompletionParams = {
+  /// The text document.
+  TextDocument: TextDocumentIdentifier
+  /// The position inside the text document.
+  Position: Position
+  /// An optional token that a server can use to report work done progress.
+  WorkDoneToken: ProgressToken option
+  /// An optional token that a server can use to report partial results (e.g. streaming) to
+  /// the client.
+  PartialResultToken: ProgressToken option
+  /// Additional information about the context in which inline completions were
+  /// requested.
+  Context: InlineCompletionContext
+} with
+
+  interface ITextDocumentPositionParams with
+    /// The text document.
+    member x.TextDocument = x.TextDocument
+    /// The position inside the text document.
+    member x.Position = x.Position
+
+  interface IWorkDoneProgressParams with
+    /// An optional token that a server can use to report work done progress.
+    member x.WorkDoneToken = x.WorkDoneToken
+
+  interface IPartialResultParams with
+    /// An optional token that a server can use to report partial results (e.g. streaming) to
+    /// the client.
+    member x.PartialResultToken = x.PartialResultToken
+
+/// Represents a collection of {@link InlineCompletionItem inline completion items} to be presented in the editor.
+///
+/// @since 3.18.0
+type InlineCompletionList = {
+  /// The inline completion items
+  Items: InlineCompletionItem[]
+}
+
+/// An inline completion item represents a text snippet that is proposed inline to complete text that is being typed.
+///
+/// @since 3.18.0
+type InlineCompletionItem = {
+  /// The text to replace the range with. Must be set.
+  InsertText: U2<string, StringValue>
+  /// A text that is used to decide if this inline completion should be shown. When `falsy` the {@link InlineCompletionItem.insertText} is used.
+  FilterText: string option
+  /// The range to replace. Must begin and end on the same line.
+  Range: Range option
+  /// An optional {@link Command} that is executed *after* inserting this completion.
+  Command: Command option
+}
+
+/// Inline completion options used during static or dynamic registration.
+///
+/// @since 3.18.0
+type InlineCompletionRegistrationOptions = {
+  WorkDoneProgress: bool option
+  /// A document selector to identify the scope of the registration. If set to null
+  /// the document selector provided on the client side will be used.
+  DocumentSelector: DocumentSelector option
+  /// The id used to register the request. The id can be used to deregister
+  /// the request again. See also Registration#id.
+  Id: string option
+} with
+
+  interface IInlineCompletionOptions
+
+  interface IWorkDoneProgressOptions with
+    member x.WorkDoneProgress = x.WorkDoneProgress
+
+  interface ITextDocumentRegistrationOptions with
+    /// A document selector to identify the scope of the registration. If set to null
+    /// the document selector provided on the client side will be used.
+    member x.DocumentSelector = x.DocumentSelector
+
+/// Parameters for the `workspace/textDocumentContent` request.
+///
+/// @since 3.18.0
+type TextDocumentContentParams = {
+  /// The uri of the text document.
+  Uri: DocumentUri
+}
+
+/// Result of the `workspace/textDocumentContent` request.
+///
+/// @since 3.18.0
+type TextDocumentContentResult = {
+  /// The text content of the text document. Please note, that the content of
+  /// any subsequent open notifications for the text document might differ
+  /// from the returned content due to whitespace and line ending
+  /// normalizations done on the client
+  Text: string
+}
+
+/// Text document content provider registration options.
+///
+/// @since 3.18.0
+type TextDocumentContentRegistrationOptions = {
+  /// The schemes for which the server provides content.
+  Schemes: string[]
+  /// The id used to register the request. The id can be used to deregister
+  /// the request again. See also Registration#id.
+  Id: string option
+} with
+
+  interface ITextDocumentContentOptions with
+    /// The schemes for which the server provides content.
+    member x.Schemes = x.Schemes
+
+/// Parameters for the `workspace/textDocumentContent/refresh` request.
+///
+/// @since 3.18.0
+type TextDocumentContentRefreshParams = {
+  /// The uri of the text document to refresh.
+  Uri: DocumentUri
+}
+
 type RegistrationParams = { Registrations: Registration[] }
 type UnregistrationParams = { Unregisterations: Unregistration[] }
-
-type _InitializeParamsClientInfo = {
-  /// The name of the client as defined by the client.
-  Name: string
-  /// The client's version as defined by the client.
-  Version: string option
-}
 
 type InitializeParams = {
   /// An optional token that a server can use to report work done progress.
@@ -1700,7 +1871,7 @@ type InitializeParams = {
   /// Information about the client
   ///
   /// @since 3.15.0
-  ClientInfo: _InitializeParamsClientInfo option
+  ClientInfo: ClientInfo option
   /// The locale the client is currently showing the user interface
   /// in. This must not necessarily be the locale of the operating
   /// system.
@@ -1726,7 +1897,7 @@ type InitializeParams = {
   /// User provided initialization options.
   InitializationOptions: LSPAny option
   /// The initial trace setting. If omitted trace is disabled ('off').
-  Trace: TraceValues option
+  Trace: TraceValue option
   /// The workspace folders configured in the client when the server starts.
   ///
   /// This property is only available if the client supports workspace folders.
@@ -1789,13 +1960,6 @@ type InitializeParams = {
     /// @since 3.6.0
     member x.WorkspaceFolders = x.WorkspaceFolders
 
-type InitializeResultServerInfo = {
-  /// The name of the server as defined by the server.
-  Name: string
-  /// The server's version as defined by the server.
-  Version: string option
-}
-
 /// The result returned from an initialize request.
 type InitializeResult = {
   /// The capabilities the language server provides.
@@ -1803,7 +1967,7 @@ type InitializeResult = {
   /// Information about the server.
   ///
   /// @since 3.15.0
-  ServerInfo: InitializeResultServerInfo option
+  ServerInfo: ServerInfo option
 }
 
 /// The data type of the ResponseError if the
@@ -1859,6 +2023,18 @@ type DidOpenTextDocumentParams = {
   /// The document that was opened.
   TextDocument: TextDocumentItem
 }
+
+/// General text document registration options.
+type TextDocumentRegistrationOptions = {
+  /// A document selector to identify the scope of the registration. If set to null
+  /// the document selector provided on the client side will be used.
+  DocumentSelector: DocumentSelector option
+} with
+
+  interface ITextDocumentRegistrationOptions with
+    /// A document selector to identify the scope of the registration. If set to null
+    /// the document selector provided on the client side will be used.
+    member x.DocumentSelector = x.DocumentSelector
 
 /// The change text document notification's parameters.
 type DidChangeTextDocumentParams = {
@@ -2130,31 +2306,6 @@ type CompletionItem = {
   Data: LSPAny option
 }
 
-type CompletionListItemDefaults = {
-  /// A default commit character set.
-  ///
-  /// @since 3.17.0
-  CommitCharacters: string[] option
-  /// A default edit range.
-  ///
-  /// @since 3.17.0
-  EditRange: U2<Range, CompletionListItemDefaultsEditRangeC2> option
-  /// A default insert text format.
-  ///
-  /// @since 3.17.0
-  InsertTextFormat: InsertTextFormat option
-  /// A default insert text mode.
-  ///
-  /// @since 3.17.0
-  InsertTextMode: InsertTextMode option
-  /// A default data value.
-  ///
-  /// @since 3.17.0
-  Data: LSPAny option
-}
-
-type CompletionListItemDefaultsEditRangeC2 = { Insert: Range; Replace: Range }
-
 /// Represents a collection of {@link CompletionItem completion items} to be presented
 /// in the editor.
 type CompletionList = {
@@ -2169,25 +2320,36 @@ type CompletionList = {
   /// be used if a completion item itself doesn't specify the value.
   ///
   /// If a completion list specifies a default value and a completion item
-  /// also specifies a corresponding value the one from the item is used.
+  /// also specifies a corresponding value, the rules for combining these are
+  /// defined by `applyKinds` (if the client supports it), defaulting to
+  /// ApplyKind.Replace.
   ///
   /// Servers are only allowed to return default values if the client
   /// signals support for this via the `completionList.itemDefaults`
   /// capability.
   ///
   /// @since 3.17.0
-  ItemDefaults: CompletionListItemDefaults option
+  ItemDefaults: CompletionItemDefaults option
+  /// Specifies how fields from a completion item should be combined with those
+  /// from `completionList.itemDefaults`.
+  ///
+  /// If unspecified, all fields will be treated as ApplyKind.Replace.
+  ///
+  /// If a field's value is ApplyKind.Replace, the value from a completion item
+  /// (if provided and not `null`) will always be used instead of the value
+  /// from `completionItem.itemDefaults`.
+  ///
+  /// If a field's value is ApplyKind.Merge, the values will be merged using
+  /// the rules defined against each field below.
+  ///
+  /// Servers are only allowed to return `applyKind` if the client
+  /// signals support for this via the `completionList.applyKindSupport`
+  /// capability.
+  ///
+  /// @since 3.18.0
+  ApplyKind: CompletionItemApplyKinds option
   /// The completion items.
   Items: CompletionItem[]
-}
-
-type CompletionOptionsCompletionItem = {
-  /// The server has support for completion item label
-  /// details (see also `CompletionItemLabelDetails`) when
-  /// receiving a completion item in a resolve call.
-  ///
-  /// @since 3.17.0
-  LabelDetailsSupport: bool option
 }
 
 /// Registration options for a {@link CompletionRequest}.
@@ -2221,7 +2383,7 @@ type CompletionRegistrationOptions = {
   /// capabilities.
   ///
   /// @since 3.17.0
-  CompletionItem: CompletionOptionsCompletionItem option
+  CompletionItem: ServerCompletionItemOptions option
 } with
 
   interface ITextDocumentRegistrationOptions with
@@ -2348,13 +2510,25 @@ type SignatureHelp = {
   /// In future version of the protocol this property might become
   /// mandatory to better express this.
   ActiveSignature: uint32 option
-  /// The active parameter of the active signature. If omitted or the value
-  /// lies outside the range of `signatures[activeSignature].parameters`
-  /// defaults to 0 if the active signature has parameters. If
-  /// the active signature has no parameters it is ignored.
+  /// The active parameter of the active signature.
+  ///
+  /// If `null`, no parameter of the signature is active (for example a named
+  /// argument that does not match any declared parameters). This is only valid
+  /// if the client specifies the client capability
+  /// `textDocument.signatureHelp.noActiveParameterSupport === true`
+  ///
+  /// If omitted or the value lies outside the range of
+  /// `signatures[activeSignature].parameters` defaults to 0 if the active
+  /// signature has parameters.
+  ///
+  /// If the active signature has no parameters it is ignored.
+  ///
   /// In future version of the protocol this property might become
-  /// mandatory to better express the active parameter if the
-  /// active signature does have any.
+  /// mandatory (but still nullable) to better express the active parameter if
+  /// the active signature does have any.
+  ///
+  /// Since version 3.16.0 the `SignatureInformation` itself provides a
+  /// `activeParameter` property and it should be used instead of this one.
   ActiveParameter: uint32 option
 }
 
@@ -2700,18 +2874,15 @@ type CodeActionParams = {
 type Command = {
   /// Title of the command, like `save`.
   Title: string
+  /// An optional tooltip.
+  ///
+  /// @since 3.18.0
+  Tooltip: string option
   /// The identifier of the actual command handler.
   Command: string
   /// Arguments that the command handler should be
   /// invoked with.
   Arguments: LSPAny[] option
-}
-
-type CodeActionDisabled = {
-  /// Human readable description of why the code action is currently disabled.
-  ///
-  /// This is displayed in the code actions UI.
-  Reason: string
 }
 
 /// A code action represents a change that can be performed in code, e.g. to fix a problem or
@@ -2762,6 +2933,10 @@ type CodeAction = {
   ///
   /// @since 3.16.0
   Data: LSPAny option
+  /// Tags for this code action.
+  ///
+  /// @since 3.18.0
+  Tags: CodeActionTag[] option
 }
 
 /// Registration options for a {@link CodeActionRequest}.
@@ -2775,6 +2950,21 @@ type CodeActionRegistrationOptions = {
   /// The list of kinds may be generic, such as `CodeActionKind.Refactor`, or the server
   /// may list out every specific kind they provide.
   CodeActionKinds: CodeActionKind[] option
+  /// Static documentation for a class of code actions.
+  ///
+  /// Documentation from the provider should be shown in the code actions menu if either:
+  ///
+  /// - Code actions of `kind` are requested by the editor. In this case, the editor will show the documentation that
+  ///   most closely matches the requested code action kind. For example, if a provider has documentation for
+  ///   both `Refactor` and `RefactorExtract`, when the user requests code actions for `RefactorExtract`,
+  ///   the editor will use the documentation for `RefactorExtract` instead of the documentation for `Refactor`.
+  ///
+  /// - Any code actions of `kind` are returned by the provider.
+  ///
+  /// At most one documentation entry should be shown per provider.
+  ///
+  /// @since 3.18.0
+  Documentation: CodeActionKindDocumentation[] option
   /// The server provides support to resolve additional
   /// information for a code action.
   ///
@@ -2793,6 +2983,21 @@ type CodeActionRegistrationOptions = {
     /// The list of kinds may be generic, such as `CodeActionKind.Refactor`, or the server
     /// may list out every specific kind they provide.
     member x.CodeActionKinds = x.CodeActionKinds
+    /// Static documentation for a class of code actions.
+    ///
+    /// Documentation from the provider should be shown in the code actions menu if either:
+    ///
+    /// - Code actions of `kind` are requested by the editor. In this case, the editor will show the documentation that
+    ///   most closely matches the requested code action kind. For example, if a provider has documentation for
+    ///   both `Refactor` and `RefactorExtract`, when the user requests code actions for `RefactorExtract`,
+    ///   the editor will use the documentation for `RefactorExtract` instead of the documentation for `Refactor`.
+    ///
+    /// - Any code actions of `kind` are returned by the provider.
+    ///
+    /// At most one documentation entry should be shown per provider.
+    ///
+    /// @since 3.18.0
+    member x.Documentation = x.Documentation
     /// The server provides support to resolve additional
     /// information for a code action.
     ///
@@ -2811,6 +3016,12 @@ type WorkspaceSymbolParams = {
   PartialResultToken: ProgressToken option
   /// A query string to filter symbols by. Clients may send an empty
   /// string here to request all symbols.
+  ///
+  /// The `query`-parameter should be interpreted in a *relaxed way* as editors
+  /// will apply their own highlighting and scoring on the results. A good rule
+  /// of thumb is to match case-insensitive and to simply check that the
+  /// characters of *query* appear in their order in a candidate symbol.
+  /// Servers shouldn't use prefix, substring, or similar strict matching.
   Query: string
 } with
 
@@ -2822,8 +3033,6 @@ type WorkspaceSymbolParams = {
     /// An optional token that a server can use to report partial results (e.g. streaming) to
     /// the client.
     member x.PartialResultToken = x.PartialResultToken
-
-type WorkspaceSymbolLocationC2 = { Uri: DocumentUri }
 
 /// A special workspace symbol that supports locations without a range.
 ///
@@ -2849,7 +3058,7 @@ type WorkspaceSymbol = {
   /// capability `workspace.symbol.resolveSupport`.
   ///
   /// See SymbolInformation#location for more details.
-  Location: U2<Location, WorkspaceSymbolLocationC2>
+  Location: U2<Location, LocationUriOnly>
   /// A data entry field that is preserved on a workspace symbol between a
   /// workspace symbol request and a workspace symbol resolve request.
   Data: LSPAny option
@@ -3063,6 +3272,10 @@ type DocumentRangeFormattingRegistrationOptions = {
   /// the document selector provided on the client side will be used.
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
+  /// Whether the server supports formatting multiple ranges at once.
+  ///
+  /// @since 3.18.0
+  RangesSupport: bool option
 } with
 
   interface ITextDocumentRegistrationOptions with
@@ -3070,10 +3283,32 @@ type DocumentRangeFormattingRegistrationOptions = {
     /// the document selector provided on the client side will be used.
     member x.DocumentSelector = x.DocumentSelector
 
-  interface IDocumentRangeFormattingOptions
+  interface IDocumentRangeFormattingOptions with
+    /// Whether the server supports formatting multiple ranges at once.
+    ///
+    /// @since 3.18.0
+    member x.RangesSupport = x.RangesSupport
 
   interface IWorkDoneProgressOptions with
     member x.WorkDoneProgress = x.WorkDoneProgress
+
+/// The parameters of a {@link DocumentRangesFormattingRequest}.
+///
+/// @since 3.18.0
+type DocumentRangesFormattingParams = {
+  /// An optional token that a server can use to report work done progress.
+  WorkDoneToken: ProgressToken option
+  /// The document to format.
+  TextDocument: TextDocumentIdentifier
+  /// The ranges to format
+  Ranges: Range[]
+  /// The format options
+  Options: FormattingOptions
+} with
+
+  interface IWorkDoneProgressParams with
+    /// An optional token that a server can use to report work done progress.
+    member x.WorkDoneToken = x.WorkDoneToken
 
 /// The parameters of a {@link DocumentOnTypeFormattingRequest}.
 type DocumentOnTypeFormattingParams = {
@@ -3116,17 +3351,23 @@ type DocumentOnTypeFormattingRegistrationOptions = {
 
 /// The parameters of a {@link RenameRequest}.
 type RenameParams = {
+  /// The text document.
+  TextDocument: TextDocumentIdentifier
+  /// The position inside the text document.
+  Position: Position
   /// An optional token that a server can use to report work done progress.
   WorkDoneToken: ProgressToken option
-  /// The document to rename.
-  TextDocument: TextDocumentIdentifier
-  /// The position at which this request was sent.
-  Position: Position
   /// The new name of the symbol. If the given name is not valid the
   /// request must return a {@link ResponseError} with an
   /// appropriate message set.
   NewName: string
 } with
+
+  interface ITextDocumentPositionParams with
+    /// The text document.
+    member x.TextDocument = x.TextDocument
+    /// The position inside the text document.
+    member x.Position = x.Position
 
   interface IWorkDoneProgressParams with
     /// An optional token that a server can use to report work done progress.
@@ -3213,6 +3454,10 @@ type ApplyWorkspaceEditParams = {
   Label: string option
   /// The edits to apply.
   Edit: WorkspaceEdit
+  /// Additional data about the edit.
+  ///
+  /// @since 3.18.0
+  Metadata: WorkspaceEditMetadata option
 }
 
 /// The result returned from the apply workspace edit request.
@@ -3289,7 +3534,7 @@ type WorkDoneProgressEnd = {
   Message: string option
 }
 
-type SetTraceParams = { Value: TraceValues }
+type SetTraceParams = { Value: TraceValue }
 type LogTraceParams = { Message: string; Verbose: string option }
 
 type CancelParams = {
@@ -3500,17 +3745,11 @@ type DeclarationOptions = {
 [<DebuggerDisplay("{DebuggerDisplay}")>]
 type Position = {
   /// Line position in a document (zero-based).
-  ///
-  /// If a line number is greater than the number of lines in a document, it defaults back to the number of lines in the document.
-  /// If a line number is negative, it defaults to 0.
   Line: uint32
   /// Character offset on a line in a document (zero-based).
   ///
   /// The meaning of this offset is determined by the negotiated
   /// `PositionEncodingKind`.
-  ///
-  /// If the character value is greater than the line length it defaults back to the
-  /// line length.
   Character: uint32
 } with
 
@@ -3547,7 +3786,7 @@ type SemanticTokensOptions = {
   /// of a document.
   Range: U2<bool, System.Text.Json.JsonElement> option
   /// Server supports providing semantic tokens for a full document.
-  Full: U2<bool, SemanticTokensOptionsFullC2> option
+  Full: U2<bool, SemanticTokensFullDelta> option
 } with
 
   interface ISemanticTokensOptions with
@@ -3585,8 +3824,8 @@ type LinkedEditingRangeOptions = {
 ///
 /// @since 3.16.0
 type FileCreate = {
-  /// A file:// URI for the location of the file/folder being created.
-  Uri: string
+  /// A URI for the location of the file/folder being created.
+  Uri: DocumentUri
 }
 
 /// Describes textual changes on a text document. A TextDocumentEdit describes all changes
@@ -3600,7 +3839,10 @@ type TextDocumentEdit = {
   ///
   /// @since 3.16.0 - support for AnnotatedTextEdit. This is guarded using a
   /// client capability.
-  Edits: U2<TextEdit, AnnotatedTextEdit>[]
+  ///
+  /// @since 3.18.0 - support for SnippetTextEdit. This is guarded using a
+  /// client capability.
+  Edits: U3<TextEdit, AnnotatedTextEdit, SnippetTextEdit>[]
 }
 
 /// Create file operation.
@@ -3704,18 +3946,18 @@ type FileOperationFilter = {
 ///
 /// @since 3.16.0
 type FileRename = {
-  /// A file:// URI for the original location of the file/folder being renamed.
-  OldUri: string
-  /// A file:// URI for the new location of the file/folder being renamed.
-  NewUri: string
+  /// A URI for the original location of the file/folder being renamed.
+  OldUri: DocumentUri
+  /// A URI for the new location of the file/folder being renamed.
+  NewUri: DocumentUri
 }
 
 /// Represents information on a file/folder delete.
 ///
 /// @since 3.16.0
 type FileDelete = {
-  /// A file:// URI for the location of the file/folder being deleted.
-  Uri: string
+  /// A URI for the location of the file/folder being deleted.
+  Uri: DocumentUri
 }
 
 type MonikerOptions = {
@@ -3748,7 +3990,7 @@ type InlineValueContext = {
   StoppedLocation: Range
 }
 
-/// Provide inline value as text.
+/// Returns inline value information as the complete text to be shown.
 ///
 /// @since 3.17.0
 type InlineValueText = {
@@ -3758,14 +4000,20 @@ type InlineValueText = {
   Text: string
 }
 
-/// Provide inline value through a variable lookup.
-/// If only a range is specified, the variable name will be extracted from the underlying document.
-/// An optional variable name can be used to override the extracted name.
+/// To compute inline value through a variable lookup.
+///
+/// If only a range is specified, the variable name should
+/// be extracted from the underlying document.
+///
+/// An optional variable name could be used to lookup instead
+/// of the extracted name.
 ///
 /// @since 3.17.0
 type InlineValueVariableLookup = {
   /// The document range for which the inline value applies.
-  /// The range is used to extract the variable name from the underlying document.
+  ///
+  /// The range could be used to extract the variable name
+  /// from the underlying document.
   Range: Range
   /// If specified the name of the variable to look up.
   VariableName: string option
@@ -3773,16 +4021,22 @@ type InlineValueVariableLookup = {
   CaseSensitiveLookup: bool
 }
 
-/// Provide an inline value through an expression evaluation.
-/// If only a range is specified, the expression will be extracted from the underlying document.
-/// An optional expression can be used to override the extracted expression.
+/// To compute an inline value through an expression evaluation.
+///
+/// If only a range is specified, the expression should be
+/// extracted from the underlying document.
+///
+/// An optional expression could be evaluated instead of
+/// the extracted expression.
 ///
 /// @since 3.17.0
 type InlineValueEvaluatableExpression = {
   /// The document range for which the inline value applies.
-  /// The range is used to extract the evaluatable expression from the underlying document.
+  ///
+  /// The range could be used to extract the evaluatable expression
+  /// from the underlying document.
   Range: Range
-  /// If specified the expression overrides the extracted expression.
+  /// If specified the expression could be evaluated instead.
   Expression: string option
 }
 
@@ -3941,56 +4195,12 @@ type RelatedUnchangedDocumentDiagnosticReport = {
     /// diagnostic request for the same document.
     member x.ResultId = x.ResultId
 
-/// A diagnostic report with a full set of problems.
+/// A partial result for a document diagnostic report.
 ///
 /// @since 3.17.0
-type FullDocumentDiagnosticReport = {
-  /// A full document diagnostic report.
-  [<UnionKindAttribute("full")>]
-  Kind: string
-  /// An optional result id. If provided it will
-  /// be sent on the next diagnostic request for the
-  /// same document.
-  ResultId: string option
-  /// The actual items.
-  Items: Diagnostic[]
-} with
-
-  interface IFullDocumentDiagnosticReport with
-    /// A full document diagnostic report.
-    member x.Kind = x.Kind
-    /// An optional result id. If provided it will
-    /// be sent on the next diagnostic request for the
-    /// same document.
-    member x.ResultId = x.ResultId
-    /// The actual items.
-    member x.Items = x.Items
-
-/// A diagnostic report indicating that the last returned
-/// report is still accurate.
-///
-/// @since 3.17.0
-type UnchangedDocumentDiagnosticReport = {
-  /// A document diagnostic report indicating
-  /// no changes to the last result. A server can
-  /// only return `unchanged` if result ids are
-  /// provided.
-  [<UnionKindAttribute("unchanged")>]
-  Kind: string
-  /// A result id which will be sent on the next
-  /// diagnostic request for the same document.
-  ResultId: string
-} with
-
-  interface IUnchangedDocumentDiagnosticReport with
-    /// A document diagnostic report indicating
-    /// no changes to the last result. A server can
-    /// only return `unchanged` if result ids are
-    /// provided.
-    member x.Kind = x.Kind
-    /// A result id which will be sent on the next
-    /// diagnostic request for the same document.
-    member x.ResultId = x.ResultId
+type DocumentDiagnosticReportPartialResult = {
+  RelatedDocuments: Map<DocumentUri, U2<FullDocumentDiagnosticReport, UnchangedDocumentDiagnosticReport>>
+}
 
 /// Diagnostic options.
 ///
@@ -4061,13 +4271,41 @@ type TextDocumentItem = {
   /// The text document's uri.
   Uri: DocumentUri
   /// The text document's language identifier.
-  LanguageId: string
+  LanguageId: LanguageKind
   /// The version number of this document (it will increase after each
   /// change, including undo/redo).
   Version: int32
   /// The content of the opened text document.
   Text: string
 }
+
+/// Options specific to a notebook plus its cells
+/// to be synced to the server.
+///
+/// If a selector provides a notebook document
+/// filter but no cell selector all cells of a
+/// matching notebook document will be synced.
+///
+/// If a selector provides no notebook document
+/// filter but only a cell selector all notebook
+/// document that contain at least one matching
+/// cell will be synced.
+///
+/// @since 3.17.0
+type NotebookDocumentSyncOptions = {
+  /// The notebooks to be synced
+  NotebookSelector: U2<NotebookDocumentFilterWithNotebook, NotebookDocumentFilterWithCells>[]
+  /// Whether save notification should be forwarded to
+  /// the server. Will only be honored if mode === `notebook`.
+  Save: bool option
+} with
+
+  interface INotebookDocumentSyncOptions with
+    /// The notebooks to be synced
+    member x.NotebookSelector = x.NotebookSelector
+    /// Whether save notification should be forwarded to
+    /// the server. Will only be honored if mode === `notebook`.
+    member x.Save = x.Save
 
 /// A versioned notebook document identifier.
 ///
@@ -4079,31 +4317,6 @@ type VersionedNotebookDocumentIdentifier = {
   Uri: URI
 }
 
-type NotebookDocumentChangeEventCells = {
-  /// Changes to the cell structure to add or
-  /// remove cells.
-  Structure: NotebookDocumentChangeEventCellsStructure option
-  /// Changes to notebook cells properties like its
-  /// kind, execution summary or metadata.
-  Data: NotebookCell[] option
-  /// Changes to the text content of notebook cells.
-  TextContent: NotebookDocumentChangeEventCellsTextContent[] option
-}
-
-type NotebookDocumentChangeEventCellsStructure = {
-  /// The change to the cell array.
-  Array: NotebookCellArrayChange
-  /// Additional opened cell text documents.
-  DidOpen: TextDocumentItem[] option
-  /// Additional closed cell text documents.
-  DidClose: TextDocumentIdentifier[] option
-}
-
-type NotebookDocumentChangeEventCellsTextContent = {
-  Document: VersionedTextDocumentIdentifier
-  Changes: TextDocumentContentChangeEvent[]
-}
-
 /// A change event for a notebook document.
 ///
 /// @since 3.17.0
@@ -4113,7 +4326,7 @@ type NotebookDocumentChangeEvent = {
   /// Note: should always be an object literal (e.g. LSPObject)
   Metadata: LSPObject option
   /// Changes to cells
-  Cells: NotebookDocumentChangeEventCells option
+  Cells: NotebookDocumentCellChanges option
 }
 
 /// A literal to identify a notebook document in the client.
@@ -4123,6 +4336,57 @@ type NotebookDocumentIdentifier = {
   /// The notebook document's uri.
   Uri: URI
 }
+
+/// Provides information about the context in which an inline completion was requested.
+///
+/// @since 3.18.0
+type InlineCompletionContext = {
+  /// Describes how the inline completion was triggered.
+  TriggerKind: InlineCompletionTriggerKind
+  /// Provides information about the currently selected item in the autocomplete widget if it is visible.
+  SelectedCompletionInfo: SelectedCompletionInfo option
+}
+
+/// A string value used as a snippet is a template which allows to insert text
+/// and to control the editor cursor when insertion happens.
+///
+/// A snippet can define tab stops and placeholders with `$1`, `$2`
+/// and `${3:foo}`. `$0` defines the final tab stop, it defaults to
+/// the end of the snippet. Variables are defined with `$name` and
+/// `${name:default value}`.
+///
+/// @since 3.18.0
+type StringValue = {
+  /// The kind of string value.
+  [<UnionKindAttribute("snippet")>]
+  Kind: string
+  /// The snippet string.
+  Value: string
+}
+
+/// Inline completion options used during static registration.
+///
+/// @since 3.18.0
+type InlineCompletionOptions = {
+  WorkDoneProgress: bool option
+} with
+
+  interface IInlineCompletionOptions
+
+  interface IWorkDoneProgressOptions with
+    member x.WorkDoneProgress = x.WorkDoneProgress
+
+/// Text document content provider options.
+///
+/// @since 3.18.0
+type TextDocumentContentOptions = {
+  /// The schemes for which the server provides content.
+  Schemes: string[]
+} with
+
+  interface ITextDocumentContentOptions with
+    /// The schemes for which the server provides content.
+    member x.Schemes = x.Schemes
 
 /// General parameters to register for a notification or to register a provider.
 type Registration = {
@@ -4157,7 +4421,7 @@ type _InitializeParams = {
   /// Information about the client
   ///
   /// @since 3.15.0
-  ClientInfo: _InitializeParamsClientInfo option
+  ClientInfo: ClientInfo option
   /// The locale the client is currently showing the user interface
   /// in. This must not necessarily be the locale of the operating
   /// system.
@@ -4183,7 +4447,7 @@ type _InitializeParams = {
   /// User provided initialization options.
   InitializationOptions: LSPAny option
   /// The initial trace setting. If omitted trace is disabled ('off').
-  Trace: TraceValues option
+  Trace: TraceValue option
 } with
 
   interface I_InitializeParams with
@@ -4248,17 +4512,6 @@ type WorkspaceFoldersInitializeParams = {
     ///
     /// @since 3.6.0
     member x.WorkspaceFolders = x.WorkspaceFolders
-
-type ServerCapabilitiesWorkspace = {
-  /// The server supports workspace folder.
-  ///
-  /// @since 3.6.0
-  WorkspaceFolders: WorkspaceFoldersServerCapabilities option
-  /// The server is interested in notifications/requests for operations on files.
-  ///
-  /// @since 3.16.0
-  FileOperations: FileOperationOptions option
-}
 
 /// Defines the capabilities provided by a language
 /// server.
@@ -4361,10 +4614,25 @@ type ServerCapabilities = {
   ///
   /// @since 3.17.0
   DiagnosticProvider: U2<DiagnosticOptions, DiagnosticRegistrationOptions> option
+  /// Inline completion options used during static registration.
+  ///
+  /// @since 3.18.0
+  InlineCompletionProvider: U2<bool, InlineCompletionOptions> option
   /// Workspace specific server capabilities.
-  Workspace: ServerCapabilitiesWorkspace option
+  Workspace: WorkspaceOptions option
   /// Experimental server capabilities.
   Experimental: LSPAny option
+}
+
+/// Information about the server
+///
+/// @since 3.15.0
+/// @since 3.18.0 ServerInfo type name added.
+type ServerInfo = {
+  /// The name of the server as defined by the server.
+  Name: string
+  /// The server's version as defined by the server.
+  Version: string option
 }
 
 /// A text document identifier to denote a specific version of a text document.
@@ -4414,8 +4682,9 @@ type FileSystemWatcher = {
 type Diagnostic = {
   /// The range at which the message applies
   Range: Range
-  /// The diagnostic's severity. Can be omitted. If omitted it is up to the
-  /// client to interpret diagnostics as error, warning, info or hint.
+  /// The diagnostic's severity. To avoid interpretation mismatches when a
+  /// server is used with different clients it is highly recommended that servers
+  /// always provide a severity value.
   Severity: DiagnosticSeverity option
   /// The diagnostic's code, which usually appear in the user interface.
   Code: U2<int32, string> option
@@ -4428,8 +4697,11 @@ type Diagnostic = {
   /// diagnostic, e.g. 'typescript' or 'super lint'. It usually
   /// appears in the user interface.
   Source: string option
-  /// The diagnostic's message. It usually appears in the user interface
-  Message: string
+  /// The diagnostic's message. It usually appears in the user interface.
+  ///
+  /// @since 3.18.0 - support for MarkupContent. This is guarded by the client
+  /// capability `textDocument.diagnostic.markupMessageSupport`.
+  Message: U2<string, MarkupContent>
   /// Additional metadata about the diagnostic.
   ///
   /// @since 3.15.0
@@ -4481,6 +4753,103 @@ type InsertReplaceEdit = {
   Replace: Range
 }
 
+/// In many cases the items of an actual completion result share the same
+/// value for properties like `commitCharacters` or the range of a text
+/// edit. A completion list can therefore define item defaults which will
+/// be used if a completion item itself doesn't specify the value.
+///
+/// If a completion list specifies a default value and a completion item
+/// also specifies a corresponding value, the rules for combining these are
+/// defined by `applyKinds` (if the client supports it), defaulting to
+/// ApplyKind.Replace.
+///
+/// Servers are only allowed to return default values if the client
+/// signals support for this via the `completionList.itemDefaults`
+/// capability.
+///
+/// @since 3.17.0
+type CompletionItemDefaults = {
+  /// A default commit character set.
+  ///
+  /// @since 3.17.0
+  CommitCharacters: string[] option
+  /// A default edit range.
+  ///
+  /// @since 3.17.0
+  EditRange: U2<Range, EditRangeWithInsertReplace> option
+  /// A default insert text format.
+  ///
+  /// @since 3.17.0
+  InsertTextFormat: InsertTextFormat option
+  /// A default insert text mode.
+  ///
+  /// @since 3.17.0
+  InsertTextMode: InsertTextMode option
+  /// A default data value.
+  ///
+  /// @since 3.17.0
+  Data: LSPAny option
+}
+
+/// Specifies how fields from a completion item should be combined with those
+/// from `completionList.itemDefaults`.
+///
+/// If unspecified, all fields will be treated as ApplyKind.Replace.
+///
+/// If a field's value is ApplyKind.Replace, the value from a completion item (if
+/// provided and not `null`) will always be used instead of the value from
+/// `completionItem.itemDefaults`.
+///
+/// If a field's value is ApplyKind.Merge, the values will be merged using the rules
+/// defined against each field below.
+///
+/// Servers are only allowed to return `applyKind` if the client
+/// signals support for this via the `completionList.applyKindSupport`
+/// capability.
+///
+/// @since 3.18.0
+type CompletionItemApplyKinds = {
+  /// Specifies whether commitCharacters on a completion will replace or be
+  /// merged with those in `completionList.itemDefaults.commitCharacters`.
+  ///
+  /// If ApplyKind.Replace, the commit characters from the completion item will
+  /// always be used unless not provided, in which case those from
+  /// `completionList.itemDefaults.commitCharacters` will be used. An
+  /// empty list can be used if a completion item does not have any commit
+  /// characters and also should not use those from
+  /// `completionList.itemDefaults.commitCharacters`.
+  ///
+  /// If ApplyKind.Merge the commitCharacters for the completion will be the
+  /// union of all values in both `completionList.itemDefaults.commitCharacters`
+  /// and the completion's own `commitCharacters`.
+  ///
+  /// @since 3.18.0
+  CommitCharacters: ApplyKind option
+  /// Specifies whether the `data` field on a completion will replace or
+  /// be merged with data from `completionList.itemDefaults.data`.
+  ///
+  /// If ApplyKind.Replace, the data from the completion item will be used if
+  /// provided (and not `null`), otherwise
+  /// `completionList.itemDefaults.data` will be used. An empty object can
+  /// be used if a completion item does not have any data but also should
+  /// not use the value from `completionList.itemDefaults.data`.
+  ///
+  /// If ApplyKind.Merge, a shallow merge will be performed between
+  /// `completionList.itemDefaults.data` and the completion's own data
+  /// using the following rules:
+  ///
+  /// - If a completion's `data` field is not provided (or `null`), the
+  ///   entire `data` field from `completionList.itemDefaults.data` will be
+  ///   used as-is.
+  /// - If a completion's `data` field is provided, each field will
+  ///   overwrite the field of the same name in
+  ///   `completionList.itemDefaults.data` but no merging of nested fields
+  ///   within that value will occur.
+  ///
+  /// @since 3.18.0
+  Data: ApplyKind option
+}
+
 /// Completion options.
 type CompletionOptions = {
   WorkDoneProgress: bool option
@@ -4509,7 +4878,7 @@ type CompletionOptions = {
   /// capabilities.
   ///
   /// @since 3.17.0
-  CompletionItem: CompletionOptionsCompletionItem option
+  CompletionItem: ServerCompletionItemOptions option
 } with
 
   interface ICompletionOptions with
@@ -4589,7 +4958,13 @@ type SignatureInformation = {
   Parameters: ParameterInformation[] option
   /// The index of the active parameter.
   ///
-  /// If provided, this is used in place of `SignatureHelp.activeParameter`.
+  /// If `null`, no parameter of the signature is active (for example a named
+  /// argument that does not match any declared parameters). This is only valid
+  /// if the client specifies the client capability
+  /// `textDocument.signatureHelp.noActiveParameterSupport === true`
+  ///
+  /// If provided (or `null`), this is used in place of
+  /// `SignatureHelp.activeParameter`.
   ///
   /// @since 3.16.0
   ActiveParameter: uint32 option
@@ -4732,6 +5107,16 @@ type CodeActionContext = {
   TriggerKind: CodeActionTriggerKind option
 }
 
+/// Captures why the code action is currently disabled.
+///
+/// @since 3.18.0
+type CodeActionDisabled = {
+  /// Human readable description of why the code action is currently disabled.
+  ///
+  /// This is displayed in the code actions UI.
+  Reason: string
+}
+
 /// Provider options for a {@link CodeActionRequest}.
 type CodeActionOptions = {
   WorkDoneProgress: bool option
@@ -4740,6 +5125,21 @@ type CodeActionOptions = {
   /// The list of kinds may be generic, such as `CodeActionKind.Refactor`, or the server
   /// may list out every specific kind they provide.
   CodeActionKinds: CodeActionKind[] option
+  /// Static documentation for a class of code actions.
+  ///
+  /// Documentation from the provider should be shown in the code actions menu if either:
+  ///
+  /// - Code actions of `kind` are requested by the editor. In this case, the editor will show the documentation that
+  ///   most closely matches the requested code action kind. For example, if a provider has documentation for
+  ///   both `Refactor` and `RefactorExtract`, when the user requests code actions for `RefactorExtract`,
+  ///   the editor will use the documentation for `RefactorExtract` instead of the documentation for `Refactor`.
+  ///
+  /// - Any code actions of `kind` are returned by the provider.
+  ///
+  /// At most one documentation entry should be shown per provider.
+  ///
+  /// @since 3.18.0
+  Documentation: CodeActionKindDocumentation[] option
   /// The server provides support to resolve additional
   /// information for a code action.
   ///
@@ -4753,6 +5153,21 @@ type CodeActionOptions = {
     /// The list of kinds may be generic, such as `CodeActionKind.Refactor`, or the server
     /// may list out every specific kind they provide.
     member x.CodeActionKinds = x.CodeActionKinds
+    /// Static documentation for a class of code actions.
+    ///
+    /// Documentation from the provider should be shown in the code actions menu if either:
+    ///
+    /// - Code actions of `kind` are requested by the editor. In this case, the editor will show the documentation that
+    ///   most closely matches the requested code action kind. For example, if a provider has documentation for
+    ///   both `Refactor` and `RefactorExtract`, when the user requests code actions for `RefactorExtract`,
+    ///   the editor will use the documentation for `RefactorExtract` instead of the documentation for `Refactor`.
+    ///
+    /// - Any code actions of `kind` are returned by the provider.
+    ///
+    /// At most one documentation entry should be shown per provider.
+    ///
+    /// @since 3.18.0
+    member x.Documentation = x.Documentation
     /// The server provides support to resolve additional
     /// information for a code action.
     ///
@@ -4761,6 +5176,11 @@ type CodeActionOptions = {
 
   interface IWorkDoneProgressOptions with
     member x.WorkDoneProgress = x.WorkDoneProgress
+
+/// Location with only uri and does not include range.
+///
+/// @since 3.18.0
+type LocationUriOnly = { Uri: DocumentUri }
 
 /// Server capabilities for a {@link WorkspaceSymbolRequest}.
 type WorkspaceSymbolOptions = {
@@ -4843,9 +5263,17 @@ type DocumentFormattingOptions = {
 /// Provider options for a {@link DocumentRangeFormattingRequest}.
 type DocumentRangeFormattingOptions = {
   WorkDoneProgress: bool option
+  /// Whether the server supports formatting multiple ranges at once.
+  ///
+  /// @since 3.18.0
+  RangesSupport: bool option
 } with
 
-  interface IDocumentRangeFormattingOptions
+  interface IDocumentRangeFormattingOptions with
+    /// Whether the server supports formatting multiple ranges at once.
+    ///
+    /// @since 3.18.0
+    member x.RangesSupport = x.RangesSupport
 
   interface IWorkDoneProgressOptions with
     member x.WorkDoneProgress = x.WorkDoneProgress
@@ -4882,6 +5310,11 @@ type RenameOptions = {
   interface IWorkDoneProgressOptions with
     member x.WorkDoneProgress = x.WorkDoneProgress
 
+/// @since 3.18.0
+type PrepareRenamePlaceholder = { Range: Range; Placeholder: string }
+/// @since 3.18.0
+type PrepareRenameDefaultBehavior = { DefaultBehavior: bool }
+
 /// The server capabilities of a {@link ExecuteCommandRequest}.
 type ExecuteCommandOptions = {
   WorkDoneProgress: bool option
@@ -4896,12 +5329,35 @@ type ExecuteCommandOptions = {
   interface IWorkDoneProgressOptions with
     member x.WorkDoneProgress = x.WorkDoneProgress
 
+/// Additional data about a workspace edit.
+///
+/// @since 3.18.0
+type WorkspaceEditMetadata = {
+  /// Signal to the editor that this edit is a refactoring.
+  IsRefactoring: bool option
+}
+
+type WorkDoneProgressOptions = {
+  WorkDoneProgress: bool option
+} with
+
+  interface IWorkDoneProgressOptions with
+    member x.WorkDoneProgress = x.WorkDoneProgress
+
 /// @since 3.16.0
 type SemanticTokensLegend = {
   /// The token types a server uses.
   TokenTypes: string[]
   /// The token modifiers a server uses.
   TokenModifiers: string[]
+}
+
+/// Semantic tokens options to support deltas for full documents
+///
+/// @since 3.18.0
+type SemanticTokensFullDelta = {
+  /// The server supports deltas for full documents.
+  Delta: bool option
 }
 
 /// A text document identifier to optionally denote a specific version of a text document.
@@ -4941,6 +5397,18 @@ type AnnotatedTextEdit = {
     /// The string to be inserted. For delete operations use an
     /// empty string.
     member x.NewText = x.NewText
+
+/// An interactive text edit.
+///
+/// @since 3.18.0
+type SnippetTextEdit = {
+  /// The range of the text document to be manipulated.
+  Range: Range
+  /// The snippet to be inserted.
+  Snippet: StringValue
+  /// The actual identifier of the snippet edit.
+  AnnotationId: ChangeAnnotationIdentifier option
+}
 
 /// A generic resource operation.
 type ResourceOperation = {
@@ -4990,7 +5458,7 @@ type DeleteFileOptions = {
 /// @since 3.16.0
 type FileOperationPattern = {
   /// The glob pattern to match. Glob patterns can have the following syntax:
-  /// - `*` to match one or more characters in a path segment
+  /// - `*` to match zero or more characters in a path segment
   /// - `?` to match on one character in a path segment
   /// - `**` to match any number of path segments, including none
   /// - `{}` to group sub patterns into an OR expression. (e.g. `**​/*.{ts,js}` matches all TypeScript and JavaScript files)
@@ -5004,6 +5472,57 @@ type FileOperationPattern = {
   /// Additional options used during matching.
   Options: FileOperationPatternOptions option
 }
+
+/// A diagnostic report with a full set of problems.
+///
+/// @since 3.17.0
+type FullDocumentDiagnosticReport = {
+  /// A full document diagnostic report.
+  [<UnionKindAttribute("full")>]
+  Kind: string
+  /// An optional result id. If provided it will
+  /// be sent on the next diagnostic request for the
+  /// same document.
+  ResultId: string option
+  /// The actual items.
+  Items: Diagnostic[]
+} with
+
+  interface IFullDocumentDiagnosticReport with
+    /// A full document diagnostic report.
+    member x.Kind = x.Kind
+    /// An optional result id. If provided it will
+    /// be sent on the next diagnostic request for the
+    /// same document.
+    member x.ResultId = x.ResultId
+    /// The actual items.
+    member x.Items = x.Items
+
+/// A diagnostic report indicating that the last returned
+/// report is still accurate.
+///
+/// @since 3.17.0
+type UnchangedDocumentDiagnosticReport = {
+  /// A document diagnostic report indicating
+  /// no changes to the last result. A server can
+  /// only return `unchanged` if result ids are
+  /// provided.
+  [<UnionKindAttribute("unchanged")>]
+  Kind: string
+  /// A result id which will be sent on the next
+  /// diagnostic request for the same document.
+  ResultId: string
+} with
+
+  interface IUnchangedDocumentDiagnosticReport with
+    /// A document diagnostic report indicating
+    /// no changes to the last result. A server can
+    /// only return `unchanged` if result ids are
+    /// provided.
+    member x.Kind = x.Kind
+    /// A result id which will be sent on the next
+    /// diagnostic request for the same document.
+    member x.ResultId = x.ResultId
 
 /// A full document diagnostic report for a workspace diagnostic result.
 ///
@@ -5087,17 +5606,59 @@ type NotebookCell = {
   ExecutionSummary: ExecutionSummary option
 }
 
-/// A change describing how to move a `NotebookCell`
-/// array from state S to S'.
+/// @since 3.18.0
+type NotebookDocumentFilterWithNotebook = {
+  /// The notebook to be synced If a string
+  /// value is provided it matches against the
+  /// notebook type. '*' matches every notebook.
+  Notebook: U2<string, NotebookDocumentFilter>
+  /// The cells of the matching notebook to be synced.
+  Cells: NotebookCellLanguage[] option
+}
+
+/// @since 3.18.0
+type NotebookDocumentFilterWithCells = {
+  /// The notebook to be synced If a string
+  /// value is provided it matches against the
+  /// notebook type. '*' matches every notebook.
+  Notebook: U2<string, NotebookDocumentFilter> option
+  /// The cells of the matching notebook to be synced.
+  Cells: NotebookCellLanguage[]
+}
+
+/// Cell changes to a notebook document.
 ///
-/// @since 3.17.0
-type NotebookCellArrayChange = {
-  /// The start oftest of the cell that changed.
-  Start: uint32
-  /// The deleted cells
-  DeleteCount: uint32
-  /// The new cells, if any
-  Cells: NotebookCell[] option
+/// @since 3.18.0
+type NotebookDocumentCellChanges = {
+  /// Changes to the cell structure to add or
+  /// remove cells.
+  Structure: NotebookDocumentCellChangeStructure option
+  /// Changes to notebook cells properties like its
+  /// kind, execution summary or metadata.
+  Data: NotebookCell[] option
+  /// Changes to the text content of notebook cells.
+  TextContent: NotebookDocumentCellContentChanges[] option
+}
+
+/// Describes the currently selected completion item.
+///
+/// @since 3.18.0
+type SelectedCompletionInfo = {
+  /// The range that will be replaced if this completion item is accepted.
+  Range: Range
+  /// The text the range will be replaced with if this completion is accepted.
+  Text: string
+}
+
+/// Information about the client
+///
+/// @since 3.15.0
+/// @since 3.18.0 ClientInfo type name added.
+type ClientInfo = {
+  /// The name of the client as defined by the client.
+  Name: string
+  /// The client's version as defined by the client.
+  Version: string option
 }
 
 /// Defines the capabilities provided by the client.
@@ -5138,95 +5699,40 @@ type TextDocumentSyncOptions = {
   Save: U2<bool, SaveOptions> option
 }
 
-type NotebookDocumentSyncOptionsNotebookSelector = {
-  /// The notebook to be synced If a string
-  /// value is provided it matches against the
-  /// notebook type. '*' matches every notebook.
-  Notebook: U2<string, NotebookDocumentFilter> option
-  /// The cells of the matching notebook to be synced.
-  Cells: NotebookDocumentSyncOptionsNotebookSelectorCells[] option
-}
-
-type NotebookDocumentSyncOptionsNotebookSelectorCells = { Language: string }
-
-/// Options specific to a notebook plus its cells
-/// to be synced to the server.
+/// Defines workspace specific capabilities of the server.
 ///
-/// If a selector provides a notebook document
-/// filter but no cell selector all cells of a
-/// matching notebook document will be synced.
-///
-/// If a selector provides no notebook document
-/// filter but only a cell selector all notebook
-/// document that contain at least one matching
-/// cell will be synced.
-///
-/// @since 3.17.0
-type NotebookDocumentSyncOptions = {
-  /// The notebooks to be synced
-  NotebookSelector: NotebookDocumentSyncOptionsNotebookSelector[]
-  /// Whether save notification should be forwarded to
-  /// the server. Will only be honored if mode === `notebook`.
-  Save: bool option
-} with
-
-  interface INotebookDocumentSyncOptions with
-    /// The notebooks to be synced
-    member x.NotebookSelector = x.NotebookSelector
-    /// Whether save notification should be forwarded to
-    /// the server. Will only be honored if mode === `notebook`.
-    member x.Save = x.Save
-
-/// Registration options specific to a notebook.
-///
-/// @since 3.17.0
-type NotebookDocumentSyncRegistrationOptions = {
-  /// The notebooks to be synced
-  NotebookSelector: NotebookDocumentSyncOptionsNotebookSelector[]
-  /// Whether save notification should be forwarded to
-  /// the server. Will only be honored if mode === `notebook`.
-  Save: bool option
-  /// The id used to register the request. The id can be used to deregister
-  /// the request again. See also Registration#id.
-  Id: string option
-} with
-
-  interface INotebookDocumentSyncOptions with
-    /// The notebooks to be synced
-    member x.NotebookSelector = x.NotebookSelector
-    /// Whether save notification should be forwarded to
-    /// the server. Will only be honored if mode === `notebook`.
-    member x.Save = x.Save
-
-type WorkspaceFoldersServerCapabilities = {
-  /// The server has support for workspace folders
-  Supported: bool option
-  /// Whether the server wants to receive workspace folder
-  /// change notifications.
+/// @since 3.18.0
+type WorkspaceOptions = {
+  /// The server supports workspace folder.
   ///
-  /// If a string is provided the string is treated as an ID
-  /// under which the notification is registered on the client
-  /// side. The ID can be used to unregister for these events
-  /// using the `client/unregisterCapability` request.
-  ChangeNotifications: U2<string, bool> option
+  /// @since 3.6.0
+  WorkspaceFolders: WorkspaceFoldersServerCapabilities option
+  /// The server is interested in notifications/requests for operations on files.
+  ///
+  /// @since 3.16.0
+  FileOperations: FileOperationOptions option
+  /// The server supports the `workspace/textDocumentContent` request.
+  ///
+  /// @since 3.18.0
+  TextDocumentContent: U2<TextDocumentContentOptions, TextDocumentContentRegistrationOptions> option
 }
 
-/// Options for notifications/requests for user operations on files.
-///
-/// @since 3.16.0
-type FileOperationOptions = {
-  /// The server is interested in receiving didCreateFiles notifications.
-  DidCreate: FileOperationRegistrationOptions option
-  /// The server is interested in receiving willCreateFiles requests.
-  WillCreate: FileOperationRegistrationOptions option
-  /// The server is interested in receiving didRenameFiles notifications.
-  DidRename: FileOperationRegistrationOptions option
-  /// The server is interested in receiving willRenameFiles requests.
-  WillRename: FileOperationRegistrationOptions option
-  /// The server is interested in receiving didDeleteFiles file notifications.
-  DidDelete: FileOperationRegistrationOptions option
-  /// The server is interested in receiving willDeleteFiles file requests.
-  WillDelete: FileOperationRegistrationOptions option
+/// @since 3.18.0
+type TextDocumentContentChangePartial = {
+  /// The range of the document that changed.
+  Range: Range
+  /// The optional length of the range that got replaced.
+  ///
+  /// @deprecated use range instead.
+  RangeLength: uint32 option
+  /// The new text for the provided range.
+  Text: string
+}
+
+/// @since 3.18.0
+type TextDocumentContentChangeWholeDocument = {
+  /// The new text of the whole document.
+  Text: string
 }
 
 /// Structure to capture a description for an error code.
@@ -5247,6 +5753,25 @@ type DiagnosticRelatedInformation = {
   Message: string
 }
 
+/// Edit range variant that includes ranges for insert and replace operations.
+///
+/// @since 3.18.0
+type EditRangeWithInsertReplace = { Insert: Range; Replace: Range }
+
+/// @since 3.18.0
+type ServerCompletionItemOptions = {
+  /// The server has support for completion item label
+  /// details (see also `CompletionItemLabelDetails`) when
+  /// receiving a completion item in a resolve call.
+  ///
+  /// @since 3.17.0
+  LabelDetailsSupport: bool option
+}
+
+/// @since 3.18.0
+/// @deprecated use MarkupContent instead.
+type MarkedStringWithLanguage = { Language: string; Value: string }
+
 /// Represents a parameter of a callable-signature. A parameter can
 /// have a label and a doc-comment.
 type ParameterInformation = {
@@ -5256,6 +5781,10 @@ type ParameterInformation = {
   /// signature label. (see SignatureInformation.label). The offsets are based on a UTF-16
   /// string representation as `Position` and `Range` does.
   ///
+  /// To avoid ambiguities a server should use the [start, end] offset value instead of using
+  /// a substring. Whether a client support this is controlled via `labelOffsetSupport` client
+  /// capability.
+  ///
   /// *Note*: a label of type string should be a substring of its containing signature label.
   /// Its intended use case is to highlight the parameter label part in the `SignatureInformation.label`.
   Label: U2<string, uint32 * uint32>
@@ -5264,21 +5793,20 @@ type ParameterInformation = {
   Documentation: U2<string, MarkupContent> option
 }
 
-/// A notebook cell text document filter denotes a cell text
-/// document by different properties.
+/// Documentation for a class of code actions.
 ///
-/// @since 3.17.0
-type NotebookCellTextDocumentFilter = {
-  /// A filter that matches against the notebook
-  /// containing the notebook cell. If a string
-  /// value is provided it matches against the
-  /// notebook type. '*' matches every notebook.
-  Notebook: U2<string, NotebookDocumentFilter>
-  /// A language id like `python`.
+/// @since 3.18.0
+type CodeActionKindDocumentation = {
+  /// The kind of the code action being documented.
   ///
-  /// Will be matched against the language id of the
-  /// notebook cell document. '*' matches every language.
-  Language: string option
+  /// If the kind is generic, such as `CodeActionKind.Refactor`, the documentation will be shown whenever any
+  /// refactorings are returned. If the kind if more specific, such as `CodeActionKind.RefactorExtract`, the
+  /// documentation will only be shown when extract refactoring code actions are returned.
+  Kind: CodeActionKind
+  /// Command that is ued to display the documentation to the user.
+  ///
+  /// The title of this documentation code action is taken from {@linkcode Command.title}
+  Command: Command
 }
 
 /// Matching options for the file operation pattern.
@@ -5297,6 +5825,29 @@ type ExecutionSummary = {
   /// Whether the execution was successful or
   /// not if known by the client.
   Success: bool option
+}
+
+/// @since 3.18.0
+type NotebookCellLanguage = { Language: string }
+
+/// Structural changes to cells in a notebook document.
+///
+/// @since 3.18.0
+type NotebookDocumentCellChangeStructure = {
+  /// The change to the cell array.
+  Array: NotebookCellArrayChange
+  /// Additional opened cell text documents.
+  DidOpen: TextDocumentItem[] option
+  /// Additional closed cell text documents.
+  DidClose: TextDocumentIdentifier[] option
+}
+
+/// Content changes to a cell in a notebook document.
+///
+/// @since 3.18.0
+type NotebookDocumentCellContentChanges = {
+  Document: VersionedTextDocumentIdentifier
+  Changes: TextDocumentContentChangeEvent[]
 }
 
 /// Workspace specific client capabilities.
@@ -5352,12 +5903,24 @@ type WorkspaceClientCapabilities = {
   ///
   /// @since 3.17.0.
   Diagnostics: DiagnosticWorkspaceClientCapabilities option
+  /// Capabilities specific to the folding range requests scoped to the workspace.
+  ///
+  /// @since 3.18.0
+  FoldingRange: FoldingRangeWorkspaceClientCapabilities option
+  /// Capabilities specific to the `workspace/textDocumentContent` request.
+  ///
+  /// @since 3.18.0
+  TextDocumentContent: TextDocumentContentClientCapabilities option
 }
 
 /// Text document specific client capabilities.
 type TextDocumentClientCapabilities = {
   /// Defines which synchronization capabilities the client supports.
   Synchronization: TextDocumentSyncClientCapabilities option
+  /// Defines which filters the client supports.
+  ///
+  /// @since 3.18.0
+  Filters: TextDocumentFilterClientCapabilities option
   /// Capabilities specific to the `textDocument/completion` request.
   Completion: CompletionClientCapabilities option
   /// Capabilities specific to the `textDocument/hover` request.
@@ -5445,6 +6008,10 @@ type TextDocumentClientCapabilities = {
   ///
   /// @since 3.17.0
   Diagnostic: DiagnosticClientCapabilities option
+  /// Client capabilities specific to inline completions.
+  ///
+  /// @since 3.18.0
+  InlineCompletion: InlineCompletionClientCapabilities option
 }
 
 /// Capabilities specific to the notebook document support.
@@ -5478,15 +6045,6 @@ type WindowClientCapabilities = {
   ShowDocument: ShowDocumentClientCapabilities option
 }
 
-type GeneralClientCapabilitiesStaleRequestSupport = {
-  /// The client will actively cancel the request.
-  Cancel: bool
-  /// The list of requests for which the client
-  /// will retry the request if it receives a
-  /// response with error code `ContentModified`
-  RetryOnContentModified: string[]
-}
-
 /// General client capabilities.
 ///
 /// @since 3.16.0
@@ -5497,7 +6055,7 @@ type GeneralClientCapabilities = {
   /// anymore since the information is outdated).
   ///
   /// @since 3.17.0
-  StaleRequestSupport: GeneralClientCapabilitiesStaleRequestSupport option
+  StaleRequestSupport: StaleRequestSupportOptions option
   /// Client capabilities specific to regular expressions.
   ///
   /// @since 3.16.0
@@ -5527,6 +6085,54 @@ type GeneralClientCapabilities = {
   PositionEncodings: PositionEncodingKind[] option
 }
 
+type WorkspaceFoldersServerCapabilities = {
+  /// The server has support for workspace folders
+  Supported: bool option
+  /// Whether the server wants to receive workspace folder
+  /// change notifications.
+  ///
+  /// If a string is provided the string is treated as an ID
+  /// under which the notification is registered on the client
+  /// side. The ID can be used to unregister for these events
+  /// using the `client/unregisterCapability` request.
+  ChangeNotifications: U2<string, bool> option
+}
+
+/// Options for notifications/requests for user operations on files.
+///
+/// @since 3.16.0
+type FileOperationOptions = {
+  /// The server is interested in receiving didCreateFiles notifications.
+  DidCreate: FileOperationRegistrationOptions option
+  /// The server is interested in receiving willCreateFiles requests.
+  WillCreate: FileOperationRegistrationOptions option
+  /// The server is interested in receiving didRenameFiles notifications.
+  DidRename: FileOperationRegistrationOptions option
+  /// The server is interested in receiving willRenameFiles requests.
+  WillRename: FileOperationRegistrationOptions option
+  /// The server is interested in receiving didDeleteFiles file notifications.
+  DidDelete: FileOperationRegistrationOptions option
+  /// The server is interested in receiving willDeleteFiles file requests.
+  WillDelete: FileOperationRegistrationOptions option
+}
+
+/// A notebook cell text document filter denotes a cell text
+/// document by different properties.
+///
+/// @since 3.17.0
+type NotebookCellTextDocumentFilter = {
+  /// A filter that matches against the notebook
+  /// containing the notebook cell. If a string
+  /// value is provided it matches against the
+  /// notebook type. '*' matches every notebook.
+  Notebook: U2<string, NotebookDocumentFilter>
+  /// A language id like `python`.
+  ///
+  /// Will be matched against the language id of the
+  /// notebook cell document. '*' matches every language.
+  Language: string option
+}
+
 /// A relative pattern is a helper to construct glob patterns that are matched
 /// relatively to a base URI. The common value for a `baseUri` is a workspace
 /// folder root, but it can be another absolute URI as well.
@@ -5540,11 +6146,53 @@ type RelativePattern = {
   Pattern: Pattern
 }
 
-type WorkspaceEditClientCapabilitiesChangeAnnotationSupport = {
-  /// Whether the client groups edits with equal labels into tree nodes,
-  /// for instance all edits labelled with "Changes in Strings" would
-  /// be a tree node.
-  GroupsOnLabel: bool option
+/// A notebook document filter where `notebookType` is required field.
+///
+/// @since 3.18.0
+type NotebookDocumentFilterNotebookType = {
+  /// The type of the enclosing notebook.
+  NotebookType: string
+  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
+  Scheme: string option
+  /// A glob pattern.
+  Pattern: GlobPattern option
+}
+
+/// A notebook document filter where `scheme` is required field.
+///
+/// @since 3.18.0
+type NotebookDocumentFilterScheme = {
+  /// The type of the enclosing notebook.
+  NotebookType: string option
+  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
+  Scheme: string
+  /// A glob pattern.
+  Pattern: GlobPattern option
+}
+
+/// A notebook document filter where `pattern` is required field.
+///
+/// @since 3.18.0
+type NotebookDocumentFilterPattern = {
+  /// The type of the enclosing notebook.
+  NotebookType: string option
+  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
+  Scheme: string option
+  /// A glob pattern.
+  Pattern: GlobPattern
+}
+
+/// A change describing how to move a `NotebookCell`
+/// array from state S to S'.
+///
+/// @since 3.17.0
+type NotebookCellArrayChange = {
+  /// The start oftest of the cell that changed.
+  Start: uint32
+  /// The deleted cells
+  DeleteCount: uint32
+  /// The new cells, if any
+  Cells: NotebookCell[] option
 }
 
 type WorkspaceEditClientCapabilities = {
@@ -5572,7 +6220,15 @@ type WorkspaceEditClientCapabilities = {
   /// create file, rename file and delete file changes.
   ///
   /// @since 3.16.0
-  ChangeAnnotationSupport: WorkspaceEditClientCapabilitiesChangeAnnotationSupport option
+  ChangeAnnotationSupport: ChangeAnnotationsSupportOptions option
+  /// Whether the client supports `WorkspaceEditMetadata` in `WorkspaceEdit`s.
+  ///
+  /// @since 3.18.0
+  MetadataSupport: bool option
+  /// Whether the client supports snippets as text edits.
+  ///
+  /// @since 3.18.0
+  SnippetEditSupport: bool option
 }
 
 type DidChangeConfigurationClientCapabilities = {
@@ -5592,46 +6248,23 @@ type DidChangeWatchedFilesClientCapabilities = {
   RelativePatternSupport: bool option
 }
 
-type WorkspaceSymbolClientCapabilitiesSymbolKind = {
-  /// The symbol kind values the client supports. When this
-  /// property exists the client also guarantees that it will
-  /// handle values outside its set gracefully and falls back
-  /// to a default value when unknown.
-  ///
-  /// If this property is not present the client only supports
-  /// the symbol kinds from `File` to `Array` as defined in
-  /// the initial version of the protocol.
-  ValueSet: SymbolKind[] option
-}
-
-type WorkspaceSymbolClientCapabilitiesTagSupport = {
-  /// The tags supported by the client.
-  ValueSet: SymbolTag[]
-}
-
-type WorkspaceSymbolClientCapabilitiesResolveSupport = {
-  /// The properties that a client can resolve lazily. Usually
-  /// `location.range`
-  Properties: string[]
-}
-
 /// Client capabilities for a {@link WorkspaceSymbolRequest}.
 type WorkspaceSymbolClientCapabilities = {
   /// Symbol request supports dynamic registration.
   DynamicRegistration: bool option
   /// Specific capabilities for the `SymbolKind` in the `workspace/symbol` request.
-  SymbolKind: WorkspaceSymbolClientCapabilitiesSymbolKind option
+  SymbolKind: ClientSymbolKindOptions option
   /// The client supports tags on `SymbolInformation`.
   /// Clients supporting tags have to handle unknown tags gracefully.
   ///
   /// @since 3.16.0
-  TagSupport: WorkspaceSymbolClientCapabilitiesTagSupport option
+  TagSupport: ClientSymbolTagOptions option
   /// The client support partial workspace symbols. The client will send the
   /// request `workspaceSymbol/resolve` to the server to resolve additional
   /// properties.
   ///
   /// @since 3.17.0
-  ResolveSupport: WorkspaceSymbolClientCapabilitiesResolveSupport option
+  ResolveSupport: ClientSymbolResolveOptions option
 }
 
 /// The client capabilities of a {@link ExecuteCommandRequest}.
@@ -5729,6 +6362,30 @@ type DiagnosticWorkspaceClientCapabilities = {
   RefreshSupport: bool option
 }
 
+/// Client workspace capabilities specific to folding ranges
+///
+/// @since 3.18.0
+type FoldingRangeWorkspaceClientCapabilities = {
+  /// Whether the client implementation supports a refresh request sent from the
+  /// server to the client.
+  ///
+  /// Note that this event is global and will force the client to refresh all
+  /// folding ranges currently shown. It should be used with absolute care and is
+  /// useful for situation where a server for example detects a project wide
+  /// change that requires such a calculation.
+  ///
+  /// @since 3.18.0
+  RefreshSupport: bool option
+}
+
+/// Client capabilities for a text document content provider.
+///
+/// @since 3.18.0
+type TextDocumentContentClientCapabilities = {
+  /// Text document content provider supports dynamic registration.
+  DynamicRegistration: bool option
+}
+
 type TextDocumentSyncClientCapabilities = {
   /// Whether text document synchronization supports dynamic registration.
   DynamicRegistration: bool option
@@ -5742,88 +6399,11 @@ type TextDocumentSyncClientCapabilities = {
   DidSave: bool option
 }
 
-type CompletionClientCapabilitiesCompletionItem = {
-  /// Client supports snippets as insert text.
+type TextDocumentFilterClientCapabilities = {
+  /// The client supports Relative Patterns.
   ///
-  /// A snippet can define tab stops and placeholders with `$1`, `$2`
-  /// and `${3:foo}`. `$0` defines the final tab stop, it defaults to
-  /// the end of the snippet. Placeholders with equal identifiers are linked,
-  /// that is typing in one will update others too.
-  SnippetSupport: bool option
-  /// Client supports commit characters on a completion item.
-  CommitCharactersSupport: bool option
-  /// Client supports the following content formats for the documentation
-  /// property. The order describes the preferred format of the client.
-  DocumentationFormat: MarkupKind[] option
-  /// Client supports the deprecated property on a completion item.
-  DeprecatedSupport: bool option
-  /// Client supports the preselect property on a completion item.
-  PreselectSupport: bool option
-  /// Client supports the tag property on a completion item. Clients supporting
-  /// tags have to handle unknown tags gracefully. Clients especially need to
-  /// preserve unknown tags when sending a completion item back to the server in
-  /// a resolve call.
-  ///
-  /// @since 3.15.0
-  TagSupport: CompletionClientCapabilitiesCompletionItemTagSupport option
-  /// Client support insert replace edit to control different behavior if a
-  /// completion item is inserted in the text or should replace text.
-  ///
-  /// @since 3.16.0
-  InsertReplaceSupport: bool option
-  /// Indicates which properties a client can resolve lazily on a completion
-  /// item. Before version 3.16.0 only the predefined properties `documentation`
-  /// and `details` could be resolved lazily.
-  ///
-  /// @since 3.16.0
-  ResolveSupport: CompletionClientCapabilitiesCompletionItemResolveSupport option
-  /// The client supports the `insertTextMode` property on
-  /// a completion item to override the whitespace handling mode
-  /// as defined by the client (see `insertTextMode`).
-  ///
-  /// @since 3.16.0
-  InsertTextModeSupport: CompletionClientCapabilitiesCompletionItemInsertTextModeSupport option
-  /// The client has support for completion item label
-  /// details (see also `CompletionItemLabelDetails`).
-  ///
-  /// @since 3.17.0
-  LabelDetailsSupport: bool option
-}
-
-type CompletionClientCapabilitiesCompletionItemTagSupport = {
-  /// The tags supported by the client.
-  ValueSet: CompletionItemTag[]
-}
-
-type CompletionClientCapabilitiesCompletionItemResolveSupport = {
-  /// The properties that a client can resolve lazily.
-  Properties: string[]
-}
-
-type CompletionClientCapabilitiesCompletionItemInsertTextModeSupport = { ValueSet: InsertTextMode[] }
-
-type CompletionClientCapabilitiesCompletionItemKind = {
-  /// The completion item kind values the client supports. When this
-  /// property exists the client also guarantees that it will
-  /// handle values outside its set gracefully and falls back
-  /// to a default value when unknown.
-  ///
-  /// If this property is not present the client only supports
-  /// the completion items kinds from `Text` to `Reference` as defined in
-  /// the initial version of the protocol.
-  ValueSet: CompletionItemKind[] option
-}
-
-type CompletionClientCapabilitiesCompletionList = {
-  /// The client supports the following itemDefaults on
-  /// a completion list.
-  ///
-  /// The value lists the supported property names of the
-  /// `CompletionList.itemDefaults` object. If omitted
-  /// no properties are supported.
-  ///
-  /// @since 3.17.0
-  ItemDefaults: string[] option
+  /// @since 3.18.0
+  RelativePatternSupport: bool option
 }
 
 /// Completion client capabilities
@@ -5832,8 +6412,9 @@ type CompletionClientCapabilities = {
   DynamicRegistration: bool option
   /// The client supports the following `CompletionItem` specific
   /// capabilities.
-  CompletionItem: CompletionClientCapabilitiesCompletionItem option
-  CompletionItemKind: CompletionClientCapabilitiesCompletionItemKind option
+  CompletionItem: ClientCompletionItemOptions option
+  /// The client supports the following completion item kinds.
+  CompletionItemKind: ClientCompletionItemOptionsKind option
   /// Defines how the client handles whitespace and indentation
   /// when accepting a completion item that uses multi line
   /// text in either `insertText` or `textEdit`.
@@ -5847,7 +6428,7 @@ type CompletionClientCapabilities = {
   /// capabilities.
   ///
   /// @since 3.17.0
-  CompletionList: CompletionClientCapabilitiesCompletionList option
+  CompletionList: CompletionListCapabilities option
 }
 
 type HoverClientCapabilities = {
@@ -5858,34 +6439,13 @@ type HoverClientCapabilities = {
   ContentFormat: MarkupKind[] option
 }
 
-type SignatureHelpClientCapabilitiesSignatureInformation = {
-  /// Client supports the following content formats for the documentation
-  /// property. The order describes the preferred format of the client.
-  DocumentationFormat: MarkupKind[] option
-  /// Client capabilities specific to parameter information.
-  ParameterInformation: SignatureHelpClientCapabilitiesSignatureInformationParameterInformation option
-  /// The client supports the `activeParameter` property on `SignatureInformation`
-  /// literal.
-  ///
-  /// @since 3.16.0
-  ActiveParameterSupport: bool option
-}
-
-type SignatureHelpClientCapabilitiesSignatureInformationParameterInformation = {
-  /// The client supports processing label offsets instead of a
-  /// simple label string.
-  ///
-  /// @since 3.14.0
-  LabelOffsetSupport: bool option
-}
-
 /// Client Capabilities for a {@link SignatureHelpRequest}.
 type SignatureHelpClientCapabilities = {
   /// Whether signature help supports dynamic registration.
   DynamicRegistration: bool option
   /// The client supports the following `SignatureInformation`
   /// specific properties.
-  SignatureInformation: SignatureHelpClientCapabilitiesSignatureInformation option
+  SignatureInformation: ClientSignatureInformationOptions option
   /// The client supports to send additional context information for a
   /// `textDocument/signatureHelp` request. A client that opts into
   /// contextSupport will also support the `retriggerCharacters` on
@@ -5951,30 +6511,13 @@ type DocumentHighlightClientCapabilities = {
   DynamicRegistration: bool option
 }
 
-type DocumentSymbolClientCapabilitiesSymbolKind = {
-  /// The symbol kind values the client supports. When this
-  /// property exists the client also guarantees that it will
-  /// handle values outside its set gracefully and falls back
-  /// to a default value when unknown.
-  ///
-  /// If this property is not present the client only supports
-  /// the symbol kinds from `File` to `Array` as defined in
-  /// the initial version of the protocol.
-  ValueSet: SymbolKind[] option
-}
-
-type DocumentSymbolClientCapabilitiesTagSupport = {
-  /// The tags supported by the client.
-  ValueSet: SymbolTag[]
-}
-
 /// Client Capabilities for a {@link DocumentSymbolRequest}.
 type DocumentSymbolClientCapabilities = {
   /// Whether document symbol supports dynamic registration.
   DynamicRegistration: bool option
   /// Specific capabilities for the `SymbolKind` in the
   /// `textDocument/documentSymbol` request.
-  SymbolKind: DocumentSymbolClientCapabilitiesSymbolKind option
+  SymbolKind: ClientSymbolKindOptions option
   /// The client supports hierarchical document symbols.
   HierarchicalDocumentSymbolSupport: bool option
   /// The client supports tags on `SymbolInformation`. Tags are supported on
@@ -5982,31 +6525,12 @@ type DocumentSymbolClientCapabilities = {
   /// Clients supporting tags have to handle unknown tags gracefully.
   ///
   /// @since 3.16.0
-  TagSupport: DocumentSymbolClientCapabilitiesTagSupport option
+  TagSupport: ClientSymbolTagOptions option
   /// The client supports an additional label presented in the UI when
   /// registering a document symbol provider.
   ///
   /// @since 3.16.0
   LabelSupport: bool option
-}
-
-type CodeActionClientCapabilitiesCodeActionLiteralSupport = {
-  /// The code action kind is support with the following value
-  /// set.
-  CodeActionKind: CodeActionClientCapabilitiesCodeActionLiteralSupportCodeActionKind
-}
-
-type CodeActionClientCapabilitiesCodeActionLiteralSupportCodeActionKind = {
-  /// The code action kind values the client supports. When this
-  /// property exists the client also guarantees that it will
-  /// handle values outside its set gracefully and falls back
-  /// to a default value when unknown.
-  ValueSet: CodeActionKind[]
-}
-
-type CodeActionClientCapabilitiesResolveSupport = {
-  /// The properties that a client can resolve lazily.
-  Properties: string[]
 }
 
 /// The Client Capabilities of a {@link CodeActionRequest}.
@@ -6018,7 +6542,7 @@ type CodeActionClientCapabilities = {
   /// set the request can only return `Command` literals.
   ///
   /// @since 3.8.0
-  CodeActionLiteralSupport: CodeActionClientCapabilitiesCodeActionLiteralSupport option
+  CodeActionLiteralSupport: ClientCodeActionLiteralOptions option
   /// Whether code action supports the `isPreferred` property.
   ///
   /// @since 3.15.0
@@ -6037,7 +6561,7 @@ type CodeActionClientCapabilities = {
   /// properties via a separate `codeAction/resolve` request.
   ///
   /// @since 3.16.0
-  ResolveSupport: CodeActionClientCapabilitiesResolveSupport option
+  ResolveSupport: ClientCodeActionResolveOptions option
   /// Whether the client honors the change annotations in
   /// text edits and resource operations returned via the
   /// `CodeAction#edit` property by for example presenting
@@ -6046,12 +6570,27 @@ type CodeActionClientCapabilities = {
   ///
   /// @since 3.16.0
   HonorsChangeAnnotations: bool option
+  /// Whether the client supports documentation for a class of
+  /// code actions.
+  ///
+  /// @since 3.18.0
+  DocumentationSupport: bool option
+  /// Client supports the tag property on a code action. Clients
+  /// supporting tags have to handle unknown tags gracefully.
+  ///
+  /// @since 3.18.0
+  TagSupport: CodeActionTagOptions option
 }
 
 /// The client capabilities  of a {@link CodeLensRequest}.
 type CodeLensClientCapabilities = {
   /// Whether code lens supports dynamic registration.
   DynamicRegistration: bool option
+  /// Whether the client supports resolving additional code lens
+  /// properties via a separate `codeLens/resolve` request.
+  ///
+  /// @since 3.18.0
+  ResolveSupport: ClientCodeLensResolveOptions option
 }
 
 /// The client capabilities of a {@link DocumentLinkRequest}.
@@ -6081,6 +6620,10 @@ type DocumentFormattingClientCapabilities = {
 type DocumentRangeFormattingClientCapabilities = {
   /// Whether range formatting supports dynamic registration.
   DynamicRegistration: bool option
+  /// Whether the client supports formatting multiple ranges at once.
+  ///
+  /// @since 3.18.0
+  RangesSupport: bool option
 }
 
 /// Client capabilities of a {@link DocumentOnTypeFormattingRequest}.
@@ -6114,22 +6657,6 @@ type RenameClientCapabilities = {
   HonorsChangeAnnotations: bool option
 }
 
-type FoldingRangeClientCapabilitiesFoldingRangeKind = {
-  /// The folding range kind values the client supports. When this
-  /// property exists the client also guarantees that it will
-  /// handle values outside its set gracefully and falls back
-  /// to a default value when unknown.
-  ValueSet: FoldingRangeKind[] option
-}
-
-type FoldingRangeClientCapabilitiesFoldingRange = {
-  /// If set, the client signals that it supports setting collapsedText on
-  /// folding ranges to display custom labels instead of the default text.
-  ///
-  /// @since 3.17.0
-  CollapsedText: bool option
-}
-
 type FoldingRangeClientCapabilities = {
   /// Whether implementation supports dynamic registration for folding range
   /// providers. If this is set to `true` the client supports the new
@@ -6147,11 +6674,11 @@ type FoldingRangeClientCapabilities = {
   /// Specific options for the folding range kind.
   ///
   /// @since 3.17.0
-  FoldingRangeKind: FoldingRangeClientCapabilitiesFoldingRangeKind option
+  FoldingRangeKind: ClientFoldingRangeKindOptions option
   /// Specific options for the folding range.
   ///
   /// @since 3.17.0
-  FoldingRange: FoldingRangeClientCapabilitiesFoldingRange option
+  FoldingRange: ClientFoldingRangeOptions option
 }
 
 type SelectionRangeClientCapabilities = {
@@ -6159,11 +6686,6 @@ type SelectionRangeClientCapabilities = {
   /// the client supports the new `SelectionRangeRegistrationOptions` return value for the corresponding server
   /// capability as well.
   DynamicRegistration: bool option
-}
-
-type PublishDiagnosticsClientCapabilitiesTagSupport = {
-  /// The tags supported by the client.
-  ValueSet: DiagnosticTag[]
 }
 
 /// The publish diagnostic client capabilities.
@@ -6174,12 +6696,7 @@ type PublishDiagnosticsClientCapabilities = {
   /// Clients supporting tags have to handle unknown tags gracefully.
   ///
   /// @since 3.15.0
-  TagSupport: PublishDiagnosticsClientCapabilitiesTagSupport option
-  /// Whether the client interprets the version property of the
-  /// `textDocument/publishDiagnostics` notification's parameter.
-  ///
-  /// @since 3.15.0
-  VersionSupport: bool option
+  TagSupport: ClientDiagnosticsTagOptions option
   /// Client supports a codeDescription property
   ///
   /// @since 3.16.0
@@ -6190,7 +6707,31 @@ type PublishDiagnosticsClientCapabilities = {
   ///
   /// @since 3.16.0
   DataSupport: bool option
-}
+  /// Whether the client interprets the version property of the
+  /// `textDocument/publishDiagnostics` notification's parameter.
+  ///
+  /// @since 3.15.0
+  VersionSupport: bool option
+} with
+
+  interface IDiagnosticsCapabilities with
+    /// Whether the clients accepts diagnostics with related information.
+    member x.RelatedInformation = x.RelatedInformation
+    /// Client supports the tag property to provide meta data about a diagnostic.
+    /// Clients supporting tags have to handle unknown tags gracefully.
+    ///
+    /// @since 3.15.0
+    member x.TagSupport = x.TagSupport
+    /// Client supports a codeDescription property
+    ///
+    /// @since 3.16.0
+    member x.CodeDescriptionSupport = x.CodeDescriptionSupport
+    /// Whether code action supports the `data` property which is
+    /// preserved between a `textDocument/publishDiagnostics` and
+    /// `textDocument/codeAction` request.
+    ///
+    /// @since 3.16.0
+    member x.DataSupport = x.DataSupport
 
 /// @since 3.16.0
 type CallHierarchyClientCapabilities = {
@@ -6198,21 +6739,6 @@ type CallHierarchyClientCapabilities = {
   /// the client supports the new `(TextDocumentRegistrationOptions & StaticRegistrationOptions)`
   /// return value for the corresponding server capability as well.
   DynamicRegistration: bool option
-}
-
-type SemanticTokensClientCapabilitiesRequests = {
-  /// The client will send the `textDocument/semanticTokens/range` request if
-  /// the server provides a corresponding handler.
-  Range: U2<bool, System.Text.Json.JsonElement> option
-  /// The client will send the `textDocument/semanticTokens/full` request if
-  /// the server provides a corresponding handler.
-  Full: U2<bool, SemanticTokensClientCapabilitiesRequestsFullC2> option
-}
-
-type SemanticTokensClientCapabilitiesRequestsFullC2 = {
-  /// The client will send the `textDocument/semanticTokens/full/delta` request if
-  /// the server provides a corresponding handler.
-  Delta: bool option
 }
 
 /// @since 3.16.0
@@ -6229,7 +6755,7 @@ type SemanticTokensClientCapabilities = {
   /// `request.range` are both set to true but the server only provides a
   /// range provider the client might not render a minimap correctly or might
   /// even decide to not show any semantic tokens at all.
-  Requests: SemanticTokensClientCapabilitiesRequests
+  Requests: ClientSemanticTokensRequestOptions
   /// The token types that the client supports.
   TokenTypes: string[]
   /// The token modifiers that the client supports.
@@ -6296,11 +6822,6 @@ type InlineValueClientCapabilities = {
   DynamicRegistration: bool option
 }
 
-type InlayHintClientCapabilitiesResolveSupport = {
-  /// The properties that a client can resolve lazily.
-  Properties: string[]
-}
-
 /// Inlay hint client capabilities.
 ///
 /// @since 3.17.0
@@ -6309,19 +6830,67 @@ type InlayHintClientCapabilities = {
   DynamicRegistration: bool option
   /// Indicates which properties a client can resolve lazily on an inlay
   /// hint.
-  ResolveSupport: InlayHintClientCapabilitiesResolveSupport option
+  ResolveSupport: ClientInlayHintResolveOptions option
 }
 
 /// Client capabilities specific to diagnostic pull requests.
 ///
 /// @since 3.17.0
 type DiagnosticClientCapabilities = {
+  /// Whether the clients accepts diagnostics with related information.
+  RelatedInformation: bool option
+  /// Client supports the tag property to provide meta data about a diagnostic.
+  /// Clients supporting tags have to handle unknown tags gracefully.
+  ///
+  /// @since 3.15.0
+  TagSupport: ClientDiagnosticsTagOptions option
+  /// Client supports a codeDescription property
+  ///
+  /// @since 3.16.0
+  CodeDescriptionSupport: bool option
+  /// Whether code action supports the `data` property which is
+  /// preserved between a `textDocument/publishDiagnostics` and
+  /// `textDocument/codeAction` request.
+  ///
+  /// @since 3.16.0
+  DataSupport: bool option
   /// Whether implementation supports dynamic registration. If this is set to `true`
   /// the client supports the new `(TextDocumentRegistrationOptions & StaticRegistrationOptions)`
   /// return value for the corresponding server capability as well.
   DynamicRegistration: bool option
   /// Whether the clients supports related documents for document diagnostic pulls.
   RelatedDocumentSupport: bool option
+  /// Whether the client supports `MarkupContent` in diagnostic messages.
+  ///
+  /// @since 3.18.0
+  MarkupMessageSupport: bool option
+} with
+
+  interface IDiagnosticsCapabilities with
+    /// Whether the clients accepts diagnostics with related information.
+    member x.RelatedInformation = x.RelatedInformation
+    /// Client supports the tag property to provide meta data about a diagnostic.
+    /// Clients supporting tags have to handle unknown tags gracefully.
+    ///
+    /// @since 3.15.0
+    member x.TagSupport = x.TagSupport
+    /// Client supports a codeDescription property
+    ///
+    /// @since 3.16.0
+    member x.CodeDescriptionSupport = x.CodeDescriptionSupport
+    /// Whether code action supports the `data` property which is
+    /// preserved between a `textDocument/publishDiagnostics` and
+    /// `textDocument/codeAction` request.
+    ///
+    /// @since 3.16.0
+    member x.DataSupport = x.DataSupport
+
+/// Client capabilities specific to inline completions.
+///
+/// @since 3.18.0
+type InlineCompletionClientCapabilities = {
+  /// Whether implementation supports dynamic registration for inline completion providers.
+  DynamicRegistration: bool option
 }
 
 /// Notebook specific client capabilities.
@@ -6337,17 +6906,10 @@ type NotebookDocumentSyncClientCapabilities = {
   ExecutionSummarySupport: bool option
 }
 
-type ShowMessageRequestClientCapabilitiesMessageActionItem = {
-  /// Whether the client supports additional attributes which
-  /// are preserved and send back to the server in the
-  /// request's response.
-  AdditionalPropertiesSupport: bool option
-}
-
 /// Show message request client capabilities
 type ShowMessageRequestClientCapabilities = {
   /// Capabilities specific to the `MessageActionItem` type.
-  MessageActionItem: ShowMessageRequestClientCapabilitiesMessageActionItem option
+  MessageActionItem: ClientShowMessageActionItemOptions option
 }
 
 /// Client capabilities for the showDocument request.
@@ -6359,12 +6921,22 @@ type ShowDocumentClientCapabilities = {
   Support: bool
 }
 
+/// @since 3.18.0
+type StaleRequestSupportOptions = {
+  /// The client will actively cancel the request.
+  Cancel: bool
+  /// The list of requests for which the client
+  /// will retry the request if it receives a
+  /// response with error code `ContentModified`
+  RetryOnContentModified: string[]
+}
+
 /// Client capabilities specific to regular expressions.
 ///
 /// @since 3.16.0
 type RegularExpressionsClientCapabilities = {
   /// The engine's name.
-  Engine: string
+  Engine: RegularExpressionEngineKind
   /// The engine's version.
   Version: string option
 }
@@ -6382,6 +6954,351 @@ type MarkdownClientCapabilities = {
   ///
   /// @since 3.17.0
   AllowedTags: string[] option
+}
+
+/// A document filter where `language` is required field.
+///
+/// @since 3.18.0
+type TextDocumentFilterLanguage = {
+  /// A language id, like `typescript`.
+  Language: string
+  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
+  Scheme: string option
+  /// A glob pattern, like **​/*.{ts,js}. See TextDocumentFilter for examples.
+  ///
+  /// @since 3.18.0 - support for relative patterns. Whether clients support
+  /// relative patterns depends on the client capability
+  /// `textDocuments.filters.relativePatternSupport`.
+  Pattern: GlobPattern option
+}
+
+/// A document filter where `scheme` is required field.
+///
+/// @since 3.18.0
+type TextDocumentFilterScheme = {
+  /// A language id, like `typescript`.
+  Language: string option
+  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
+  Scheme: string
+  /// A glob pattern, like **​/*.{ts,js}. See TextDocumentFilter for examples.
+  ///
+  /// @since 3.18.0 - support for relative patterns. Whether clients support
+  /// relative patterns depends on the client capability
+  /// `textDocuments.filters.relativePatternSupport`.
+  Pattern: GlobPattern option
+}
+
+/// A document filter where `pattern` is required field.
+///
+/// @since 3.18.0
+type TextDocumentFilterPattern = {
+  /// A language id, like `typescript`.
+  Language: string option
+  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
+  Scheme: string option
+  /// A glob pattern, like **​/*.{ts,js}. See TextDocumentFilter for examples.
+  ///
+  /// @since 3.18.0 - support for relative patterns. Whether clients support
+  /// relative patterns depends on the client capability
+  /// `textDocuments.filters.relativePatternSupport`.
+  Pattern: GlobPattern
+}
+
+/// @since 3.18.0
+type ChangeAnnotationsSupportOptions = {
+  /// Whether the client groups edits with equal labels into tree nodes,
+  /// for instance all edits labelled with "Changes in Strings" would
+  /// be a tree node.
+  GroupsOnLabel: bool option
+}
+
+/// @since 3.18.0
+type ClientSymbolKindOptions = {
+  /// The symbol kind values the client supports. When this
+  /// property exists the client also guarantees that it will
+  /// handle values outside its set gracefully and falls back
+  /// to a default value when unknown.
+  ///
+  /// If this property is not present the client only supports
+  /// the symbol kinds from `File` to `Array` as defined in
+  /// the initial version of the protocol.
+  ValueSet: SymbolKind[] option
+}
+
+/// @since 3.18.0
+type ClientSymbolTagOptions = {
+  /// The tags supported by the client.
+  ValueSet: SymbolTag[]
+}
+
+/// @since 3.18.0
+type ClientSymbolResolveOptions = {
+  /// The properties that a client can resolve lazily. Usually
+  /// `location.range`
+  Properties: string[]
+}
+
+/// @since 3.18.0
+type ClientCompletionItemOptions = {
+  /// Client supports snippets as insert text.
+  ///
+  /// A snippet can define tab stops and placeholders with `$1`, `$2`
+  /// and `${3:foo}`. `$0` defines the final tab stop, it defaults to
+  /// the end of the snippet. Placeholders with equal identifiers are linked,
+  /// that is typing in one will update others too.
+  SnippetSupport: bool option
+  /// Client supports commit characters on a completion item.
+  CommitCharactersSupport: bool option
+  /// Client supports the following content formats for the documentation
+  /// property. The order describes the preferred format of the client.
+  DocumentationFormat: MarkupKind[] option
+  /// Client supports the deprecated property on a completion item.
+  DeprecatedSupport: bool option
+  /// Client supports the preselect property on a completion item.
+  PreselectSupport: bool option
+  /// Client supports the tag property on a completion item. Clients supporting
+  /// tags have to handle unknown tags gracefully. Clients especially need to
+  /// preserve unknown tags when sending a completion item back to the server in
+  /// a resolve call.
+  ///
+  /// @since 3.15.0
+  TagSupport: CompletionItemTagOptions option
+  /// Client support insert replace edit to control different behavior if a
+  /// completion item is inserted in the text or should replace text.
+  ///
+  /// @since 3.16.0
+  InsertReplaceSupport: bool option
+  /// Indicates which properties a client can resolve lazily on a completion
+  /// item. Before version 3.16.0 only the predefined properties `documentation`
+  /// and `details` could be resolved lazily.
+  ///
+  /// @since 3.16.0
+  ResolveSupport: ClientCompletionItemResolveOptions option
+  /// The client supports the `insertTextMode` property on
+  /// a completion item to override the whitespace handling mode
+  /// as defined by the client (see `insertTextMode`).
+  ///
+  /// @since 3.16.0
+  InsertTextModeSupport: ClientCompletionItemInsertTextModeOptions option
+  /// The client has support for completion item label
+  /// details (see also `CompletionItemLabelDetails`).
+  ///
+  /// @since 3.17.0
+  LabelDetailsSupport: bool option
+}
+
+/// @since 3.18.0
+type ClientCompletionItemOptionsKind = {
+  /// The completion item kind values the client supports. When this
+  /// property exists the client also guarantees that it will
+  /// handle values outside its set gracefully and falls back
+  /// to a default value when unknown.
+  ///
+  /// If this property is not present the client only supports
+  /// the completion items kinds from `Text` to `Reference` as defined in
+  /// the initial version of the protocol.
+  ValueSet: CompletionItemKind[] option
+}
+
+/// The client supports the following `CompletionList` specific
+/// capabilities.
+///
+/// @since 3.17.0
+type CompletionListCapabilities = {
+  /// The client supports the following itemDefaults on
+  /// a completion list.
+  ///
+  /// The value lists the supported property names of the
+  /// `CompletionList.itemDefaults` object. If omitted
+  /// no properties are supported.
+  ///
+  /// @since 3.17.0
+  ItemDefaults: string[] option
+  /// Specifies whether the client supports `CompletionList.applyKind` to
+  /// indicate how supported values from `completionList.itemDefaults`
+  /// and `completion` will be combined.
+  ///
+  /// If a client supports `applyKind` it must support it for all fields
+  /// that it supports that are listed in `CompletionList.applyKind`. This
+  /// means when clients add support for new/future fields in completion
+  /// items the MUST also support merge for them if those fields are
+  /// defined in `CompletionList.applyKind`.
+  ///
+  /// @since 3.18.0
+  ApplyKindSupport: bool option
+}
+
+/// @since 3.18.0
+type ClientSignatureInformationOptions = {
+  /// Client supports the following content formats for the documentation
+  /// property. The order describes the preferred format of the client.
+  DocumentationFormat: MarkupKind[] option
+  /// Client capabilities specific to parameter information.
+  ParameterInformation: ClientSignatureParameterInformationOptions option
+  /// The client supports the `activeParameter` property on `SignatureInformation`
+  /// literal.
+  ///
+  /// @since 3.16.0
+  ActiveParameterSupport: bool option
+  /// The client supports the `activeParameter` property on
+  /// `SignatureHelp`/`SignatureInformation` being set to `null` to
+  /// indicate that no parameter should be active.
+  ///
+  /// @since 3.18.0
+  NoActiveParameterSupport: bool option
+}
+
+/// @since 3.18.0
+type ClientCodeActionLiteralOptions = {
+  /// The code action kind is support with the following value
+  /// set.
+  CodeActionKind: ClientCodeActionKindOptions
+}
+
+/// @since 3.18.0
+type ClientCodeActionResolveOptions = {
+  /// The properties that a client can resolve lazily.
+  Properties: string[]
+}
+
+/// @since 3.18.0
+type CodeActionTagOptions = {
+  /// The tags supported by the client.
+  ValueSet: CodeActionTag[]
+}
+
+/// @since 3.18.0
+type ClientCodeLensResolveOptions = {
+  /// The properties that a client can resolve lazily.
+  Properties: string[]
+}
+
+/// @since 3.18.0
+type ClientFoldingRangeKindOptions = {
+  /// The folding range kind values the client supports. When this
+  /// property exists the client also guarantees that it will
+  /// handle values outside its set gracefully and falls back
+  /// to a default value when unknown.
+  ValueSet: FoldingRangeKind[] option
+}
+
+/// @since 3.18.0
+type ClientFoldingRangeOptions = {
+  /// If set, the client signals that it supports setting collapsedText on
+  /// folding ranges to display custom labels instead of the default text.
+  ///
+  /// @since 3.17.0
+  CollapsedText: bool option
+}
+
+/// General diagnostics capabilities for pull and push model.
+type DiagnosticsCapabilities = {
+  /// Whether the clients accepts diagnostics with related information.
+  RelatedInformation: bool option
+  /// Client supports the tag property to provide meta data about a diagnostic.
+  /// Clients supporting tags have to handle unknown tags gracefully.
+  ///
+  /// @since 3.15.0
+  TagSupport: ClientDiagnosticsTagOptions option
+  /// Client supports a codeDescription property
+  ///
+  /// @since 3.16.0
+  CodeDescriptionSupport: bool option
+  /// Whether code action supports the `data` property which is
+  /// preserved between a `textDocument/publishDiagnostics` and
+  /// `textDocument/codeAction` request.
+  ///
+  /// @since 3.16.0
+  DataSupport: bool option
+} with
+
+  interface IDiagnosticsCapabilities with
+    /// Whether the clients accepts diagnostics with related information.
+    member x.RelatedInformation = x.RelatedInformation
+    /// Client supports the tag property to provide meta data about a diagnostic.
+    /// Clients supporting tags have to handle unknown tags gracefully.
+    ///
+    /// @since 3.15.0
+    member x.TagSupport = x.TagSupport
+    /// Client supports a codeDescription property
+    ///
+    /// @since 3.16.0
+    member x.CodeDescriptionSupport = x.CodeDescriptionSupport
+    /// Whether code action supports the `data` property which is
+    /// preserved between a `textDocument/publishDiagnostics` and
+    /// `textDocument/codeAction` request.
+    ///
+    /// @since 3.16.0
+    member x.DataSupport = x.DataSupport
+
+/// @since 3.18.0
+type ClientSemanticTokensRequestOptions = {
+  /// The client will send the `textDocument/semanticTokens/range` request if
+  /// the server provides a corresponding handler.
+  Range: U2<bool, System.Text.Json.JsonElement> option
+  /// The client will send the `textDocument/semanticTokens/full` request if
+  /// the server provides a corresponding handler.
+  Full: U2<bool, ClientSemanticTokensRequestFullDelta> option
+}
+
+/// @since 3.18.0
+type ClientInlayHintResolveOptions = {
+  /// The properties that a client can resolve lazily.
+  Properties: string[]
+}
+
+/// @since 3.18.0
+type ClientShowMessageActionItemOptions = {
+  /// Whether the client supports additional attributes which
+  /// are preserved and send back to the server in the
+  /// request's response.
+  AdditionalPropertiesSupport: bool option
+}
+
+/// @since 3.18.0
+type CompletionItemTagOptions = {
+  /// The tags supported by the client.
+  ValueSet: CompletionItemTag[]
+}
+
+/// @since 3.18.0
+type ClientCompletionItemResolveOptions = {
+  /// The properties that a client can resolve lazily.
+  Properties: string[]
+}
+
+/// @since 3.18.0
+type ClientCompletionItemInsertTextModeOptions = { ValueSet: InsertTextMode[] }
+
+/// @since 3.18.0
+type ClientSignatureParameterInformationOptions = {
+  /// The client supports processing label offsets instead of a
+  /// simple label string.
+  ///
+  /// @since 3.14.0
+  LabelOffsetSupport: bool option
+}
+
+/// @since 3.18.0
+type ClientCodeActionKindOptions = {
+  /// The code action kind values the client supports. When this
+  /// property exists the client also guarantees that it will
+  /// handle values outside its set gracefully and falls back
+  /// to a default value when unknown.
+  ValueSet: CodeActionKind[]
+}
+
+/// @since 3.18.0
+type ClientDiagnosticsTagOptions = {
+  /// The tags supported by the client.
+  ValueSet: DiagnosticTag[]
+}
+
+/// @since 3.18.0
+type ClientSemanticTokensRequestFullDelta = {
+  /// The client will send the `textDocument/semanticTokens/full/delta` request if
+  /// the server provides a corresponding handler.
+  Delta: bool option
 }
 
 /// The definition of a symbol represented as one or many {@link Location locations}.
@@ -6425,15 +7342,23 @@ type InlineValue = U3<InlineValueText, InlineValueVariableLookup, InlineValueEva
 ///
 /// @since 3.17.0
 type DocumentDiagnosticReport = U2<RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport>
-type PrepareRenameResult = U3<Range, PrepareRenameResultC2, PrepareRenameResultC3>
-type PrepareRenameResultC2 = { Range: Range; Placeholder: string }
-type PrepareRenameResultC3 = { DefaultBehavior: bool }
-/// A document selector is the combination of one or many document filters.
+/// The document diagnostic report used when reporting partial result.
 ///
-/// @sample `let sel:DocumentSelector = [{ language: 'typescript' }, { language: 'json', pattern: '**∕tsconfig.json' }]`;
+/// When using partial results, the first literal sent needs to be a
+/// DocumentDiagnosticReport providing the diagnostics on the document
+/// followed by n DocumentDiagnosticReportPartialResult literals providing
+/// the diagnostics for related documents.
 ///
-/// The use of a string as a document filter is deprecated @since 3.16.0.
-type DocumentSelector = DocumentFilter[]
+/// ```
+/// DocumentDiagnosticReport
+/// DocumentDiagnosticReportPartialResult
+/// DocumentDiagnosticReportPartialResult
+/// ...
+/// ```
+///
+/// @since 3.18.1
+type DocumentDiagnosticReportProgress = U2<DocumentDiagnosticReport, DocumentDiagnosticReportPartialResult>
+type PrepareRenameResult = U3<Range, PrepareRenamePlaceholder, PrepareRenameDefaultBehavior>
 type ProgressToken = U2<int32, string>
 /// An identifier to refer to a change annotation stored with a workspace edit.
 type ChangeAnnotationIdentifier = string
@@ -6444,26 +7369,15 @@ type ChangeAnnotationIdentifier = string
 type WorkspaceDocumentDiagnosticReport =
   U2<WorkspaceFullDocumentDiagnosticReport, WorkspaceUnchangedDocumentDiagnosticReport>
 
+/// A document selector is the combination of one or many document filters.
+///
+/// @sample `let sel:DocumentSelector = [{ language: 'typescript' }, { language: 'json', pattern: '**∕tsconfig.json' }]`;
+///
+/// The use of a string as a document filter is deprecated @since 3.16.0.
+type DocumentSelector = DocumentFilter[]
 /// An event describing a change to a text document. If only a text is provided
 /// it is considered to be the full content of the document.
-type TextDocumentContentChangeEvent = U2<TextDocumentContentChangeEventC1, TextDocumentContentChangeEventC2>
-
-type TextDocumentContentChangeEventC1 = {
-  /// The range of the document that changed.
-  Range: Range
-  /// The optional length of the range that got replaced.
-  ///
-  /// @deprecated use range instead.
-  RangeLength: uint32 option
-  /// The new text for the provided range.
-  Text: string
-}
-
-type TextDocumentContentChangeEventC2 = {
-  /// The new text of the whole document.
-  Text: string
-}
-
+type TextDocumentContentChangeEvent = U2<TextDocumentContentChangePartial, TextDocumentContentChangeWholeDocument>
 /// MarkedString can be used to render human readable text. It is either a markdown string
 /// or a code-block that provides a language and a code snippet. The language identifier
 /// is semantically equal to the optional language identifier in fenced code blocks in GitHub
@@ -6476,27 +7390,34 @@ type TextDocumentContentChangeEventC2 = {
 ///
 /// Note that markdown strings will be sanitized - that means html will be escaped.
 /// @deprecated use MarkupContent instead.
-type MarkedString = U2<string, MarkedStringC2>
-type MarkedStringC2 = { Language: string; Value: string }
-/// A document filter describes a top level text document or
-/// a notebook cell document.
-///
-/// @since 3.17.0 - proposed support for NotebookCellTextDocumentFilter.
-type DocumentFilter = U2<TextDocumentFilter, NotebookCellTextDocumentFilter>
+type MarkedString = U2<string, MarkedStringWithLanguage>
 /// LSP object definition.
 /// @since 3.17.0
 type LSPObject = Map<string, LSPAny>
+/// A document filter describes a top level text document or
+/// a notebook cell document.
+///
+/// @since 3.17.0 - support for NotebookCellTextDocumentFilter.
+type DocumentFilter = U2<TextDocumentFilter, NotebookCellTextDocumentFilter>
 /// The glob pattern. Either a string pattern or a relative pattern.
 ///
 /// @since 3.17.0
 type GlobPattern = U2<Pattern, RelativePattern>
+
+/// A notebook document filter denotes a notebook document by
+/// different properties. The properties will be match
+/// against the notebook's URI (same as with documents)
+///
+/// @since 3.17.0
+type NotebookDocumentFilter =
+  U3<NotebookDocumentFilterNotebookType, NotebookDocumentFilterScheme, NotebookDocumentFilterPattern>
 
 /// A document filter denotes a document by different properties like
 /// the {@link TextDocument.languageId language}, the {@link Uri.scheme scheme} of
 /// its resource, or a glob-pattern that is applied to the {@link TextDocument.fileName path}.
 ///
 /// Glob patterns can have the following syntax:
-/// - `*` to match one or more characters in a path segment
+/// - `*` to match zero or more characters in a path segment
 /// - `?` to match on one character in a path segment
 /// - `**` to match any number of path segments, including none
 /// - `{}` to group sub patterns into an OR expression. (e.g. `**​/*.{ts,js}` matches all TypeScript and JavaScript files)
@@ -6507,31 +7428,9 @@ type GlobPattern = U2<Pattern, RelativePattern>
 /// @sample A language filter that applies to all package.json paths: `{ language: 'json', pattern: '**package.json' }`
 ///
 /// @since 3.17.0
-type TextDocumentFilter = {
-  /// A language id, like `typescript`.
-  Language: string option
-  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
-  Scheme: string option
-  /// A glob pattern, like **​/*.{ts,js}. See TextDocumentFilter for examples.
-  Pattern: string option
-}
-
-/// A notebook document filter denotes a notebook document by
-/// different properties. The properties will be match
-/// against the notebook's URI (same as with documents)
-///
-/// @since 3.17.0
-type NotebookDocumentFilter = {
-  /// The type of the enclosing notebook.
-  NotebookType: string option
-  /// A Uri {@link Uri.scheme scheme}, like `file` or `untitled`.
-  Scheme: string option
-  /// A glob pattern.
-  Pattern: string option
-}
-
+type TextDocumentFilter = U3<TextDocumentFilterLanguage, TextDocumentFilterScheme, TextDocumentFilterPattern>
 /// The glob pattern to watch relative to the base path. Glob patterns can have the following syntax:
-/// - `*` to match one or more characters in a path segment
+/// - `*` to match zero or more characters in a path segment
 /// - `?` to match on one character in a path segment
 /// - `**` to match any number of path segments, including none
 /// - `{}` to group conditions (e.g. `**​/*.{ts,js}` matches all TypeScript and JavaScript files)
@@ -6540,6 +7439,7 @@ type NotebookDocumentFilter = {
 ///
 /// @since 3.17.0
 type Pattern = string
+type RegularExpressionEngineKind = string
 /// A set of predefined token types. This set is not fixed
 /// an clients can specify additional token types via the
 /// corresponding client capabilities.
@@ -6619,6 +7519,10 @@ module SemanticTokenTypes =
   /// @since 3.17.0
   [<Literal>]
   let decorator: SemanticTokenTypes = "decorator"
+
+  /// @since 3.18.0
+  [<Literal>]
+  let label: SemanticTokenTypes = "label"
 
 /// A set of predefined token modifiers. This set is not fixed
 /// an clients can specify additional token types via the
@@ -6953,6 +7857,19 @@ module CodeActionKind =
   [<Literal>]
   let RefactorInline: CodeActionKind = "refactor.inline"
 
+  /// Base kind for refactoring move actions: `refactor.move`
+  ///
+  /// Example move actions:
+  ///
+  /// - Move a function to a new file
+  /// - Move a property between classes
+  /// - Move method to base class
+  /// - ...
+  ///
+  /// @since 3.18.0
+  [<Literal>]
+  let RefactorMove: CodeActionKind = "refactor.move"
+
   /// Base kind for refactoring rewrite actions: 'refactor.rewrite'
   ///
   /// Example rewrite actions:
@@ -6985,7 +7902,21 @@ module CodeActionKind =
   [<Literal>]
   let SourceFixAll: CodeActionKind = "source.fixAll"
 
-type TraceValues =
+  /// Base kind for all code actions applying to the entire notebook's scope. CodeActionKinds using
+  /// this should always begin with `notebook.`
+  ///
+  /// @since 3.18.0
+  [<Literal>]
+  let Notebook: CodeActionKind = "notebook"
+
+/// Code action tags are extra annotations that tweak the behavior of a code action.
+///
+/// @since 3.18.0
+type CodeActionTag =
+  /// Marks the code action as LLM-generated.
+  | LLMGenerated = 1
+
+type TraceValue =
   /// Turn tracing off.
   | [<EnumMember(Value = "off")>] Off = 0
   /// Trace messages only.
@@ -7003,6 +7934,209 @@ type MarkupKind =
   | [<EnumMember(Value = "plaintext")>] PlainText = 0
   /// Markdown is supported as a content format
   | [<EnumMember(Value = "markdown")>] Markdown = 1
+
+/// Predefined Language kinds
+/// @since 3.18.0
+type LanguageKind = string
+
+module LanguageKind =
+  [<Literal>]
+  let ABAP: LanguageKind = "abap"
+
+  [<Literal>]
+  let WindowsBat: LanguageKind = "bat"
+
+  [<Literal>]
+  let BibTeX: LanguageKind = "bibtex"
+
+  [<Literal>]
+  let Clojure: LanguageKind = "clojure"
+
+  [<Literal>]
+  let Coffeescript: LanguageKind = "coffeescript"
+
+  [<Literal>]
+  let C: LanguageKind = "c"
+
+  [<Literal>]
+  let CPP: LanguageKind = "cpp"
+
+  [<Literal>]
+  let CSharp: LanguageKind = "csharp"
+
+  [<Literal>]
+  let CSS: LanguageKind = "css"
+
+  /// @since 3.18.0
+  [<Literal>]
+  let D: LanguageKind = "d"
+
+  /// @since 3.18.0
+  [<Literal>]
+  let Delphi: LanguageKind = "pascal"
+
+  [<Literal>]
+  let Diff: LanguageKind = "diff"
+
+  [<Literal>]
+  let Dart: LanguageKind = "dart"
+
+  [<Literal>]
+  let Dockerfile: LanguageKind = "dockerfile"
+
+  [<Literal>]
+  let Elixir: LanguageKind = "elixir"
+
+  [<Literal>]
+  let Erlang: LanguageKind = "erlang"
+
+  [<Literal>]
+  let FSharp: LanguageKind = "fsharp"
+
+  [<Literal>]
+  let GitCommit: LanguageKind = "git-commit"
+
+  [<Literal>]
+  let GitRebase: LanguageKind = "git-rebase"
+
+  [<Literal>]
+  let Go: LanguageKind = "go"
+
+  [<Literal>]
+  let Groovy: LanguageKind = "groovy"
+
+  [<Literal>]
+  let Handlebars: LanguageKind = "handlebars"
+
+  [<Literal>]
+  let Haskell: LanguageKind = "haskell"
+
+  [<Literal>]
+  let HTML: LanguageKind = "html"
+
+  [<Literal>]
+  let Ini: LanguageKind = "ini"
+
+  [<Literal>]
+  let Java: LanguageKind = "java"
+
+  [<Literal>]
+  let JavaScript: LanguageKind = "javascript"
+
+  [<Literal>]
+  let JavaScriptReact: LanguageKind = "javascriptreact"
+
+  [<Literal>]
+  let JSON: LanguageKind = "json"
+
+  [<Literal>]
+  let LaTeX: LanguageKind = "latex"
+
+  [<Literal>]
+  let Less: LanguageKind = "less"
+
+  [<Literal>]
+  let Lua: LanguageKind = "lua"
+
+  [<Literal>]
+  let Makefile: LanguageKind = "makefile"
+
+  [<Literal>]
+  let Markdown: LanguageKind = "markdown"
+
+  [<Literal>]
+  let ObjectiveC: LanguageKind = "objective-c"
+
+  [<Literal>]
+  let ObjectiveCPP: LanguageKind = "objective-cpp"
+
+  /// @since 3.18.0
+  [<Literal>]
+  let Pascal: LanguageKind = "pascal"
+
+  [<Literal>]
+  let Perl: LanguageKind = "perl"
+
+  [<Literal>]
+  let Perl6: LanguageKind = "perl6"
+
+  [<Literal>]
+  let PHP: LanguageKind = "php"
+
+  [<Literal>]
+  let Plaintext: LanguageKind = "plaintext"
+
+  [<Literal>]
+  let Powershell: LanguageKind = "powershell"
+
+  [<Literal>]
+  let Pug: LanguageKind = "jade"
+
+  [<Literal>]
+  let Python: LanguageKind = "python"
+
+  [<Literal>]
+  let R: LanguageKind = "r"
+
+  [<Literal>]
+  let Razor: LanguageKind = "razor"
+
+  [<Literal>]
+  let Ruby: LanguageKind = "ruby"
+
+  [<Literal>]
+  let Rust: LanguageKind = "rust"
+
+  [<Literal>]
+  let SCSS: LanguageKind = "scss"
+
+  [<Literal>]
+  let SASS: LanguageKind = "sass"
+
+  [<Literal>]
+  let Scala: LanguageKind = "scala"
+
+  [<Literal>]
+  let ShaderLab: LanguageKind = "shaderlab"
+
+  [<Literal>]
+  let ShellScript: LanguageKind = "shellscript"
+
+  [<Literal>]
+  let SQL: LanguageKind = "sql"
+
+  [<Literal>]
+  let Swift: LanguageKind = "swift"
+
+  [<Literal>]
+  let TypeScript: LanguageKind = "typescript"
+
+  [<Literal>]
+  let TypeScriptReact: LanguageKind = "typescriptreact"
+
+  [<Literal>]
+  let TeX: LanguageKind = "tex"
+
+  [<Literal>]
+  let VisualBasic: LanguageKind = "vb"
+
+  [<Literal>]
+  let XML: LanguageKind = "xml"
+
+  [<Literal>]
+  let XSL: LanguageKind = "xsl"
+
+  [<Literal>]
+  let YAML: LanguageKind = "yaml"
+
+/// Describes how an {@link InlineCompletionItemProvider inline completion provider} was triggered.
+///
+/// @since 3.18.0
+type InlineCompletionTriggerKind =
+  /// Completion was triggered explicitly by a user gesture.
+  | Invoked = 1
+  /// Completion was triggered automatically while editing.
+  | Automatic = 2
 
 /// A set of predefined position encoding kinds.
 ///
@@ -7081,6 +8215,20 @@ type CompletionTriggerKind =
   | TriggerCharacter = 2
   /// Completion was re-triggered as current completion list is incomplete
   | TriggerForIncompleteCompletions = 3
+
+/// Defines how values from a set of defaults and an individual item will be
+/// merged.
+///
+/// @since 3.18.0
+type ApplyKind =
+  /// The value from the individual item (if provided and not `null`) will be
+  /// used instead of the default.
+  | Replace = 1
+  /// The value from the item will be merged with the default.
+  ///
+  /// The specific rules for mergeing values are defined against each field
+  /// that supports merging.
+  | Merge = 2
 
 /// How a signature help was triggered.
 ///

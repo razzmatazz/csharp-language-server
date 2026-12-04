@@ -62,7 +62,7 @@ type LspWorkspaceUpdate =
       InitializedGateEmitted: bool
       ClientCapabilityChange: ClientCapabilities option
       ConfigurationChange: CSharpConfiguration option
-      TraceLevelChange: TraceValues option
+      TraceLevelChange: TraceValue option
       ReloadRequested: TimeSpan list
       FolderReconfiguration: WorkspaceFolder list option
       FolderUpdates: Map<string, LspWorkspaceFolderUpdateFn list> }

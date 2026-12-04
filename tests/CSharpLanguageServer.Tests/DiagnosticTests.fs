@@ -74,18 +74,18 @@ let testPushDiagnosticsWork () =
     Assert.That(diagnosticList0.Length, Is.EqualTo(3))
 
     let diagnostic0 = diagnosticList0.[0]
-    Assert.That(diagnostic0.Message, Is.EqualTo("Identifier expected"))
+    Assert.That(diagnostic0.MessageText, Is.EqualTo("Identifier expected"))
     Assert.That(diagnostic0.Severity, Is.EqualTo(Some DiagnosticSeverity.Error))
     Assert.That(diagnostic0.Range.Start.Line, Is.EqualTo(0))
     Assert.That(diagnostic0.Range.Start.Character, Is.EqualTo(3))
 
     let diagnostic1 = diagnosticList0.[1]
-    Assert.That(diagnostic1.Message, Is.EqualTo("; expected"))
+    Assert.That(diagnostic1.MessageText, Is.EqualTo("; expected"))
 
     let diagnostic2 = diagnosticList0.[2]
 
     Assert.That(
-        diagnostic2.Message,
+        diagnostic2.MessageText,
         Is.EqualTo(
             "The type or namespace name 'XXX' could not be found (are you missing a using directive or an assembly reference?)"
         )
@@ -137,7 +137,7 @@ let testPullDiagnosticsWork () =
         Assert.That(diagnostic0.Range.Start.Line, Is.EqualTo(0))
         Assert.That(diagnostic0.Range.Start.Character, Is.EqualTo(3))
         Assert.That(diagnostic0.Severity, Is.EqualTo(Some DiagnosticSeverity.Error))
-        Assert.That(diagnostic0.Message, Is.EqualTo("Identifier expected"))
+        Assert.That(diagnostic0.MessageText, Is.EqualTo("Identifier expected"))
 
         Assert.That(
             diagnostic0.CodeDescription.Value.Href,
@@ -145,12 +145,12 @@ let testPullDiagnosticsWork () =
         )
 
         let diagnostic1 = report.Items.[1]
-        Assert.That(diagnostic1.Message, Is.EqualTo("; expected"))
+        Assert.That(diagnostic1.MessageText, Is.EqualTo("; expected"))
 
         let diagnostic2 = report.Items.[2]
 
         Assert.That(
-            diagnostic2.Message,
+            diagnostic2.MessageText,
             Is.EqualTo(
                 "The type or namespace name 'XXX' could not be found (are you missing a using directive or an assembly reference?)"
             )
@@ -202,7 +202,7 @@ let testPullDiagnosticsWorkForRazorFiles () =
         Assert.That(diagnostic0.Severity, Is.EqualTo(Some DiagnosticSeverity.Error))
 
         Assert.That(
-            diagnostic0.Message.StartsWith("'IndexViewModel' does not contain a definition for 'XXX' and no"),
+            diagnostic0.MessageText.StartsWith("'IndexViewModel' does not contain a definition for 'XXX' and no"),
             Is.True
         )
 
@@ -266,7 +266,7 @@ let testWorkspaceDiagnosticsWork () =
 
             let diagnostic0 = fullReport.Items[0]
             Assert.That(diagnostic0.Code.IsSome, Is.EqualTo(true))
-            Assert.That(diagnostic0.Message, Is.EqualTo("Identifier expected"))
+            Assert.That(diagnostic0.MessageText, Is.EqualTo("Identifier expected"))
 
         | _ -> failwith "'U2.C1' was expected"
 
@@ -313,7 +313,7 @@ let testWorkspaceDiagnosticsWorkWithStreaming () =
 
         let diagnostic0 = fullReport.Items[0]
         Assert.That(diagnostic0.Code.IsSome, Is.EqualTo(true))
-        Assert.That(diagnostic0.Message, Is.EqualTo("Identifier expected"))
+        Assert.That(diagnostic0.MessageText, Is.EqualTo("Identifier expected"))
 
     | _ -> failwith "'U2.C1' was expected"
 

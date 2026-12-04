@@ -57,6 +57,13 @@ type LspClientProfile =
       ExtraEnv: Map<string, string>
       ExtraArgs: string list }
 
+type Diagnostic with
+    /// `Diagnostic.Message` is `string | MarkupContent` since LSP 3.18; csharp-ls only sends strings.
+    member d.MessageText =
+        match d.Message with
+        | U2.C1 s -> s
+        | U2.C2 m -> m.Value
+
 let defaultClientCapabilities =
     { emptyClientCapabilities with
         Workspace =
@@ -74,11 +81,14 @@ let defaultClientCapabilities =
                   FileOperations = None
                   InlineValue = None
                   InlayHint = None
-                  Diagnostics = None }
+                  Diagnostics = None
+                  FoldingRange = None
+                  TextDocumentContent = None }
         TextDocument =
             Some
                 { Hover = None
                   Synchronization = None
+                  Filters = None
                   Completion = None
                   SignatureHelp = None
                   Declaration = None
@@ -112,6 +122,7 @@ let defaultClientCapabilities =
                   InlineValue = None
                   InlayHint = None
                   Diagnostic = None
+                  InlineCompletion = None
                   CodeAction =
                     Some
                         { DynamicRegistration = None
@@ -120,6 +131,8 @@ let defaultClientCapabilities =
                           DataSupport = None
                           ResolveSupport = None
                           HonorsChangeAnnotations = None
+                          DocumentationSupport = None
+                          TagSupport = None
                           CodeActionLiteralSupport = Some { CodeActionKind = { ValueSet = Array.empty } } } }
         Window =
             Some
@@ -198,7 +211,7 @@ type LspClientState =
       ServerStderrLineReadTask: Task
       SetupTimestamp: DateTime
       RpcLog: RpcMessageLogEntry list
-      ServerInfo: InitializeResultServerInfo option
+      ServerInfo: ServerInfo option
       ServerCapabilities: ServerCapabilities option
       PushDiagnostics: Map<string, int option * Diagnostic[]> }
 
@@ -838,7 +851,7 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
               ClientInfo = None
               Locale = None
               InitializationOptions = None
-              Trace = Some TraceValues.Verbose
+              Trace = Some TraceValue.Verbose
               WorkspaceFolders = None }
             |> initializeParamsUpdate
 

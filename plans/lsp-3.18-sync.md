@@ -53,6 +53,20 @@ Steps:
    the STJ converters (see `docs/jsonrpc.md`).
 4. Run the full suite. No behaviour change is expected from this step.
 
+**Done.** What came up:
+- `TextDocumentFilter` is now `U3<…Language, …Scheme, …Pattern>`, which makes
+  `DocumentSelector` a nested erased union. The STJ `ErasedUnionConverter` couldn't read a
+  union nested in a union, so it gained a last-resort `tryReadNestedUnion` step. All three
+  filter cases have the same fields, so reading always picks `TextDocumentFilterLanguage`.
+  csharp-ls's filters always set a language, so they use that case.
+- `StringValue` (`{kind: "snippet"; value}`) has the same field names as `MarkupContent`.
+  Record literals now need a `MarkupContent.Kind = …` annotation.
+- `Diagnostic.Message` is `U2.C1 <string>`. Tests read it via the `Diagnostic.MessageText`
+  extension in `Tooling.fs`.
+- `LanguageKind` is generated as a plain `string` alias, so open values like `razor` still work.
+- `activeParameter` is still `uint32 option`: the generator drops `| null`, so `null` can't
+  be sent yet. The SignatureHelp follow-up needs a generator or type tweak.
+
 ## 1 — `workspace/textDocumentContent` for `csharp:/` URIs (main goal)
 
 What the spec defines:

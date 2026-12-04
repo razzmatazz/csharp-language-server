@@ -14,7 +14,7 @@ module Main =
       member this.Usage: string =
         match this with
         | MetaModelPath _ ->
-          "The path to metaModel.json. See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#metaModel"
+          "The path to metaModel.json. See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#metaModel"
         | OutputFilePath _ -> "The path to the output file. Should end with .fs"
 
   type ClientServerArgs =
@@ -25,7 +25,7 @@ module Main =
       member this.Usage: string =
         match this with
         | MetaModelPath _ ->
-          "The path to metaModel.json. See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#metaModel"
+          "The path to metaModel.json. See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#metaModel"
         | OutputFilePath _ -> "The path to the output file. Should end with .fs"
 
   type CommandArgs =

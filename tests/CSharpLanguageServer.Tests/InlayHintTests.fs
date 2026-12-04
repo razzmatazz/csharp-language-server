@@ -14,7 +14,8 @@ let private wholeDocumentInlayHintParams (doc: PooledLspDocumentHandle) : InlayH
       Range =
         { Start = { Line = 0u; Character = 0u }
           End = { Line = 1000000u; Character = 0u } }
-      WorkDoneToken = None }
+      WorkDoneToken = None
+      PartialResultToken = None }
 
 let private getHints (client: PooledLspTestClient) (doc: PooledLspDocumentHandle) : InlayHint array =
     let result: InlayHint array option =

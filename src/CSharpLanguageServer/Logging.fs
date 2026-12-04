@@ -18,9 +18,9 @@ type LspTraceLogger(categoryName: string, provider: LspTraceLoggerProvider) =
     interface ILogger with
         member _.IsEnabled(logLevel) =
             match provider.TraceLevel with
-            | TraceValues.Off -> false
-            | TraceValues.Messages -> logLevel >= LogLevel.Information
-            | TraceValues.Verbose -> logLevel >= LogLevel.Trace
+            | TraceValue.Off -> false
+            | TraceValue.Messages -> logLevel >= LogLevel.Information
+            | TraceValue.Verbose -> logLevel >= LogLevel.Trace
             | _ -> false
 
         member _.BeginScope(_state) =
@@ -35,13 +35,13 @@ type LspTraceLogger(categoryName: string, provider: LspTraceLoggerProvider) =
                 let client = provider.Client
 
                 match provider.TraceLevel, client with
-                | TraceValues.Off, _ -> ()
+                | TraceValue.Off, _ -> ()
                 | _, None -> ()
                 | traceLevel, Some(client: ILspClient) ->
                     let shouldSend =
                         match traceLevel with
-                        | TraceValues.Messages -> logLevel >= LogLevel.Information
-                        | TraceValues.Verbose -> logLevel >= LogLevel.Trace
+                        | TraceValue.Messages -> logLevel >= LogLevel.Information
+                        | TraceValue.Verbose -> logLevel >= LogLevel.Trace
                         | _ -> false
 
                     if shouldSend then
@@ -49,7 +49,7 @@ type LspTraceLogger(categoryName: string, provider: LspTraceLoggerProvider) =
 
                         let message =
                             match traceLevel with
-                            | TraceValues.Verbose -> sprintf "[%O] %s: %s" logLevel categoryName rawMessage
+                            | TraceValue.Verbose -> sprintf "[%O] %s: %s" logLevel categoryName rawMessage
                             | _ -> rawMessage
 
                         let verbose = if not (isNull exn) then Some(sprintf "%O" exn) else None
@@ -66,7 +66,7 @@ type LspTraceLogger(categoryName: string, provider: LspTraceLoggerProvider) =
 /// current LSP client and trace level, which are updated over the server lifecycle.
 and LspTraceLoggerProvider() =
     let mutable client: ILspClient option = None
-    let mutable traceLevel: TraceValues = TraceValues.Off
+    let mutable traceLevel: TraceValue = TraceValue.Off
     let syncRoot = obj ()
 
     member _.Client = lock syncRoot (fun () -> client)
@@ -76,7 +76,7 @@ and LspTraceLoggerProvider() =
     member _.SetClient(newClient: ILspClient option) =
         lock syncRoot (fun () -> client <- newClient)
 
-    member _.SetTraceLevel(newLevel: TraceValues) =
+    member _.SetTraceLevel(newLevel: TraceValue) =
         lock syncRoot (fun () -> traceLevel <- newLevel)
 
     interface ILoggerProvider with
@@ -102,7 +102,7 @@ module Logging =
                 opts.LogToStandardErrorThreshold <- LogLevel.Trace // send everything to stderr
 
             // Set the global minimum to Trace so that all messages reach our providers.
-            // The LSP trace provider does its own filtering based on the current TraceValues.
+            // The LSP trace provider does its own filtering based on the current TraceValue.
             // The console provider is filtered to the user-requested level, but suppressed
             // when LSP tracing is active to avoid duplicate output.
             builder
@@ -110,7 +110,7 @@ module Logging =
                 .AddSimpleConsole(configureSimpleConsole)
                 .AddConsole(configureConsoleLogger)
                 .AddFilter<ConsoleLoggerProvider>(fun level ->
-                    level >= minimumLevel && provider.TraceLevel = TraceValues.Off)
+                    level >= minimumLevel && provider.TraceLevel = TraceValue.Off)
                 .AddProvider(provider)
             |> ignore
 
@@ -121,5 +121,5 @@ module Logging =
     let setLspTraceClient (newClient: ILspClient option) =
         traceLoggerProvider |> Option.iter (fun p -> p.SetClient(newClient))
 
-    let setLspTraceLevel (newLevel: TraceValues) =
+    let setLspTraceLevel (newLevel: TraceValue) =
         traceLoggerProvider |> Option.iter (fun p -> p.SetTraceLevel(newLevel))

@@ -456,7 +456,7 @@ module Completion =
               yield! reference |> Option.map (sprintf "[MDN Reference](%s)") |> Option.toList ]
             |> String.concat "\n\n"
             |> fun value ->
-                { Kind = MarkupKind.Markdown
+                { MarkupContent.Kind = MarkupKind.Markdown
                   Value = value }
                 |> U2.C2
                 |> Some
@@ -809,7 +809,8 @@ module Completion =
                     |> Option.map (fun items ->
                         { IsIncomplete = true
                           Items = items
-                          ItemDefaults = None }
+                          ItemDefaults = None
+                          ApplyKind = None }
                         |> U2.C2)
                     |> LspResult.success,
                     LspWorkspaceUpdate.Empty
@@ -864,7 +865,8 @@ module Completion =
                 return
                     { IsIncomplete = false
                       Items = items
-                      ItemDefaults = None }
+                      ItemDefaults = None
+                      ApplyKind = None }
                     |> U2.C2
                     |> Some
                     |> LspResult.success,
@@ -903,7 +905,7 @@ module Completion =
                 let updatedItemDocumentation =
                     documentation
                     |> Option.map (fun d ->
-                        { Kind = MarkupKind.PlainText
+                        { MarkupContent.Kind = MarkupKind.PlainText
                           Value = d }
                         |> U2.C2)
 
