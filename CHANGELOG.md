@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Protocol types updated to LSP 3.18; no change in behaviour yet
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/444
 * Expand and shrink selection by syntax (`textDocument/selectionRange`) in C# and `.cshtml` files
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/443
 * Fix go to definition on a namespace from a referenced assembly, such as `System` in `using System;`, failing with `NullReferenceException`
