@@ -17,8 +17,8 @@ HTML completion and hover, and semantic tokens for `.cshtml`, built on the Razor
 
 ## Parity with Microsoft's Roslyn language server
 
-See `plans/roslyn-parity.md`: go to implementation on a source-generated partial member, and
-selection ranges, found by running eglot-csharp's tests against both servers.
+See `plans/roslyn-parity.md`: selection ranges, found by running eglot-csharp's tests against
+both servers (go to implementation on a source-generated partial member is done).
 
 ---
 

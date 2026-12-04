@@ -74,10 +74,25 @@ module Implementation =
                 return Seq.empty
         }
 
+        // None of the lookups above return a partial member's implementing part, which a
+        // source generator often writes (e.g. [GeneratedRegex]); it hangs off the symbol itself.
+        let partialImplementationPart =
+            match sym with
+            | :? IMethodSymbol as m -> m.PartialImplementationPart :> ISymbol
+            | :? IPropertySymbol as p -> p.PartialImplementationPart :> ISymbol
+            | :? IEventSymbol as e -> e.PartialImplementationPart :> ISymbol
+            | _ -> null
+            |> Option.ofObj
+            |> Option.filter (fun part -> not (SymbolEqualityComparer.Default.Equals(part, sym)))
+            |> Option.toList
+
         // The lookups are independent and Solution is immutable, so run them concurrently.
         let! results = Async.Parallel [ baseImpls; derivedClasses; overrides ]
 
-        let impls = results |> Seq.concat |> Seq.distinct |> List.ofSeq
+        let impls =
+            Seq.append partialImplementationPart (Seq.concat results)
+            |> Seq.distinct
+            |> List.ofSeq
 
         // If Roslyn found no implementations/overrides/derived types for a metadata
         // symbol, fall back to the symbol's own declaration locations so that

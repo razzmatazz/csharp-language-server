@@ -33,7 +33,9 @@ from this list. When one is fixed here, that test passes unexpectedly
 
 ---
 
-## Gap 1: go to implementation on a partial member skips generated code
+## Gap 1: go to implementation on a partial member skips generated code (fixed)
+
+Fixed in [#442](https://github.com/razzmatazz/csharp-language-server/pull/442).
 
 ### Repro
 
@@ -55,7 +57,8 @@ partial class Patterns
   as `roslyn-source-generated://<guid>/RegexGenerator.g.cs?documentId=...`.
   The client fetches its text with LSP 3.18's
   `workspace/textDocumentContent`.
-- **csharp-ls** returns only the declaration in `Patterns.cs`.
+- **csharp-ls** returned nothing. Eglot showed the declaration in
+  `Patterns.cs`, apparently as its own fallback for an empty result.
 
 The same applies to any partial method (or C# 13 partial property, or C#
 14 partial event) whose implementing part a source generator writes: the
@@ -85,30 +88,30 @@ interface members. The implementing part is on the symbol itself:
 `IPropertySymbol.PartialImplementationPart`,
 `IEventSymbol.PartialImplementationPart` on newer Roslyn).
 
-It's not yet clear why csharp-ls returns the declaration rather than an
-empty result here, since the `[] when sym.Locations |> Seq.exists
-_.IsInSource -> []` branch suggests it shouldn't. Check what
-`workspaceFolderDocumentSymbol` resolves the cursor to first.
+With no implementations found, the `[] when sym.Locations |> Seq.exists
+_.IsInSource -> []` branch returned an empty result: the server never sent
+the declaration (confirmed through the test client).
 
 ### Fix
 
-In `findImplLocationsOfSymbol`, add the symbol's partial implementation
-part, when there is one and it differs from the symbol, to `impls` before
-resolving locations. Its location then goes through
-`workspaceFolderResolveSymbolLocation`, which already produces the
-`csharp:/.../generated/...` URI. Returning the declaration as well, as
-Roslyn does, is optional.
+`findImplLocationsOfSymbol` now adds the symbol's partial implementation
+part (method, property or event), when there is one and it differs from
+the symbol, to `impls` before resolving locations. Its location goes
+through `workspaceFolderResolveSymbolLocation`, which produces the
+`csharp:/.../generated/...` URI. Unlike Roslyn, the declaration itself
+isn't returned as well.
 
 ### Test
 
-`tests/CSharpLanguageServer.Tests/SourceGeneratorTests.fs` already rents
-`projectWithSourceGenerator`. Either add a partial method that its
-generator implements, or add a `[GeneratedRegex]` method to a fixture
-(the Regex generator ships with the SDK, so no generator project is
-needed). Assert that `textDocument/implementation` on the declaration
-returns a `csharp:/.../generated/...` location, and that `csharp/metadata`
-on it returns text containing the method. `ImplementationTests.fs` shows
-the request shape.
+`projectWithSourceGenerator` has a `[GeneratedRegex]` method in
+`Project/Patterns.cs` (the Regex generator ships with the SDK). Two tests
+in `SourceGeneratorTests.fs` check that `textDocument/implementation` on
+it returns the `csharp:/.../generated/RegexGenerator.g.cs` location, and
+that `csharp/metadata` on that location returns text with `Hs` on the
+returned line.
+
+The eglot-csharp csharp-ls test for this can drop its
+`:expected-result :failed` marker once a release includes the fix.
 
 ---
 
@@ -149,8 +152,7 @@ hierarchy, semantic tokens, inlay hints and pull diagnostics.
 
 ## Order
 
-1. Gap 1, partial members: small, with a clear fix and an existing test
-   fixture.
+1. ~~Gap 1, partial members~~: done in #442.
 2. Selection ranges.
 3. Re-run eglot-csharp's comparison after each csharp-ls release, and add
    any new gap here.
