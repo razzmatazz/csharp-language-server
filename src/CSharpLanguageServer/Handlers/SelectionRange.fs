@@ -10,6 +10,7 @@ open Ionide.LanguageServerProtocol.Server
 
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Razor
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
@@ -93,9 +94,9 @@ module SelectionRange =
         : Async<SelectionRange array> =
         async {
             let! ct = Async.CancellationToken
-            let! toGenerated = Razor.getRazorOffsetMapper project cshtmlPath
-            let! fromGenerated = Razor.tryGetRazorGeneratedSpanMapper project cshtmlPath
-            let! generatedDoc = Razor.tryGetRazorGeneratedDocument project cshtmlPath
+            let! toGenerated = razorOffsetMapper project cshtmlPath
+            let! fromGenerated = razorGeneratedSpanMapper project cshtmlPath
+            let! generatedDoc = razorGeneratedDocument project cshtmlPath
 
             let! generatedRoot =
                 match generatedDoc with
@@ -112,7 +113,7 @@ module SelectionRange =
 
             for pos in positions do
                 let offset = Position.toRoslynPosition text.Lines pos
-                let! razorSpans = Razor.tryGetRazorSyntaxSpansAt project cshtmlPath offset
+                let! razorSpans = razorSyntaxSpansAt project cshtmlPath offset
 
                 let selectionRange =
                     (razorSpans |> Option.defaultValue []) @ csharpSpansAt offset

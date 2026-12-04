@@ -12,6 +12,7 @@ open Ionide.LanguageServerProtocol.Server
 
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Razor
 open CSharpLanguageServer.Types
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
@@ -217,13 +218,13 @@ module FoldingRange =
                 let! ct = Async.CancellationToken
                 let! sourceText = cshtmlDoc.GetTextAsync(ct) |> Async.AwaitTask
 
-                let! spans = Razor.tryGetRazorFoldingSpans cshtmlDoc.Project cshtmlPath
+                let! spans = razorFoldingSpans cshtmlDoc.Project cshtmlPath
 
                 let kindOf =
                     function
-                    | Razor.RazorFoldingComment -> Some FoldingRangeKind.Comment
-                    | Razor.RazorFoldingElement
-                    | Razor.RazorFoldingCodeBlock -> None
+                    | RazorFoldingComment -> Some FoldingRangeKind.Comment
+                    | RazorFoldingElement
+                    | RazorFoldingCodeBlock -> None
 
                 let ranges =
                     spans

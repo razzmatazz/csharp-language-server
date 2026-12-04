@@ -8,6 +8,7 @@ open Ionide.LanguageServerProtocol.Server
 
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Razor
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
@@ -66,7 +67,7 @@ module LinkedEditingRange =
                 let! text = cshtmlDocument.GetTextAsync(ct) |> Async.AwaitTask
                 let offset = Position.toRoslynPosition text.Lines p.Position
 
-                let! tagNames = Razor.tryGetRazorMatchingTagNamesAt cshtmlDocument.Project cshtmlPath offset
+                let! tagNames = razorMatchingTagNamesAt cshtmlDocument.Project cshtmlPath offset
 
                 let ranges =
                     tagNames

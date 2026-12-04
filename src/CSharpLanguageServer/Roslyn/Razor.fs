@@ -25,7 +25,7 @@ let private getSourceGeneratorRunResultAsyncMethod =
 
 /// The Razor generator's `RazorGeneratorResult` host output for the project, if the project
 /// runs the Razor source generator.
-let private tryGetRazorGeneratorResult (project: Project) : Async<obj option> = async {
+let private razorGeneratorResult (project: Project) : Async<obj option> = async {
     let! ct = Async.CancellationToken
 
     let runResultTask =
@@ -46,8 +46,8 @@ let private tryGetRazorGeneratorResult (project: Project) : Async<obj option> = 
 }
 
 /// The hint name the Razor generator used for `cshtmlPath`, as the generator reports it.
-let private tryGetRazorHintName (project: Project) (cshtmlPath: string) : Async<string option> = async {
-    match! tryGetRazorGeneratorResult project with
+let private razorHintName (project: Project) (cshtmlPath: string) : Async<string option> = async {
+    match! razorGeneratorResult project with
     | None -> return None
     | Some razorResult ->
         let getHintNameMethod =
@@ -116,8 +116,8 @@ let private toTextSpan (sourceSpan: obj) =
 
 /// The `RazorCodeDocument` for `cshtmlPath`, or `None` where the generator has none to give
 /// (a file outside the project).
-let private tryGetRazorCodeDocument (project: Project) (cshtmlPath: string) : Async<obj option> = async {
-    match! tryGetRazorGeneratorResult project with
+let private razorCodeDocument (project: Project) (cshtmlPath: string) : Async<obj option> = async {
+    match! razorGeneratorResult project with
     | None -> return None
     | Some razorResult ->
         let getCodeDocumentMethod =
@@ -130,8 +130,8 @@ let private tryGetRazorCodeDocument (project: Project) (cshtmlPath: string) : As
 
 /// Source mappings between `cshtmlPath` and its generated C#, or `None` where the generator
 /// has no code document to give (a file outside the project).
-let private tryGetRazorSourceMappings (project: Project) (cshtmlPath: string) : Async<RazorSourceMapping list option> = async {
-    match! tryGetRazorCodeDocument project cshtmlPath with
+let private razorSourceMappings (project: Project) (cshtmlPath: string) : Async<RazorSourceMapping list option> = async {
+    match! razorCodeDocument project cshtmlPath with
     | None -> return None
     | Some codeDocument ->
         let csharpDocument =
@@ -186,7 +186,7 @@ let private childNodes (node: obj) : obj seq =
     |> Seq.cast<obj>
 
 /// The root of the code document's tag-helper-rewritten syntax tree.
-let private getRazorSyntaxRoot (codeDocument: obj) : obj =
+let private razorSyntaxRoot (codeDocument: obj) : obj =
     // GetSyntaxTree is the tree after the tag helper rewrite until SDK 10.0.3xx and the one
     // before it from 10.0.4xx, which added GetTagHelperRewrittenSyntaxTree
     [ "GetTagHelperRewrittenSyntaxTree"; "GetSyntaxTree" ]
@@ -199,12 +199,12 @@ let private getRazorSyntaxRoot (codeDocument: obj) : obj =
 /// comments, tag helper elements and bound attributes; not plain HTML), from the
 /// generator's tag-helper-rewritten syntax tree; `None` where the generator has no code
 /// document.
-let tryGetRazorSyntaxClassifications
+let razorSyntaxClassifications
     (project: Project)
     (cshtmlPath: string)
     : Async<(TextSpan * RazorSyntaxClassification) list option> =
     async {
-        match! tryGetRazorCodeDocument project cshtmlPath with
+        match! razorCodeDocument project cshtmlPath with
         | None -> return None
         | Some codeDocument ->
             let classified (classification: RazorSyntaxClassification) (spanOwner: obj) =
@@ -287,7 +287,7 @@ let tryGetRazorSyntaxClassifications
 
                 | _ -> ofChildren ()
 
-            return codeDocument |> getRazorSyntaxRoot |> classify |> Some
+            return codeDocument |> razorSyntaxRoot |> classify |> Some
     }
 
 /// The C# class a tag helper element stands for, or the property a bound tag helper
@@ -409,13 +409,13 @@ let private tagHelperNodeSymbols (node: obj) : (TextSpan * RazorTagHelperSymbol 
 
 /// The C# symbol behind the tag helper element name or bound tag helper attribute name at
 /// `offset` in `cshtmlPath`, with the name's span; `None` elsewhere.
-let tryGetRazorTagHelperSymbolAt
+let razorTagHelperSymbolAt
     (project: Project)
     (cshtmlPath: string)
     (offset: int)
     : Async<(TextSpan * RazorTagHelperSymbol) option> =
     async {
-        match! tryGetRazorCodeDocument project cshtmlPath with
+        match! razorCodeDocument project cshtmlPath with
         | None -> return None
         | Some codeDocument ->
             let covers (span: TextSpan) =
@@ -427,7 +427,7 @@ let tryGetRazorTagHelperSymbolAt
                     symbols |> List.tryHead |> Option.map (fun symbol -> nameSpan, symbol)
                 | _ -> childNodes node |> Seq.filter (nodeSpan >> covers) |> Seq.tryPick find
 
-            return codeDocument |> getRazorSyntaxRoot |> find
+            return codeDocument |> razorSyntaxRoot |> find
     }
 
 /// A Razor directive as written in a `.cshtml`: `model` in `@model T`.
@@ -440,58 +440,53 @@ type RazorDirective =
 
 /// The directive whose keyword is at `offset` in `cshtmlPath`, with the keyword's span;
 /// `None` elsewhere.
-let tryGetRazorDirectiveAt
-    (project: Project)
-    (cshtmlPath: string)
-    (offset: int)
-    : Async<(TextSpan * RazorDirective) option> =
-    async {
-        match! tryGetRazorCodeDocument project cshtmlPath with
-        | None -> return None
-        | Some codeDocument ->
-            let covers (span: TextSpan) =
-                span.Start <= offset && offset <= span.End
+let razorDirectiveAt (project: Project) (cshtmlPath: string) (offset: int) : Async<(TextSpan * RazorDirective) option> = async {
+    match! razorCodeDocument project cshtmlPath with
+    | None -> return None
+    | Some codeDocument ->
+        let covers (span: TextSpan) =
+            span.Start <= offset && offset <= span.End
 
-            let directiveKeyword (directive: obj) =
-                let body = getPropertyValue "Body" directive
+        let directiveKeyword (directive: obj) =
+            let body = getPropertyValue "Body" directive
 
-                tryFindProperty (body.GetType()) "Keyword"
-                |> Option.bind (fun keyword -> keyword.GetValue body |> Option.ofObj)
+            tryFindProperty (body.GetType()) "Keyword"
+            |> Option.bind (fun keyword -> keyword.GetValue body |> Option.ofObj)
 
-            let rec find (node: obj) : (TextSpan * RazorDirective) option =
-                let keyword =
-                    match node.GetType().Name with
-                    | "RazorDirectiveSyntax" -> directiveKeyword node
-                    | _ -> None
+        let rec find (node: obj) : (TextSpan * RazorDirective) option =
+            let keyword =
+                match node.GetType().Name with
+                | "RazorDirectiveSyntax" -> directiveKeyword node
+                | _ -> None
 
-                match keyword with
-                | Some keyword when covers (nodeSpan keyword) ->
-                    let descriptor =
-                        tryFindProperty (node.GetType()) "DirectiveDescriptor"
-                        |> Option.bind (fun p -> p.GetValue node |> Option.ofObj)
+            match keyword with
+            | Some keyword when covers (nodeSpan keyword) ->
+                let descriptor =
+                    tryFindProperty (node.GetType()) "DirectiveDescriptor"
+                    |> Option.bind (fun p -> p.GetValue node |> Option.ofObj)
 
-                    Some(
-                        nodeSpan keyword,
-                        { Name =
-                            descriptor
-                            |> Option.bind (stringProperty "Directive")
-                            |> Option.defaultWith (fun () -> string keyword)
-                          Description = descriptor |> Option.bind (stringProperty "Description") }
-                    )
-                | _ -> childNodes node |> Seq.filter (nodeSpan >> covers) |> Seq.tryPick find
+                Some(
+                    nodeSpan keyword,
+                    { Name =
+                        descriptor
+                        |> Option.bind (stringProperty "Directive")
+                        |> Option.defaultWith (fun () -> string keyword)
+                      Description = descriptor |> Option.bind (stringProperty "Description") }
+                )
+            | _ -> childNodes node |> Seq.filter (nodeSpan >> covers) |> Seq.tryPick find
 
-            return codeDocument |> getRazorSyntaxRoot |> find
-    }
+        return codeDocument |> razorSyntaxRoot |> find
+}
 
 /// The spans in `cshtmlPath` naming `tagHelper`: the tags of elements bound to the class, or
 /// the attributes bound to the property.
-let findRazorTagHelperUsages
+let razorTagHelperUsages
     (project: Project)
     (cshtmlPath: string)
     (tagHelper: RazorTagHelperSymbol)
     : Async<TextSpan list> =
     async {
-        match! tryGetRazorCodeDocument project cshtmlPath with
+        match! razorCodeDocument project cshtmlPath with
         | None -> return []
         | Some codeDocument ->
             let rec find (node: obj) : TextSpan seq =
@@ -500,7 +495,7 @@ let findRazorTagHelperUsages
                     Seq.append [ nameSpan ] (childNodes node |> Seq.collect find)
                 | _ -> childNodes node |> Seq.collect find
 
-            return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq
+            return codeDocument |> razorSyntaxRoot |> find |> List.ofSeq
     }
 
 /// An HTML or tag helper element in `.cshtml` markup.
@@ -554,8 +549,8 @@ let private toMarkupElement (element: obj) : RazorMarkupElement option =
 
 /// The HTML and tag helper elements in `cshtmlPath`, outermost first; `None` where the
 /// generator has no code document.
-let tryGetRazorMarkupElements (project: Project) (cshtmlPath: string) : Async<RazorMarkupElement list option> = async {
-    match! tryGetRazorCodeDocument project cshtmlPath with
+let razorMarkupElements (project: Project) (cshtmlPath: string) : Async<RazorMarkupElement list option> = async {
+    match! razorCodeDocument project cshtmlPath with
     | None -> return None
     | Some codeDocument ->
         let rec find (node: obj) : RazorMarkupElement seq =
@@ -567,12 +562,12 @@ let tryGetRazorMarkupElements (project: Project) (cshtmlPath: string) : Async<Ra
 
             Seq.append own (childNodes node |> Seq.collect find)
 
-        return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq |> Some
+        return codeDocument |> razorSyntaxRoot |> find |> List.ofSeq |> Some
 }
 
 /// The start and end tag names of the element whose start or end tag name is at `offset` in
 /// `cshtmlPath`; `None` elsewhere, and for elements without an end tag.
-let tryGetRazorMatchingTagNamesAt
+let razorMatchingTagNamesAt
     (project: Project)
     (cshtmlPath: string)
     (offset: int)
@@ -581,7 +576,7 @@ let tryGetRazorMatchingTagNamesAt
         let covers (span: TextSpan) =
             span.Start <= offset && offset <= span.End
 
-        let! elements = tryGetRazorMarkupElements project cshtmlPath
+        let! elements = razorMarkupElements project cshtmlPath
 
         return
             elements
@@ -611,13 +606,13 @@ let rec private enclosingStartTag (node: obj) =
 
 /// The element or attribute name at `offset` in `cshtmlPath`'s markup, with its span; `None`
 /// elsewhere.  Attribute names are left to the caller to read from the text.
-let tryGetRazorMarkupNameAt
+let razorMarkupNameAt
     (project: Project)
     (cshtmlPath: string)
     (offset: int)
     : Async<(TextSpan * RazorMarkupName) option> =
     async {
-        match! tryGetRazorCodeDocument project cshtmlPath with
+        match! razorCodeDocument project cshtmlPath with
         | None -> return None
         | Some codeDocument ->
             let covers (span: TextSpan) =
@@ -660,7 +655,7 @@ let tryGetRazorMarkupNameAt
                         span.Start <= offset && offset <= span.End)
                     |> Seq.tryPick find
 
-            return codeDocument |> getRazorSyntaxRoot |> find
+            return codeDocument |> razorSyntaxRoot |> find
     }
 
 /// What a foldable span of a `.cshtml` is.
@@ -671,8 +666,8 @@ type RazorFoldingKind =
 
 /// The spans of `cshtmlPath` worth folding: elements, `@{ }` blocks, directives with a body
 /// (`@section`, `@functions`) and comments.  `None` where the generator has no code document.
-let tryGetRazorFoldingSpans (project: Project) (cshtmlPath: string) : Async<(TextSpan * RazorFoldingKind) list option> = async {
-    match! tryGetRazorCodeDocument project cshtmlPath with
+let razorFoldingSpans (project: Project) (cshtmlPath: string) : Async<(TextSpan * RazorFoldingKind) list option> = async {
+    match! razorCodeDocument project cshtmlPath with
     | None -> return None
     | Some codeDocument ->
         let rec find (node: obj) : (TextSpan * RazorFoldingKind) seq =
@@ -688,7 +683,7 @@ let tryGetRazorFoldingSpans (project: Project) (cshtmlPath: string) : Async<(Tex
 
             Seq.append own (childNodes node |> Seq.collect find)
 
-        return codeDocument |> getRazorSyntaxRoot |> find |> List.ofSeq |> Some
+        return codeDocument |> razorSyntaxRoot |> find |> List.ofSeq |> Some
 }
 
 /// A tag helper attribute that can be written on an element: a bound attribute's name, or
@@ -708,12 +703,12 @@ type RazorTagHelperInScope =
 /// The tag helpers in scope of `cshtmlPath` (after `@addTagHelper`, `@removeTagHelper` and the
 /// `_ViewImports.cshtml` chain), with the `@tagHelperPrefix` its tags need; `None` where the
 /// generator has no code document.
-let tryGetRazorTagHelpersInScope
+let razorTagHelpersInScope
     (project: Project)
     (cshtmlPath: string)
     : Async<(string * RazorTagHelperInScope list) option> =
     async {
-        match! tryGetRazorCodeDocument project cshtmlPath with
+        match! razorCodeDocument project cshtmlPath with
         | None -> return None
         | Some codeDocument ->
             match tryFindCodeDocumentAccessor "GetTagHelperContext" codeDocument with
@@ -771,7 +766,7 @@ let private symbolMetadataNameFormat =
     SymbolDisplayFormat.FullyQualifiedFormat.WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted)
 
 /// `symbol` as a tag helper: an `ITagHelper` class, or a property of one.
-let tryRazorTagHelperSymbolOf (symbol: ISymbol) : RazorTagHelperSymbol option =
+let razorTagHelperSymbolOf (symbol: ISymbol) : RazorTagHelperSymbol option =
     let isTagHelperClass (typeSymbol: INamedTypeSymbol) =
         typeSymbol.AllInterfaces
         |> Seq.exists (fun i ->
@@ -800,8 +795,8 @@ let private tryPickCoveringSpan (spanOf: 'a -> TextSpan) (offset: int) (candidat
 
 /// A function mapping an offset in `cshtmlPath` to the generated C#, through the code
 /// document's source mappings; it maps nothing where the generator has no code document.
-let getRazorOffsetMapper (project: Project) (cshtmlPath: string) : Async<int -> int option> = async {
-    match! tryGetRazorSourceMappings project cshtmlPath with
+let razorOffsetMapper (project: Project) (cshtmlPath: string) : Async<int -> int option> = async {
+    match! razorSourceMappings project cshtmlPath with
     | Some mappings ->
         return
             fun cshtmlOffset ->
@@ -814,31 +809,27 @@ let getRazorOffsetMapper (project: Project) (cshtmlPath: string) : Async<int -> 
 
 /// A function mapping a span of the generated C# back to `cshtmlPath`, for spans that lie
 /// within a source mapping; `None` where the generator has no code document.
-let tryGetRazorGeneratedSpanMapper
-    (project: Project)
-    (cshtmlPath: string)
-    : Async<(TextSpan -> TextSpan option) option> =
-    async {
-        match! tryGetRazorSourceMappings project cshtmlPath with
-        | None -> return None
-        | Some mappings ->
-            return
-                Some(fun generatedSpan ->
-                    mappings
-                    |> List.tryFind (fun m -> m.GeneratedSpan.Contains generatedSpan)
-                    |> Option.map (fun m ->
-                        TextSpan(
-                            m.OriginalSpan.Start + (generatedSpan.Start - m.GeneratedSpan.Start),
-                            generatedSpan.Length
-                        )))
-    }
+let razorGeneratedSpanMapper (project: Project) (cshtmlPath: string) : Async<(TextSpan -> TextSpan option) option> = async {
+    match! razorSourceMappings project cshtmlPath with
+    | None -> return None
+    | Some mappings ->
+        return
+            Some(fun generatedSpan ->
+                mappings
+                |> List.tryFind (fun m -> m.GeneratedSpan.Contains generatedSpan)
+                |> Option.map (fun m ->
+                    TextSpan(
+                        m.OriginalSpan.Start + (generatedSpan.Start - m.GeneratedSpan.Start),
+                        generatedSpan.Length
+                    )))
+}
 
 /// The source-generated document the Razor generator produced for `cshtmlPath`, found by
 /// the hint name the generator reports for it.
-let tryGetRazorGeneratedDocument (project: Project) (cshtmlPath: string) : Async<SourceGeneratedDocument option> = async {
+let razorGeneratedDocument (project: Project) (cshtmlPath: string) : Async<SourceGeneratedDocument option> = async {
     let! ct = Async.CancellationToken
 
-    let! hintName = tryGetRazorHintName project cshtmlPath
+    let! hintName = razorHintName project cshtmlPath
 
     let! generatedDocs = project.GetSourceGeneratedDocumentsAsync(ct).AsTask() |> Async.AwaitTask
 
@@ -850,8 +841,8 @@ let tryGetRazorGeneratedDocument (project: Project) (cshtmlPath: string) : Async
 /// The spans of the Razor syntax nodes in `cshtmlPath` that `offset` is in (markup elements,
 /// tags, attributes, Razor comments and blocks), innermost first; `None` where the generator
 /// has no code document.
-let tryGetRazorSyntaxSpansAt (project: Project) (cshtmlPath: string) (offset: int) : Async<TextSpan list option> = async {
-    match! tryGetRazorCodeDocument project cshtmlPath with
+let razorSyntaxSpansAt (project: Project) (cshtmlPath: string) (offset: int) : Async<TextSpan list option> = async {
+    match! razorCodeDocument project cshtmlPath with
     | None -> return None
     | Some codeDocument ->
         let rec descend (node: obj) : TextSpan list =
@@ -875,5 +866,5 @@ let tryGetRazorSyntaxSpansAt (project: Project) (cshtmlPath: string) (offset: in
 
             inner @ [ span ]
 
-        return codeDocument |> getRazorSyntaxRoot |> descend |> Some
+        return codeDocument |> razorSyntaxRoot |> descend |> Some
 }

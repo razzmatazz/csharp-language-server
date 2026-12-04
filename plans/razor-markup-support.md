@@ -190,7 +190,7 @@ Where it maps nicely, after the new module exists:
 
 | Today | With the code document |
 |---|---|
-| ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.tryGetRazorGeneratedDocument` asks the generator (`GetHintName`), no longer guessing (step 11) |
+| ~~Hint-name guessing in `solutionGetRazorDocumentForPath`~~ | Done: `Razor.razorGeneratedDocument` asks the generator (`GetHintName`), no longer guessing (step 11) |
 | ~~Token scan over `GetMappedLineSpan` in `solutionFindSymbolForRazorDocumentPath` and completion~~ | Done: `Razor.tryMapRazorOffsetToGenerated`; the token scan is gone (step 11). The `.` patch is now only needed for `@Model.|`, where Razor leaves the trailing `.` out of the mapping |
 | The `.` patch and class renaming in `getCompletionsForRazorDocument` | Kept. The `.` patch is one rule for all SDKs now (see above); the class renaming stays, since the completion copy sits next to the generator's output whatever the mappings say |
 | ~~`CS8019` suppression on `.cshtml` (`Diagnostic.fs`)~~ | Done, through #line rather than source mappings: pull diagnostics keep only those mapped to the `.cshtml` itself, as push diagnostics already did. Drops any other boilerplate or `_ViewImports.cshtml` diagnostic, not just CS8019 |

@@ -12,6 +12,7 @@ open Microsoft.CodeAnalysis.Text
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Util
 open CSharpLanguageServer.Roslyn
+open CSharpLanguageServer.Roslyn.Razor
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
@@ -88,17 +89,17 @@ module SemanticTokens =
               ("html - attribute value", "string")
               ("html - comment", "comment") ]
 
-    let private razorClassificationTypeName (classification: Razor.RazorSyntaxClassification) =
+    let private razorClassificationTypeName (classification: RazorSyntaxClassification) =
         match classification with
-        | Razor.RazorTransition -> "razor - transition"
-        | Razor.RazorDirective -> "razor - directive"
-        | Razor.RazorComment -> "razor - comment"
-        | Razor.RazorTagHelperElement -> "razor - tag helper element"
-        | Razor.RazorTagHelperAttribute -> "razor - tag helper attribute"
-        | Razor.HtmlElement -> "html - element"
-        | Razor.HtmlAttribute -> "html - attribute"
-        | Razor.HtmlAttributeValue -> "html - attribute value"
-        | Razor.HtmlComment -> "html - comment"
+        | RazorTransition -> "razor - transition"
+        | RazorDirective -> "razor - directive"
+        | RazorComment -> "razor - comment"
+        | RazorTagHelperElement -> "razor - tag helper element"
+        | RazorTagHelperAttribute -> "razor - tag helper attribute"
+        | HtmlElement -> "html - element"
+        | HtmlAttribute -> "html - attribute"
+        | HtmlAttributeValue -> "html - attribute value"
+        | HtmlComment -> "html - comment"
 
     /// `span` cut at line breaks: clients don't assume tokens span lines.
     let private splitSpanByLine (lines: TextLineCollection) (span: TextSpan) : TextSpan list =
@@ -193,9 +194,9 @@ module SemanticTokens =
             | None -> return None
             | Some(cshtmlPath, cshtmlDocument) ->
                 let! ct = Async.CancellationToken
-                let! generatedDocument = Razor.tryGetRazorGeneratedDocument cshtmlDocument.Project cshtmlPath
-                let! mapSpan = Razor.tryGetRazorGeneratedSpanMapper cshtmlDocument.Project cshtmlPath
-                let! razorSpans = Razor.tryGetRazorSyntaxClassifications cshtmlDocument.Project cshtmlPath
+                let! generatedDocument = razorGeneratedDocument cshtmlDocument.Project cshtmlPath
+                let! mapSpan = razorGeneratedSpanMapper cshtmlDocument.Project cshtmlPath
+                let! razorSpans = razorSyntaxClassifications cshtmlDocument.Project cshtmlPath
 
                 match generatedDocument, mapSpan, razorSpans with
                 | Some generatedDocument, Some mapSpan, Some razorSpans ->
