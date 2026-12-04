@@ -29,6 +29,7 @@
     <Compile Include="ReferenceTests.fs" />
     <Compile Include="DefinitionTests.fs" />
     <Compile Include="DocumentFormattingTests.fs" />
+    <Compile Include="DocumentRangeFormattingTests.fs" />
     <Compile Include="InternalTests.fs" />
     <Compile Include="CompletionTests.fs" />
     <Compile Include="WorkspaceSymbolTests.fs" />
