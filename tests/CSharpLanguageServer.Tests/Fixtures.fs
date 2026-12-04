@@ -177,7 +177,8 @@ let private readOnlyRequestMethods =
           // or workspace itself, and pooled fixtures have no way to apply the result back
           // (no `Change`/`Save`, no `workspace/applyEdit`, no `workspace/executeCommand`).
           "textDocument/codeAction"
-          "textDocument/formatting" ]
+          "textDocument/formatting"
+          "textDocument/rangesFormatting" ]
 
 /// Deliberately generous: idle pooled instances cost memory/handles but essentially no
 /// CPU (they're just sitting there between leases), and `activeClientsSemaphore` is the
