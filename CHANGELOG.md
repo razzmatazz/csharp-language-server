@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Expand and shrink selection by syntax (`textDocument/selectionRange`) in C# and `.cshtml` files
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/443
 * Go to implementation on a partial member reaches its source-generated implementing part, such as a `[GeneratedRegex]` method's
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/442
 * Completion lists values of the expected type, like enum members in an enum-typed tag helper attribute, first
