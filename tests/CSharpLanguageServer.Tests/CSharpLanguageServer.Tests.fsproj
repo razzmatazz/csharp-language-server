@@ -53,6 +53,7 @@
     <Compile Include="InlayHintTests.fs" />
     <Compile Include="SourceGeneratorTests.fs" />
     <Compile Include="JsonRpcTests.fs" />
+    <Compile Include="IonideLanguageServerProtocolTests.fs" />
   </ItemGroup>
 
   <ItemGroup>
