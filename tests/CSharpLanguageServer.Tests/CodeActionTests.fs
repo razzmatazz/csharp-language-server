@@ -184,3 +184,45 @@ let ``code actions are listed when activated on a string literal`` () =
     | _ -> failwith "Not all code actions were matched as expected"
 
     ()
+
+[<Test>]
+let ``move type to file code action has refactor.move kind`` () =
+    use client = rentFixture "genericProject"
+
+    use classFile =
+        client.OpenWithText(
+            "Project/Class.cs",
+            """class Class
+{
+}
+
+class Other
+{
+}
+"""
+        )
+
+    let caParams: CodeActionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Range =
+            { Start = { Line = 4u; Character = 7u }
+              End = { Line = 4u; Character = 7u } }
+          Context =
+            { Diagnostics = [||]
+              Only = None
+              TriggerKind = None }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let caResult: TextDocumentCodeActionResult option =
+        client.Request("textDocument/codeAction", caParams)
+
+    let moveType =
+        caResult
+        |> Option.defaultValue [||]
+        |> Array.tryPick (function
+            | U2.C2 ca when ca.Title = "Move type to Other.cs" -> Some ca
+            | _ -> None)
+
+    Assert.That(moveType.IsSome, Is.True, sprintf "expected 'Move type to Other.cs', got: %A" caResult)
+    Assert.That(moveType.Value.Kind, Is.EqualTo(Some CodeActionKind.RefactorMove))
