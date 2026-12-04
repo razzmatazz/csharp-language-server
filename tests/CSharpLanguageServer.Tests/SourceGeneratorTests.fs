@@ -43,7 +43,7 @@ let private helloPosition: Position = { Line = 5u; Character = 52u }
 /// Build the exact URI that the server emits for the source-generated file.
 /// Format: csharp:/<projectFile>/generated/<hintName>
 /// where <projectFile> is the .csproj path passed through Uri then stripped of "file:///".
-let private expectedGeneratedUri (solutionDir: string) =
+let private expectedGeneratedUriFor (hintName: string) (solutionDir: string) =
     let projectFilePath = Path.Combine(solutionDir, "Project", "Project.csproj")
 
     let projectFile =
@@ -53,7 +53,13 @@ let private expectedGeneratedUri (solutionDir: string) =
         |> fun s -> if s.StartsWith "file:///" then s.Substring(8) else s
         |> _.TrimEnd('/')
 
-    sprintf "csharp:/%s/generated/Generated.g.cs" projectFile
+    sprintf "csharp:/%s/generated/%s" projectFile hintName
+
+let private expectedGeneratedUri = expectedGeneratedUriFor "Generated.g.cs"
+
+// Patterns.cs line 6 (0-based): "    public static partial Regex Hs();"
+// "Hs" starts at character 32. The SDK's Regex generator writes its implementing part.
+let private partialRegexPosition: Position = { Line = 6u; Character = 32u }
 
 /// Regression guard for issue #312 (generator DLL locking on Windows).
 ///
@@ -195,6 +201,68 @@ let ``go-to-definition on generated symbol works without obj directory`` () =
         Assert.Fail(
             sprintf "expected Some Location[] with csharp:/<proj>/generated/ URI even without obj/, got: %A" definition
         )
+
+let private requestImplementationOfPartialRegex (client: PooledLspTestClient) =
+    use patternsFile = client.Open "Project/Patterns.cs"
+
+    let implementationParams: ImplementationParams =
+        { TextDocument = { Uri = patternsFile.Uri }
+          Position = partialRegexPosition
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let implementation: U2<Definition, DefinitionLink array> option =
+        client.Request("textDocument/implementation", implementationParams)
+
+    match implementation with
+    | Some(U2.C1(U2.C2 locations)) -> locations
+    | _ -> failwithf "expected Some Location[], got: %A" implementation
+
+[<Test>]
+let ``go-to-implementation on a partial method returns its source-generated implementing part`` () =
+    use client =
+        rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
+
+    let locations = requestImplementationOfPartialRegex client
+
+    let expectedUri = expectedGeneratedUriFor "RegexGenerator.g.cs" client.SolutionDir
+
+    Assert.That(
+        locations |> Array.map (fun l -> string l.Uri),
+        Does.Contain expectedUri,
+        sprintf "expected a location in %s, got: %A" expectedUri locations
+    )
+
+[<Test>]
+let ``csharp/metadata returns source text for a partial method's generated implementing part`` () =
+    use client =
+        rentFixtureVariant "projectWithSourceGenerator" "prebuilt" prebuildGenerator
+
+    let locations = requestImplementationOfPartialRegex client
+
+    let expectedUri = expectedGeneratedUriFor "RegexGenerator.g.cs" client.SolutionDir
+
+    let generatedLocation =
+        match locations |> Array.tryFind (fun l -> string l.Uri = expectedUri) with
+        | Some loc -> loc
+        | None -> failwithf "expected a location in %s, got: %A" expectedUri locations
+
+    let metadataParams: CSharpMetadataParams =
+        { TextDocument = { Uri = generatedLocation.Uri } }
+
+    let metadata: CSharpMetadataResponse option =
+        client.Request("csharp/metadata", metadataParams)
+
+    Assert.That(metadata.IsSome, Is.True, "expected Some response from csharp/metadata")
+
+    let lines = metadata.Value.Source.Split('\n')
+    let line = lines[int generatedLocation.Range.Start.Line]
+
+    Assert.That(
+        line,
+        Does.Contain "Hs",
+        sprintf "expected the returned location to point at the Hs implementation, got line: %s" line
+    )
 
 [<Test>]
 let ``workspace diagnostics do not include diagnostics from source-generated files`` () =
