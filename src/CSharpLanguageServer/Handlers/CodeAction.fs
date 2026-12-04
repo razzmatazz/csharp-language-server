@@ -158,8 +158,16 @@ module CodeAction =
     let lspCodeActionDetailsFromRoslynCA ca =
         let typeName = ca.GetType() |> string
 
+        let isMove =
+            [ "CodeAnalysis.CodeRefactorings.MoveType"
+              "CodeAnalysis.MoveToNamespace"
+              "CodeAnalysis.MoveStaticMembers" ]
+            |> List.exists typeName.Contains
+
         if typeName.Contains("CodeAnalysis.AddImport") then
             Some CodeActionKind.QuickFix, Some true
+        elif isMove then
+            Some CodeActionKind.RefactorMove, None
         else
             None, None
 
