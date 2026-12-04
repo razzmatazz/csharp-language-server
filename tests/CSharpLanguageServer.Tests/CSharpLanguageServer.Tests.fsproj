@@ -47,6 +47,7 @@
     <Compile Include="CallHierarchyTests.fs" />
     <Compile Include="FoldingRangeTests.fs" />
     <Compile Include="LinkedEditingRangeTests.fs" />
+    <Compile Include="SelectionRangeTests.fs" />
     <Compile Include="DocumentOnTypeFormattingTests.fs" />
     <Compile Include="InlayHintTests.fs" />
     <Compile Include="SourceGeneratorTests.fs" />
