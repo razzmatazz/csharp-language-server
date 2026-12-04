@@ -196,6 +196,7 @@ let configureRpcTransport
         |> Map.add "textDocument/rename" (callHandler ReadOnly Rename.handle)
         |> Map.add "textDocument/formatting" (callHandler ReadOnly DocumentFormatting.handle)
         |> Map.add "textDocument/rangeFormatting" (callHandler ReadOnly DocumentRangeFormatting.handle)
+        |> Map.add "textDocument/rangesFormatting" (callHandler ReadOnly DocumentRangeFormatting.handleRanges)
         |> Map.add "textDocument/onTypeFormatting" (callHandler ReadOnly DocumentOnTypeFormatting.handle)
         |> Map.add "textDocument/typeDefinition" (callHandler ReadOnly TypeDefinition.handle)
         |> Map.add "textDocument/signatureHelp" (callHandler ReadOnly SignatureHelp.handle)
