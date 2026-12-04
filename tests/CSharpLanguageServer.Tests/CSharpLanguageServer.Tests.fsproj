@@ -38,6 +38,7 @@
     <Compile Include="TypeDefinitionTests.fs" />
     <Compile Include="ImplementationTests.fs" />
     <Compile Include="CSharpMetadataTests.fs" />
+    <Compile Include="TextDocumentContentTests.fs" />
     <Compile Include="ProgressReporterTests.fs" />
     <Compile Include="RequestSchedulingTests.fs" />
     <Compile Include="DocumentSyncTests.fs" />

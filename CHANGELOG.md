@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Serve decompiled and source-generated `csharp:/` documents through LSP 3.18 `workspace/textDocumentContent`
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/444
 * Protocol types updated to LSP 3.18; no change in behaviour yet
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/444
 * Expand and shrink selection by syntax (`textDocument/selectionRange`) in C# and `.cshtml` files

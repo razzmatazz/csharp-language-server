@@ -101,6 +101,11 @@ Plan for csharp-ls:
    `csharp:/.../generated/...` document when its generator output changes. This needs
    the server to track which generated URIs the client has fetched. It fits with
    `plans/source-generator-support.md`.
+**Done** except for item 4 (refresh) and the auto-enable decision in item 3: `csharp:/`
+URIs stay opt-in, and `workspace/textDocumentContent` is advertised to any client that
+sends the 3.18 capability. `Handlers/TextDocumentContent.fs` holds the lookup;
+`CSharpMetadata.fs` is now a thin wrapper around it, ready to be removed later.
+
 5. Tests go in the handler's test file. Cover decompiled and generated URIs, the
    capability being present or absent, and `csharp/metadata` still working.
 6. Docs: update `docs/features.md` (metadata URIs section) and the CHANGELOG.
