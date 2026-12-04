@@ -180,10 +180,28 @@ module SignatureHelp =
                         |> Seq.tryMaxBy snd
                         |> Option.map fst
 
-                    let activeParameterMaybe =
+                    let argumentIndex =
                         invocation.Separators
-                        |> List.tryFindIndex (fun comma -> comma.Span.Start >= position)
-                        |> Option.map uint
+                        |> List.filter (fun comma -> comma.Span.Start < position)
+                        |> List.length
+
+                    let noActiveParameterSupport =
+                        context.ClientCapabilities.TextDocument
+                        |> Option.bind _.SignatureHelp
+                        |> Option.bind _.SignatureInformation
+                        |> Option.bind _.NoActiveParameterSupport
+                        |> Option.defaultValue false
+
+                    // None is omitted (the client then defaults to the first parameter),
+                    // Some None is `null`: no parameter is active.
+                    let activeParameter =
+                        match matchingMethodMaybe with
+                        | Some m when argumentIndex >= m.Parameters.Length ->
+                            match Seq.tryLast m.Parameters with
+                            | Some p when p.IsParams -> Some(Some(uint (m.Parameters.Length - 1)))
+                            | Some _ when noActiveParameterSupport -> Some None
+                            | _ -> None
+                        | _ -> Some(Some(uint argumentIndex))
 
                     let signatureHelpResult =
                         { Signatures =
@@ -193,7 +211,7 @@ module SignatureHelp =
                           ActiveSignature =
                             matchingMethodMaybe
                             |> Option.map (fun m -> List.findIndex ((=) m) methodGroup |> uint32)
-                          ActiveParameter = activeParameterMaybe |> Option.map Some }
+                          ActiveParameter = activeParameter }
 
                     return Some signatureHelpResult |> LspResult.success, LspWorkspaceUpdate.Empty
         }
