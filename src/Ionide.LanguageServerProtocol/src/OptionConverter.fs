@@ -115,9 +115,14 @@ type UnitConverterFactory() =
 type FSharpOptionConverter<'T>(options: System.Text.Json.JsonSerializerOptions) =
   inherit System.Text.Json.Serialization.JsonConverter<'T option>()
 
-  override _.Read(reader, _, opts) =
+  // For `T option option` (optional + nullable properties) an explicit JSON null must read
+  // as Some None; an omitted property never reaches the converter and stays None.
+  // Not a `let` field: STJ reads HandleNull from the base constructor, before fields are set.
+  override _.HandleNull = Type.isOption typeof<'T>
+
+  override this.Read(reader, _, opts) =
     if reader.TokenType = System.Text.Json.JsonTokenType.Null then
-      None
+      if this.HandleNull then Some Unchecked.defaultof<'T> else None
     else
       Some(System.Text.Json.JsonSerializer.Deserialize<'T>(&reader, opts))
 

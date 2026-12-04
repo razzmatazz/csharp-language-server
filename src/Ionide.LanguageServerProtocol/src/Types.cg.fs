@@ -179,7 +179,7 @@ type I_InitializeParams =
   /// if no folder is open.
   ///
   /// @deprecated in favour of rootUri.
-  abstract RootPath: string option
+  abstract RootPath: string option option
   /// The rootUri of the workspace. Is null if no
   /// folder is open. If both `rootPath` and `rootUri` are set
   /// `rootUri` wins.
@@ -202,7 +202,7 @@ type IWorkspaceFoldersInitializeParams =
   /// configured.
   ///
   /// @since 3.6.0
-  abstract WorkspaceFolders: WorkspaceFolder[] option
+  abstract WorkspaceFolders: WorkspaceFolder[] option option
 
 /// Save options.
 type ISaveOptions =
@@ -482,6 +482,7 @@ type Location = { Uri: DocumentUri; Range: Range }
 type ImplementationRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The id used to register the request. The id can be used to deregister
@@ -529,6 +530,7 @@ type TypeDefinitionParams = {
 type TypeDefinitionRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The id used to register the request. The id can be used to deregister
@@ -595,6 +597,7 @@ type ColorInformation = {
 type DocumentColorRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The id used to register the request. The id can be used to deregister
@@ -698,6 +701,7 @@ type FoldingRange = {
 type FoldingRangeRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The id used to register the request. The id can be used to deregister
@@ -746,6 +750,7 @@ type DeclarationRegistrationOptions = {
   WorkDoneProgress: bool option
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// The id used to register the request. The id can be used to deregister
   /// the request again. See also Registration#id.
@@ -797,6 +802,7 @@ type SelectionRangeRegistrationOptions = {
   WorkDoneProgress: bool option
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// The id used to register the request. The id can be used to deregister
   /// the request again. See also Registration#id.
@@ -876,6 +882,7 @@ type CallHierarchyItem = {
 type CallHierarchyRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The id used to register the request. The id can be used to deregister
@@ -996,6 +1003,7 @@ type SemanticTokensPartialResult = { Data: uint32[] }
 type SemanticTokensRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The legend used by the server
@@ -1147,6 +1155,7 @@ type LinkedEditingRanges = {
 type LinkedEditingRangeRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The id used to register the request. The id can be used to deregister
@@ -1280,6 +1289,7 @@ type Moniker = {
 type MonikerRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
 } with
@@ -1348,6 +1358,7 @@ type TypeHierarchyItem = {
 type TypeHierarchyRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// The id used to register the request. The id can be used to deregister
@@ -1441,6 +1452,7 @@ type InlineValueRegistrationOptions = {
   WorkDoneProgress: bool option
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// The id used to register the request. The id can be used to deregister
   /// the request again. See also Registration#id.
@@ -1533,6 +1545,7 @@ type InlayHintRegistrationOptions = {
   ResolveProvider: bool option
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// The id used to register the request. The id can be used to deregister
   /// the request again. See also Registration#id.
@@ -1589,6 +1602,7 @@ type DiagnosticServerCancellationData = { RetriggerRequest: bool }
 type DiagnosticRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// An optional identifier under which the diagnostics are
@@ -1798,6 +1812,7 @@ type InlineCompletionRegistrationOptions = {
   WorkDoneProgress: bool option
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// The id used to register the request. The id can be used to deregister
   /// the request again. See also Registration#id.
@@ -1867,6 +1882,7 @@ type InitializeParams = {
   ///
   /// Is `null` if the process has not been started by another process.
   /// If the parent process is not alive then the server should exit.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   ProcessId: int32 option
   /// Information about the client
   ///
@@ -1885,12 +1901,13 @@ type InitializeParams = {
   /// if no folder is open.
   ///
   /// @deprecated in favour of rootUri.
-  RootPath: string option
+  RootPath: string option option
   /// The rootUri of the workspace. Is null if no
   /// folder is open. If both `rootPath` and `rootUri` are set
   /// `rootUri` wins.
   ///
   /// @deprecated in favour of workspaceFolders.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   RootUri: DocumentUri option
   /// The capabilities provided by the client (editor or tool)
   Capabilities: ClientCapabilities
@@ -1905,7 +1922,7 @@ type InitializeParams = {
   /// configured.
   ///
   /// @since 3.6.0
-  WorkspaceFolders: WorkspaceFolder[] option
+  WorkspaceFolders: WorkspaceFolder[] option option
 } with
 
   interface I_InitializeParams with
@@ -2028,6 +2045,7 @@ type DidOpenTextDocumentParams = {
 type TextDocumentRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
 } with
 
@@ -2060,6 +2078,7 @@ type DidChangeTextDocumentParams = {
 type TextDocumentChangeRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// How documents are synced to the server.
   SyncKind: TextDocumentSyncKind
@@ -2089,6 +2108,7 @@ type DidSaveTextDocumentParams = {
 type TextDocumentSaveRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// The client is supposed to include the content on save.
   IncludeText: bool option
@@ -2356,6 +2376,7 @@ type CompletionList = {
 type CompletionRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// Most tools trigger completion request automatically without explicitly requesting
@@ -2455,6 +2476,7 @@ type Hover = {
 type HoverRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
 } with
@@ -2529,13 +2551,14 @@ type SignatureHelp = {
   ///
   /// Since version 3.16.0 the `SignatureInformation` itself provides a
   /// `activeParameter` property and it should be used instead of this one.
-  ActiveParameter: uint32 option
+  ActiveParameter: uint32 option option
 }
 
 /// Registration options for a {@link SignatureHelpRequest}.
 type SignatureHelpRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// List of characters that trigger signature help automatically.
@@ -2600,6 +2623,7 @@ type DefinitionParams = {
 type DefinitionRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
 } with
@@ -2647,6 +2671,7 @@ type ReferenceParams = {
 type ReferenceRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
 } with
@@ -2703,6 +2728,7 @@ type DocumentHighlight = {
 type DocumentHighlightRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
 } with
@@ -2819,6 +2845,7 @@ type DocumentSymbol = {
 type DocumentSymbolRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// A human-readable string that is shown when multiple outlines trees
@@ -2943,6 +2970,7 @@ type CodeAction = {
 type CodeActionRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// CodeActionKinds that this server may return.
@@ -3138,6 +3166,7 @@ type CodeLens = {
 type CodeLensRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// Code lens has a resolve provider as well.
@@ -3200,6 +3229,7 @@ type DocumentLink = {
 type DocumentLinkRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// Document links have a resolve provider as well.
@@ -3236,6 +3266,7 @@ type DocumentFormattingParams = {
 type DocumentFormattingRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
 } with
@@ -3270,6 +3301,7 @@ type DocumentRangeFormattingParams = {
 type DocumentRangeFormattingRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// Whether the server supports formatting multiple ranges at once.
@@ -3331,6 +3363,7 @@ type DocumentOnTypeFormattingParams = {
 type DocumentOnTypeFormattingRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   /// A character on which formatting should be triggered, like `{`.
   FirstTriggerCharacter: string
@@ -3377,6 +3410,7 @@ type RenameParams = {
 type RenameRegistrationOptions = {
   /// A document selector to identify the scope of the registration. If set to null
   /// the document selector provided on the client side will be used.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   DocumentSelector: DocumentSelector option
   WorkDoneProgress: bool option
   /// Renames should be checked and tested before being executed.
@@ -4417,6 +4451,7 @@ type _InitializeParams = {
   ///
   /// Is `null` if the process has not been started by another process.
   /// If the parent process is not alive then the server should exit.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   ProcessId: int32 option
   /// Information about the client
   ///
@@ -4435,12 +4470,13 @@ type _InitializeParams = {
   /// if no folder is open.
   ///
   /// @deprecated in favour of rootUri.
-  RootPath: string option
+  RootPath: string option option
   /// The rootUri of the workspace. Is null if no
   /// folder is open. If both `rootPath` and `rootUri` are set
   /// `rootUri` wins.
   ///
   /// @deprecated in favour of workspaceFolders.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   RootUri: DocumentUri option
   /// The capabilities provided by the client (editor or tool)
   Capabilities: ClientCapabilities
@@ -4500,7 +4536,7 @@ type WorkspaceFoldersInitializeParams = {
   /// configured.
   ///
   /// @since 3.6.0
-  WorkspaceFolders: WorkspaceFolder[] option
+  WorkspaceFolders: WorkspaceFolder[] option option
 } with
 
   interface IWorkspaceFoldersInitializeParams with
@@ -4967,7 +5003,7 @@ type SignatureInformation = {
   /// `SignatureHelp.activeParameter`.
   ///
   /// @since 3.16.0
-  ActiveParameter: uint32 option
+  ActiveParameter: uint32 option option
 }
 
 /// Server Capabilities for a {@link SignatureHelpRequest}.
@@ -5369,6 +5405,7 @@ type OptionalVersionedTextDocumentIdentifier = {
   /// (the server has not received an open notification before) the server can send
   /// `null` to indicate that the version is unknown and the content on disk is the
   /// truth (as specified with document content ownership).
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   Version: int32 option
 } with
 
@@ -5541,6 +5578,7 @@ type WorkspaceFullDocumentDiagnosticReport = {
   Uri: DocumentUri
   /// The version number for which the diagnostics are reported.
   /// If the document is not marked as open `null` can be provided.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   Version: int32 option
 } with
 
@@ -5571,6 +5609,7 @@ type WorkspaceUnchangedDocumentDiagnosticReport = {
   Uri: DocumentUri
   /// The version number for which the diagnostics are reported.
   /// If the document is not marked as open `null` can be provided.
+  [<JsonIgnore(Condition = JsonIgnoreCondition.Never)>]
   Version: int32 option
 } with
 

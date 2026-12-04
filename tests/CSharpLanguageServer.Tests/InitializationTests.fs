@@ -337,11 +337,13 @@ let testMultiTargetWorkspace () =
 
         { initParams with
             WorkspaceFolders =
-                Some
-                    [| { Name = "folder0"
-                         Uri = rootUri + "/folder0" }
-                       { Name = "folder1"
-                         Uri = rootUri + "/folder1" } |] }
+                Some(
+                    Some
+                        [| { Name = "folder0"
+                             Uri = rootUri + "/folder0" }
+                           { Name = "folder1"
+                             Uri = rootUri + "/folder1" } |]
+                ) }
 
     use client =
         activateFixtureExt
@@ -726,7 +728,7 @@ let testInitializeSucceedsWhenRootPathIsNotAValidUri () =
     // cross-platform.
     let setInvalidRootPath (initParams: InitializeParams) : InitializeParams =
         { initParams with
-            RootPath = Some "::invalid" }
+            RootPath = Some(Some "::invalid") }
 
     use client =
         activateFixtureExt "genericProject" defaultClientProfile emptyFixturePatch setInvalidRootPath

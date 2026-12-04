@@ -76,11 +76,11 @@ module LifeCycle =
 
             let workspaceFoldersFallbackUri: DocumentUri =
                 p.RootUri
-                |> Option.orElseWith (fun () -> p.RootPath |> Option.map (Uri >> string))
+                |> Option.orElseWith (fun () -> p.RootPath |> Option.flatten |> Option.map (Uri >> string))
                 |> Option.defaultWith (fun () -> Directory.GetCurrentDirectory() |> (Uri >> string))
 
             let workspaceFolders =
-                match p.WorkspaceFolders with
+                match p.WorkspaceFolders |> Option.flatten with
                 | Some wfs -> wfs |> List.ofArray
                 | None ->
                     [ { Uri = workspaceFoldersFallbackUri
