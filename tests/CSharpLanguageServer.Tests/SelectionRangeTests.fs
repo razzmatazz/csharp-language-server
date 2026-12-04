@@ -115,3 +115,63 @@ let ``textDocument/selectionRange parents strictly contain their children`` () =
 
     for position in [ (6u, 15u); (7u, 16u); (12u, 8u); (4u, 24u) ] do
         chainAt client doc position |> assertStrictlyNested
+
+[<Test>]
+let ``textDocument/selectionRange expands from element content through enclosing elements in .cshtml`` () =
+    use client = rentFixture "razorProject"
+    use doc = client.Open "Project/Views/Home/HtmlMarkup.cshtml"
+
+    // `        <li>one</li>` — cursor on `one`
+    let chain = chainAt client doc (3u, 13u)
+
+    assertExpandsThrough
+        [ (3u, 12u), (3u, 15u) // one
+          (3u, 8u), (3u, 20u) // <li>one</li>
+          (2u, 4u), (4u, 9u) // <ul>...</ul>
+          (1u, 0u), (6u, 6u) ] // <div class="box">...</div>
+        chain
+
+[<Test>]
+let ``textDocument/selectionRange expands from an attribute value through its tag in .cshtml`` () =
+    use client = rentFixture "razorProject"
+    use doc = client.Open "Project/Views/Home/HtmlMarkup.cshtml"
+
+    // `<div class="box">` — cursor on `box`
+    let chain = chainAt client doc (1u, 13u)
+
+    assertExpandsThrough
+        [ (1u, 12u), (1u, 15u) // box
+          (1u, 5u), (1u, 16u) // class="box"
+          (1u, 0u), (1u, 17u) // <div class="box">
+          (1u, 0u), (6u, 6u) ] // <div class="box">...</div>
+        chain
+
+[<Test>]
+let ``textDocument/selectionRange expands C# in a code block through the block in .cshtml`` () =
+    use client = rentFixture "razorProject"
+    use doc = client.Open "Project/Views/Home/HtmlMarkup.cshtml"
+
+    // `    var x = 1;` inside `@{ ... }` — cursor on `x`
+    let chain = chainAt client doc (8u, 8u)
+
+    Assert.That(chain |> List.head, Is.EqualTo(((8u, 8u), (8u, 9u)): R), "innermost range is the identifier")
+
+    assertExpandsThrough
+        [ (8u, 8u), (8u, 9u) // x
+          (8u, 8u), (8u, 13u) // x = 1
+          (8u, 4u), (8u, 13u) // var x = 1
+          (8u, 4u), (8u, 14u) // var x = 1;
+          (7u, 0u), (9u, 1u) ] // @{ ... }
+        chain
+
+[<Test>]
+let ``textDocument/selectionRange parents strictly contain their children in .cshtml`` () =
+    use client = rentFixture "razorProject"
+    use doc = client.Open "Project/Views/Home/HtmlMarkup.cshtml"
+
+    let positions = [ (1u, 13u); (3u, 13u); (5u, 12u); (8u, 8u); (10u, 6u) ]
+
+    Assert.That(selectionRangesAt client doc positions |> Option.map Array.length, Is.EqualTo(Some positions.Length))
+
+    for position in positions do
+        chainAt client doc position |> assertStrictlyNested
