@@ -166,6 +166,15 @@ let testServerRegistersCapabilitiesWithTheClient () =
         )
     )
 
+    Assert.That(
+        serverCaps.SelectionRangeProvider,
+        Is.EqualTo(
+            true
+            |> U3<bool, SelectionRangeOptions, SelectionRangeRegistrationOptions>.C1
+            |> Some
+        )
+    )
+
     Assert.That(client.ServerDidRespondTo "initialize", Is.True)
     Assert.That(client.ClientDidSendNotification "initialized", Is.True)
 
