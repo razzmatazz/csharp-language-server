@@ -178,6 +178,11 @@ let ``csharp/metadata returns source text for a generated document`` () =
         sprintf "expected generated source to contain 'public static class Hello', got:\n%s" metadata.Value.Source
     )
 
+    let content: TextDocumentContentResult =
+        client.Request("workspace/textDocumentContent", { Uri = generatedUri })
+
+    Assert.That(content.Text, Is.EqualTo(metadata.Value.Source))
+
 [<Test>]
 let ``go-to-definition on generated symbol works without obj directory`` () =
     // The generator DLL itself is pre-built (so Roslyn loads the analyzer), but the

@@ -56,6 +56,7 @@ let getDynamicRegistrations (config: CSharpConfiguration) (clientCapabilities: C
       TextDocumentSync.didCloseRegistration
       TextDocumentSync.willSaveRegistration
       TextDocumentSync.willSaveWaitUntilRegistration
+      TextDocumentContent.registration
       TypeDefinition.registration
       TypeHierarchy.registration
       Workspace.didChangeWatchedFilesRegistration
@@ -176,6 +177,7 @@ let configureRpcTransport
         |> Map.add "initialize" (callHandler ReadWrite (LifeCycle.handleInitialize getServerCapabilities))
         |> Map.add "codeAction/resolve" (callHandler ReadOnly CodeAction.resolve)
         |> Map.add "csharp/metadata" (callHandler ReadOnly CSharpMetadata.handle)
+        |> Map.add "workspace/textDocumentContent" (callHandler ReadOnly TextDocumentContent.handle)
         |> Map.add "textDocument/codeAction" (callHandler ReadOnly CodeAction.handle)
         |> Map.add "textDocument/completion" (callHandler ReadOnly Completion.handle)
         |> Map.add

@@ -23,13 +23,13 @@ open CSharpLanguageServer.Lsp.WorkspaceFolder
 module Workspace =
     let private logger = Logging.getLoggerByName "Workspace"
 
-    let provider (_cc: ClientCapabilities) : WorkspaceOptions option =
+    let provider (cc: ClientCapabilities) : WorkspaceOptions option =
         { WorkspaceFolders =
             Some
                 { Supported = Some true
                   ChangeNotifications = U2.C2 true |> Some }
           FileOperations = None
-          TextDocumentContent = None }
+          TextDocumentContent = TextDocumentContent.provider cc }
         |> Some
 
     let dynamicRegistrationForDidChangeWatchedFiles (cc: ClientCapabilities) =

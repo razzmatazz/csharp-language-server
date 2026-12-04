@@ -9,8 +9,9 @@ symbol that lives outside the user's own source files returns a virtual
 | Decompiled assembly symbol | `csharp:/<project.csproj>/decompiled/<Symbol>.cs` |
 | Source-generated file | `csharp:/<project.csproj>/generated/<HintName>` |
 
-The URI can be passed to the custom `csharp/metadata` LSP request to retrieve
-the source text.
+Clients fetch the source text for such a URI with LSP 3.18's
+`workspace/textDocumentContent` request, or with the custom `csharp/metadata`
+request for clients without 3.18 support.
 
 ## Enabling the feature
 
@@ -21,6 +22,18 @@ Any one of the following is sufficient:
 - Pass `--features metadata-uris` on the command line
 - Set the `experimental.csharp.metadataUris` client capability to `true` during
   LSP initialization
+
+## `workspace/textDocumentContent` request (LSP 3.18)
+
+When the client sends the `workspace.textDocumentContent` client capability, the
+server advertises `workspace.textDocumentContent = { "schemes": ["csharp"] }`
+(or registers it dynamically if the client asks for that). The request takes
+`{ "uri": "csharp:/..." }` and returns `{ "text": "..." }`. A URI with no
+content fails with an `InvalidParams` error. Clients should treat the document
+as read-only.
+
+This only serves `csharp:/` URIs: the server still returns them only when the
+`metadataUris` feature is enabled (see above).
 
 ## `csharp/metadata` request
 

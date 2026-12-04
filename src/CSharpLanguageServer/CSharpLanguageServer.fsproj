@@ -45,6 +45,7 @@
     <Compile Include="Runtime/DebugInfo.fs" />
     <Compile Include="Runtime/PushDiagnostics.fs" />
     <Compile Include="Runtime/ServerStateLoop.fs" />
+    <Compile Include="Handlers/TextDocumentContent.fs" />
     <Compile Include="Handlers/CSharpMetadata.fs" />
     <Compile Include="Handlers/CallHierarchy.fs" />
     <Compile Include="Handlers/CodeAction.fs" />

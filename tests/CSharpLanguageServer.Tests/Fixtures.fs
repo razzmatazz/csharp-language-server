@@ -163,6 +163,7 @@ let private readOnlyRequestMethods =
           "textDocument/colorPresentation"
           "textDocument/linkedEditingRange"
           "csharp/metadata"
+          "workspace/textDocumentContent"
           // `rename` only computes a `WorkspaceEdit` description; the server never applies
           // it (that would require a separate `workspace/applyEdit` round trip, which
           // pooled fixtures can't reach — only `PooledLspTestClient.Request` is exposed,
