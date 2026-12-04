@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Move refactorings, such as move type to file, have the `refactor.move` code action kind
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/447
 * Decompiled and source-generated `csharp:/` documents can be fetched with LSP 3.18 `workspace/textDocumentContent`, for clients that support it
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/444
 * Expand and shrink selection by syntax (`textDocument/selectionRange`) in C# and `.cshtml` files
