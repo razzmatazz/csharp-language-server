@@ -175,3 +175,22 @@ let ``textDocument/selectionRange parents strictly contain their children in .cs
 
     for position in positions do
         chainAt client doc position |> assertStrictlyNested
+
+[<Test>]
+let ``textDocument/selectionRange expands a Razor expression through the enclosing element in .cshtml`` () =
+    use client = rentFixture "razorProject"
+    use doc = client.Open "Project/Views/Home/SelectionRange.cshtml"
+
+    // `<p>@Model.Output</p>` — cursor on `Output`
+    let chain = chainAt client doc (1u, 12u)
+
+    Assert.That(chain |> List.head, Is.EqualTo(((1u, 10u), (1u, 16u)): R), "innermost range is the identifier")
+
+    assertExpandsThrough
+        [ (1u, 10u), (1u, 16u) // Output
+          (1u, 4u), (1u, 16u) // Model.Output
+          (1u, 3u), (1u, 16u) // @Model.Output
+          (1u, 0u), (1u, 20u) ] // <p>@Model.Output</p>
+        chain
+
+    assertStrictlyNested chain
