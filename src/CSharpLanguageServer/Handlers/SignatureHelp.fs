@@ -27,7 +27,7 @@ module SignatureInformation =
             |> Array.ofSeq
 
         let documentation =
-            { Kind = MarkupKind.Markdown
+            { MarkupContent.Kind = MarkupKind.Markdown
               Value = DocumentationUtil.markdownDocForSymbol compilation m }
             |> U2.C2
 

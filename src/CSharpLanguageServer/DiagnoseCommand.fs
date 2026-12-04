@@ -40,6 +40,8 @@ module Diagnostics =
             member _.WorkspaceSemanticTokensRefresh() = async { return LspResult.Ok() }
             member _.WindowShowDocument(_: ShowDocumentParams) = async { return LspResult.Ok { Success = false } }
             member _.WorkspaceInlineValueRefresh() = async { return LspResult.Ok() }
+            member _.WorkspaceFoldingRangeRefresh() = async { return LspResult.Ok() }
+            member _.WorkspaceTextDocumentContentRefresh(_) = async { return LspResult.Ok() }
             member _.WorkspaceInlayHintRefresh() = async { return LspResult.Ok() }
             member _.WorkspaceDiagnosticRefresh() = async { return LspResult.Ok() }
             member _.ClientRegisterCapability(_: RegistrationParams) = async { return LspResult.Ok() }

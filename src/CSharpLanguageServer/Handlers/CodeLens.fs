@@ -198,7 +198,8 @@ module CodeLens =
                 let command =
                     { Title = title
                       Command = "textDocument/references"
-                      Arguments = Some [| arg |> serialize |] }
+                      Arguments = Some [| arg |> serialize |]
+                      Tooltip = None }
 
                 return { p with Command = Some command } |> LspResult.success, LspWorkspaceUpdate.Empty
 

@@ -881,14 +881,14 @@ module GenerateTypes =
         """
 URI's are transferred as strings. The URI's format is defined in https://tools.ietf.org/html/rfc3986
 
-See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#uri
+See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#uri
 """
 
       let regexpDocs =
         """
 Regular expressions are transferred as strings.
 
-See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#regExp
+See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#regExp
 """
 
       printfn "Generating Types"

@@ -579,6 +579,21 @@ type ErasedUnionConverter<'T>(options: JsonSerializerOptions) =
       with :? JsonException ->
         None
 
+    // Nested erased union, e.g. DocumentSelector's U2<TextDocumentFilter, NotebookCellTextDocumentFilter>
+    // where TextDocumentFilter is itself a U3 since LSP 3.18: let its own converter pick the case.
+    let tryReadNestedUnion (json: JsonElement) (targetType: Type) =
+      let isErasedUnion =
+        FSharpType.IsUnion targetType
+        && targetType.GetCustomAttributes(typedefof<ErasedUnionAttribute>, false).Length > 0
+
+      if not isErasedUnion then
+        None
+      else
+        try
+          JsonSerializer.Deserialize(json, targetType, opts) |> Some
+        with _ ->
+          None
+
     let tryMakeUnionCase tryReadValue (json: JsonElement) (case: CaseInfo) =
       match case.Fields with
       | [| field |] ->
@@ -610,6 +625,10 @@ type ErasedUnionConverter<'T>(options: JsonSerializerOptions) =
       |> Option.orElseWith (fun () ->
         union.Cases
         |> Array.tryPick (tryMakeUnionCase tryReadAllMatchingFields json)
+      )
+      |> Option.orElseWith (fun () ->
+        union.Cases
+        |> Array.tryPick (tryMakeUnionCase tryReadNestedUnion json)
       )
 
     match c with

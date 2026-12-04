@@ -53,7 +53,7 @@ module Hover =
 
         return
             { Contents =
-                { Kind = MarkupKind.Markdown
+                { MarkupContent.Kind = MarkupKind.Markdown
                   Value = content }
                 |> U3.C1
               Range = range }
@@ -86,7 +86,7 @@ module Hover =
                 return
                     Some
                         { Contents =
-                            { Kind = MarkupKind.Markdown
+                            { MarkupContent.Kind = MarkupKind.Markdown
                               Value = content }
                             |> U3.C1
                           Range = Some(Range.fromTextSpan text.Lines span) }
@@ -130,7 +130,7 @@ module Hover =
                         |> String.concat "\n\n"
 
                     { Contents =
-                        { Kind = MarkupKind.Markdown
+                        { MarkupContent.Kind = MarkupKind.Markdown
                           Value = content }
                         |> U3.C1
                       Range = Some(Range.fromTextSpan text.Lines span) })

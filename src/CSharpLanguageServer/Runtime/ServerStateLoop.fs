@@ -52,7 +52,7 @@ type ServerEvent =
     | PushDiagnosticsDocumentDiagnosticsResolution of Result<(string * int option * Diagnostic array), Exception>
     | PushDiagnosticsProcessPendingDocuments
     | ConfigurationChange of CSharpConfiguration
-    | TraceLevelChange of TraceValues
+    | TraceLevelChange of TraceValue
     | WorkspaceSolutionLoadCompleted of WorkspaceFolderSolutionLoadResult
     | WorkspaceFolderUpdates of string * LspWorkspaceFolderUpdateFn list
     | WorkspaceReloadRequested of TimeSpan
@@ -62,7 +62,7 @@ type ServerState =
     { Config: CSharpConfiguration
       LspClient: ILspClient option
       ClientCapabilities: ClientCapabilities
-      TraceLevel: TraceValues
+      TraceLevel: TraceValue
       Workspace: LspWorkspace
       RequestQueue: RequestQueue
       PushDiagnostics: PushDiagnosticsState
@@ -76,7 +76,7 @@ type ServerState =
         { Config = CSharpConfiguration.Default
           LspClient = None
           ClientCapabilities = emptyClientCapabilities
-          TraceLevel = TraceValues.Off
+          TraceLevel = TraceValue.Off
           Workspace = LspWorkspace.Empty
           RequestQueue = RequestQueue.Empty
           PushDiagnostics = PushDiagnosticsState.Empty

@@ -61,7 +61,8 @@ let testServerRegistersCapabilitiesWithTheClient () =
                 Some
                     { Supported = Some true
                       ChangeNotifications = U2.C2 true |> Some }
-              FileOperations = None }
+              FileOperations = None
+              TextDocumentContent = None }
             |> Some
         )
     )
@@ -84,14 +85,18 @@ let testServerRegistersCapabilitiesWithTheClient () =
     Assert.That(serverCaps.InlineValueProvider, Is.EqualTo(null))
 
     let expectedDocumentSelector =
-        [| U2.C1
-               { Language = Some "csharp"
-                 Scheme = Some "file"
-                 Pattern = Some "**/*.cs" }
-           U2.C1
-               { Language = Some "razor"
-                 Scheme = Some "file"
-                 Pattern = Some "**/*.cshtml" } |]
+        [| U2.C1(
+               U3.C1
+                   { TextDocumentFilterLanguage.Language = "csharp"
+                     Scheme = Some "file"
+                     Pattern = Some(U2.C1 "**/*.cs") }
+           )
+           U2.C1(
+               U3.C1
+                   { TextDocumentFilterLanguage.Language = "razor"
+                     Scheme = Some "file"
+                     Pattern = Some(U2.C1 "**/*.cshtml") }
+           ) |]
 
     Assert.That(
         serverCaps.DiagnosticProvider,
@@ -126,7 +131,8 @@ let testServerRegistersCapabilitiesWithTheClient () =
         Is.EqualTo(
             { WorkDoneProgress = None
               CodeActionKinds = None
-              ResolveProvider = Some true }
+              ResolveProvider = Some true
+              Documentation = None }
             |> U2<bool, CodeActionOptions>.C2
             |> Some
         )
@@ -254,7 +260,7 @@ let testPlatformSpecificTfmDoesNotBreakSiblingProjects () =
             report.Items
             |> Array.filter (fun d -> d.Severity = Some DiagnosticSeverity.Error)
 
-        let errorsStr = errors |> Array.map _.Message |> String.concat "; "
+        let errorsStr = errors |> Array.map _.MessageText |> String.concat "; "
 
         Assert.That(errors.Length, Is.EqualTo(0), $"expected no errors on Project/Class.cs, got: {errorsStr}")
     | _ -> failwith "U2.C1 (full report) was expected"
@@ -416,8 +422,13 @@ let testClientRegisterCapabilityIsNotSentWhenNoDynamicRegistrationsAreRequested 
 [<Test>]
 let testDynamicRegistrationsUsePulledWorkspaceConfiguration () =
     let diagnosticCapability: DiagnosticClientCapabilities =
-        { DynamicRegistration = Some true
-          RelatedDocumentSupport = None }
+        { RelatedInformation = None
+          TagSupport = None
+          CodeDescriptionSupport = None
+          DataSupport = None
+          DynamicRegistration = Some true
+          RelatedDocumentSupport = None
+          MarkupMessageSupport = None }
 
     let clientCaps =
         { defaultClientCapabilities with

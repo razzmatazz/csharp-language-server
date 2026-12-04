@@ -35,7 +35,7 @@ let testReadyToReconfiguringToConfiguredPhaseTransition () =
 
     // SolutionA has a "hello_A" diagnostic
     let diagsA0 = getWorkspaceDiagnosticsForUri client projectAUri
-    Assert.That(diagsA0 |> List.exists (fun d -> d.Message.Contains "hello_A"), Is.True)
+    Assert.That(diagsA0 |> List.exists (fun d -> d.MessageText.Contains "hello_A"), Is.True)
 
     // Switch to SolutionB
     client.Notify(
@@ -60,7 +60,7 @@ let testReadyToReconfiguringToConfiguredPhaseTransition () =
 
     // SolutionB has a "42_B" diagnostic; ProjectA has none
     let diagsB = getWorkspaceDiagnosticsForUri client projectBUri
-    Assert.That(diagsB |> List.exists (fun d -> d.Message.Contains "42_B"), Is.True)
+    Assert.That(diagsB |> List.exists (fun d -> d.MessageText.Contains "42_B"), Is.True)
 
     let diagsA1 = getWorkspaceDiagnosticsForUri client projectAUri
     Assert.That(diagsA1.Length, Is.EqualTo(0))
@@ -91,7 +91,7 @@ let testDidChangeConfigurationAloneTriggersSolutionReload () =
 
     // SolutionA has a "hello_A" diagnostic
     let diagsA0 = getWorkspaceDiagnosticsForUri client projectAUri
-    Assert.That(diagsA0 |> List.exists (fun d -> d.Message.Contains "hello_A"), Is.True)
+    Assert.That(diagsA0 |> List.exists (fun d -> d.MessageText.Contains "hello_A"), Is.True)
 
     // Switch to SolutionB via didChangeConfiguration ONLY — no didChangeWorkspaceFolders
     client.Notify(
@@ -109,7 +109,7 @@ let testDidChangeConfigurationAloneTriggersSolutionReload () =
 
     // SolutionB has a "42_B" diagnostic; ProjectA has none
     let diagsB = getWorkspaceDiagnosticsForUri client projectBUri
-    Assert.That(diagsB |> List.exists (fun d -> d.Message.Contains "42_B"), Is.True)
+    Assert.That(diagsB |> List.exists (fun d -> d.MessageText.Contains "42_B"), Is.True)
 
     let diagsA1 = getWorkspaceDiagnosticsForUri client projectAUri
     Assert.That(diagsA1.Length, Is.EqualTo(0))

@@ -51,11 +51,11 @@ module Rename =
 
                 let! docChanges = updatedDoc.GetTextChangesAsync(originalDoc, ct) |> Async.AwaitTask
 
-                let diffEdits: U2<TextEdit, AnnotatedTextEdit> array =
+                let diffEdits: U3<TextEdit, AnnotatedTextEdit, SnippetTextEdit> array =
                     docChanges
                     |> Seq.sortBy (fun c -> c.Span.Start)
                     |> Seq.map (TextEdit.fromTextChange originalDocText.Lines)
-                    |> Seq.map U2.C1
+                    |> Seq.map U3.C1
                     |> Array.ofSeq
 
                 let uri = workspaceFolderPathToUri originalDoc.FilePath wf

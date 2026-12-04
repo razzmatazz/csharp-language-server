@@ -227,7 +227,7 @@ module Diagnostic =
               Code = Some(U2.C2 diagnostic.Id)
               CodeDescription = diagnosticCodeUrl |> Option.map (fun x -> { Href = x |> URI })
               Source = Some "lsp"
-              Message = diagnostic.GetMessage()
+              Message = U2.C1(diagnostic.GetMessage())
               RelatedInformation = None
               // TODO: Convert diagnostic.Descriptor.CustomTags to Tags
               Tags = None

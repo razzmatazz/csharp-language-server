@@ -176,7 +176,8 @@ module CodeAction =
           Command = None
           Data = None
           IsPreferred = caIsPreferred
-          Disabled = None }
+          Disabled = None
+          Tags = None }
 
     let lspDocChangesFromSolutionDiff
         (ct: CancellationToken)
@@ -236,7 +237,7 @@ module CodeAction =
 
                     docTextEdits.Add(
                         { TextDocument = textEditDocument
-                          Edits = [| U2.C1 edit |] }
+                          Edits = [| U3.C1 edit |] }
                     )
                 | None -> ()
 
@@ -252,11 +253,11 @@ module CodeAction =
                     let! originalDocText = originalDoc.GetTextAsync(ct) |> Async.AwaitTask
                     let! docChanges = updatedDoc.GetTextChangesAsync(originalDoc, ct) |> Async.AwaitTask
 
-                    let diffEdits: U2<TextEdit, AnnotatedTextEdit> array =
+                    let diffEdits: U3<TextEdit, AnnotatedTextEdit, SnippetTextEdit> array =
                         docChanges
                         |> Seq.sortBy (fun c -> c.Span.Start)
                         |> Seq.map (TextEdit.fromTextChange originalDocText.Lines)
-                        |> Seq.map U2.C1
+                        |> Seq.map U3.C1
                         |> Array.ofSeq
 
                     let originalDocUri = workspaceFolderPathToUri originalDoc.FilePath wf
@@ -309,7 +310,8 @@ module CodeAction =
                           Command = None
                           Data = None
                           IsPreferred = caIsPreferred
-                          Disabled = None }
+                          Disabled = None
+                          Tags = None }
         }
 
     let private dynamicRegistration (cc: ClientCapabilities) =
@@ -329,7 +331,8 @@ module CodeAction =
         | false, Some _ ->
             { CodeActionKinds = None
               ResolveProvider = Some true
-              WorkDoneProgress = None }
+              WorkDoneProgress = None
+              Documentation = None }
             |> U2.C2
             |> Some
         | false, None -> true |> U2.C1 |> Some
@@ -342,6 +345,7 @@ module CodeAction =
                 { CodeActionKinds = None
                   ResolveProvider = Some true
                   WorkDoneProgress = None
+                  Documentation = None
                   DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some }
 
             Some

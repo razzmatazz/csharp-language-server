@@ -20,8 +20,13 @@ let private pullDiagnosticsClientProfile =
                         { defaultClientCapabilities.TextDocument.Value with
                             Diagnostic =
                                 Some
-                                    { DynamicRegistration = Some true
-                                      RelatedDocumentSupport = None } }
+                                    { RelatedInformation = None
+                                      TagSupport = None
+                                      CodeDescriptionSupport = None
+                                      DataSupport = None
+                                      DynamicRegistration = Some true
+                                      RelatedDocumentSupport = None
+                                      MarkupMessageSupport = None } }
                 Workspace =
                     Some
                         { defaultClientCapabilities.Workspace.Value with

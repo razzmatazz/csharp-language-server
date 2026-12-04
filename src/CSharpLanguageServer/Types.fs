@@ -108,6 +108,8 @@ type DisconnectedLspClient() =
         member _.WorkspaceSemanticTokensRefresh() = die ()
         member _.WindowShowDocument(_) = die ()
         member _.WorkspaceInlineValueRefresh() = die ()
+        member _.WorkspaceFoldingRangeRefresh() = die ()
+        member _.WorkspaceTextDocumentContentRefresh(_) = die ()
         member _.WorkspaceInlayHintRefresh() = die ()
         member _.ClientRegisterCapability(_) = die ()
         member _.ClientUnregisterCapability(_) = die ()
@@ -117,14 +119,16 @@ type DisconnectedLspClient() =
         member _.WorkspaceDiagnosticRefresh() = die ()
 
 let csharpDocumentFilter: TextDocumentFilter =
-    { Language = Some "csharp"
+    { TextDocumentFilterLanguage.Language = "csharp"
       Scheme = Some "file"
-      Pattern = Some "**/*.cs" }
+      Pattern = Some(U2.C1 "**/*.cs") }
+    |> U3.C1
 
 let razorCsharpDocumentFilter: TextDocumentFilter =
-    { Language = Some "razor"
+    { TextDocumentFilterLanguage.Language = "razor"
       Scheme = Some "file"
-      Pattern = Some "**/*.cshtml" }
+      Pattern = Some(U2.C1 "**/*.cshtml") }
+    |> U3.C1
 
 let documentSelectorForCSharpDocuments: DocumentSelector =
     [| csharpDocumentFilter |> U2.C1 |]

@@ -49,7 +49,7 @@ let private documentErrorCodes (client: LspTestClient) (filename: string) : stri
             match d.Code with
             | Some(U2.C2 code) -> code
             | Some(U2.C1 code) -> string code
-            | None -> d.Message)
+            | None -> d.MessageText)
         |> List.ofArray
     | _ -> failwith "U2.C1 (full report) was expected"
 

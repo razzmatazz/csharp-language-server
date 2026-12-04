@@ -34,7 +34,8 @@ module DocumentRangeFormatting =
         | true ->
             let registerOptions: DocumentRangeFormattingRegistrationOptions =
                 { DocumentSelector = documentSelectorForCSharpDocuments |> Some
-                  WorkDoneProgress = None }
+                  WorkDoneProgress = None
+                  RangesSupport = None }
 
             Some
                 { Id = Guid.NewGuid() |> string

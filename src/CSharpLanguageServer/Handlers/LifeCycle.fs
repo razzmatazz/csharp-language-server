@@ -31,7 +31,7 @@ module LifeCycle =
             // Set trace level immediately so logging during initialization is forwarded
             // via $/logTrace (and console stderr is suppressed). The Emit also updates
             // ServerState when the buffered event replays after this handler returns.
-            let initialTraceLevel = p.Trace |> Option.defaultValue TraceValues.Off
+            let initialTraceLevel = p.Trace |> Option.defaultValue TraceValue.Off
             Logging.setLspTraceLevel initialTraceLevel
 
             let windowShowMessage m =

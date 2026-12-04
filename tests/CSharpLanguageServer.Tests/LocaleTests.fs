@@ -21,7 +21,7 @@ let private getMissingNamespaceDiagnosticMessage (client: LspTestClient) (classF
         client.Request("textDocument/diagnostic", diagnosticParams)
 
     match report with
-    | Some(U2.C1 report) when report.Items.Length = 3 -> report.Items.[2].Message
+    | Some(U2.C1 report) when report.Items.Length = 3 -> report.Items.[2].MessageText
     | Some(U2.C1 report) -> failwithf "Expected 3 diagnostics but got %d" report.Items.Length
     | _ -> failwith "Expected a full DocumentDiagnosticReport"
 
