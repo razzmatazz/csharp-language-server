@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Format several ranges in one request with LSP 3.18 `textDocument/rangesFormatting`, for clients that support it
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/448
 * Move refactorings, such as move type to file, have the `refactor.move` code action kind
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/447
 * Signature help highlights the parameter of the last argument instead of the first, and highlights none past the last parameter for clients that support it
