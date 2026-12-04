@@ -43,9 +43,9 @@ let ``textDocument/rangesFormatting formats only the given ranges`` () =
 {
     void M()
     {
-int a=1;
-int b=2;
-int c=3;
+        int a=1;
+        int b=2;
+        int c=3;
     }
 }
 """
@@ -57,9 +57,9 @@ int c=3;
             { TextDocument = { Uri = classFile.Uri }
               Ranges =
                 [| { Start = { Line = 4u; Character = 0u }
-                     End = { Line = 4u; Character = 8u } }
+                     End = { Line = 4u; Character = 16u } }
                    { Start = { Line = 6u; Character = 0u }
-                     End = { Line = 6u; Character = 8u } } |]
+                     End = { Line = 6u; Character = 16u } } |]
               Options =
                 { TabSize = 4u
                   InsertSpaces = true
@@ -75,7 +75,7 @@ int c=3;
     void M()
     {
         int a = 1;
-int b=2;
+        int b=2;
         int c = 3;
     }
 }
