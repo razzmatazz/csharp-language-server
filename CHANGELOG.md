@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Signature help highlights the parameter of the last argument instead of the first, and highlights none past the last parameter for clients that support it
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/446
 * Edits and workspace diagnostic reports for documents with no version send `"version": null`, as the protocol requires, instead of leaving it out
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/445
 * Decompiled and source-generated `csharp:/` documents can be fetched with LSP 3.18 `workspace/textDocumentContent`, for clients that support it
