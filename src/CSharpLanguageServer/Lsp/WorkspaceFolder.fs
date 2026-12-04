@@ -352,9 +352,12 @@ let workspaceFolderResolveSymbolLocation
     : Async<Location list * LspWorkspaceFolderUpdateFn list> =
     match l.IsInMetadata, l.IsInSource with
     | true, _ ->
-        match config.useMetadataUris |> Option.defaultValue false with
-        | true -> workspaceFolderSymbolLocationsInMetadata project symbol wf
-        | false -> async.Return([], [])
+        // a namespace has no type to decompile, so no document to show
+        let hasTypeToDecompile = symbol |> symbolGetContainingTypeOrThis |> isNull |> not
+
+        match config.useMetadataUris |> Option.defaultValue false, hasTypeToDecompile with
+        | true, true -> workspaceFolderSymbolLocationsInMetadata project symbol wf
+        | _ -> async.Return([], [])
 
     | false, true ->
         let locations: Location list =
