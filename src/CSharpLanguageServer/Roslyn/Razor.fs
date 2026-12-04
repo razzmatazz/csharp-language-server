@@ -846,3 +846,34 @@ let tryGetRazorGeneratedDocument (project: Project) (cshtmlPath: string) : Async
         hintName
         |> Option.bind (fun hintName -> generatedDocs |> Seq.tryFind (fun d -> d.HintName = hintName))
 }
+
+/// The spans of the Razor syntax nodes in `cshtmlPath` that `offset` is in (markup elements,
+/// tags, attributes, Razor comments and blocks), innermost first; `None` where the generator
+/// has no code document.
+let tryGetRazorSyntaxSpansAt (project: Project) (cshtmlPath: string) (offset: int) : Async<TextSpan list option> = async {
+    match! tryGetRazorCodeDocument project cshtmlPath with
+    | None -> return None
+    | Some codeDocument ->
+        let rec descend (node: obj) : TextSpan list =
+            // an attribute's span starts with the whitespace before its name
+            let span =
+                match node.GetType().Name with
+                | "MarkupAttributeBlockSyntax"
+                | "MarkupMinimizedAttributeBlockSyntax"
+                | "MarkupTagHelperAttributeSyntax"
+                | "MarkupMinimizedTagHelperAttributeSyntax" ->
+                    match tryGetChild "Name" node with
+                    | Some name -> TextSpan.FromBounds((nodeSpan name).Start, (nodeSpan node).End)
+                    | None -> nodeSpan node
+                | _ -> nodeSpan node
+
+            let inner =
+                childNodes node
+                |> Seq.tryFind (fun child -> (nodeSpan child).Contains offset)
+                |> Option.map descend
+                |> Option.defaultValue []
+
+            inner @ [ span ]
+
+        return codeDocument |> getRazorSyntaxRoot |> descend |> Some
+}
