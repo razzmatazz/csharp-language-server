@@ -64,8 +64,10 @@ Steps:
 - `Diagnostic.Message` is `U2.C1 <string>`. Tests read it via the `Diagnostic.MessageText`
   extension in `Tooling.fs`.
 - `LanguageKind` is generated as a plain `string` alias, so open values like `razor` still work.
-- `activeParameter` is still `uint32 option`: the generator drops `| null`, so `null` can't
-  be sent yet. The SignatureHelp follow-up needs a generator or type tweak.
+- `activeParameter` was first generated as `uint32 option`, because the generator dropped
+  `| null`. A follow-up fixed this: required nullable properties are now sent as `null`
+  when `None`, and optional nullable ones are `T option option`, so omitted, `null` and a
+  value are all distinct.
 
 ## 1 — `workspace/textDocumentContent` for `csharp:/` URIs (main goal)
 
@@ -140,3 +142,43 @@ From the 3.18.0 change log and the meta model diff.
 2. Step 1 (`textDocumentContent`). One PR, plus a CHANGELOG line.
 3. Small follow-ups, one PR each: `rangesFormatting`, `activeParameter = null`,
    `refactor.move`.
+
+**Done.** All three follow-ups have shipped, each with a CHANGELOG line:
+- `activeParameter` is set on the last argument and sent as `null` past the active
+  signature's last parameter, unless that parameter is `params`.
+- Move refactorings such as "Move type to file" use the `refactor.move` kind.
+- `textDocument/rangesFormatting` is advertised through `rangesSupport` when the client
+  sends `textDocument.rangeFormatting.rangesSupport`. `DocumentRangeFormatting.fs` formats
+  each range and merges the edits.
+
+## Still open
+
+None of these block the sync. They were left open on purpose.
+
+- **Turn `csharp:/` URIs on by default for 3.18 clients (step 1, item 3).** If a client
+  sends `workspace.textDocumentContent`, it can fetch `csharp:/` documents, so we could
+  stop writing decompiled and generated code to temp files for it. The downside: a client
+  that sends the capability but gives `csharp:` no special handling, or that depends on
+  the `file://` temp paths, would change behaviour without opting in. For now the URIs
+  stay opt-in via `metadata-uris` / `csharp.useMetadataUris`. Revisit once a few clients
+  are known to handle the scheme. Then it's a one-line default change.
+- **`workspace/textDocumentContent/refresh` for generated documents (step 1, item 4).**
+  When source-generator output changes, an open `csharp:/.../generated/...` buffer goes
+  stale until the client fetches it again. Fixing this means tracking which generated URIs
+  each client has fetched and sending `/refresh` for them after a recompile, the way
+  Roslyn's `SourceGeneratorRefreshQueue` does. This belongs with
+  `plans/source-generator-support.md`, not this sync.
+- **`workspace/foldingRange/refresh`.** Folding is syntax-only, so ranges don't go stale
+  for C#. It might matter for `.cshtml` before the Razor workspace has finished loading.
+  Do it only if someone sees stale folding there. It would mirror
+  `workspace/semanticTokens/refresh` in `Lsp/Client.fs`.
+- **CodeLens `resolveSupport.properties`.** We always defer `command` to
+  `codeLens/resolve`. A careful server would defer it only if the client lists `command`
+  among the properties it can resolve. No known client is affected. Pick it up next time
+  CodeLens is touched.
+- **`Command.tooltip`.** Code lens commands, such as the references count, could have a
+  tooltip. Trivial, but it only helps clients that show tooltips.
+
+Triaged as skip or check-only, and not tracked further: `CodeActionOptions.documentation`,
+`CodeAction.tags`, markup diagnostic messages, `CompletionList.applyKind`,
+`SnippetTextEdit`, `WorkspaceEditMetadata`, `textDocument/inlineCompletion`.
