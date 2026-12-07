@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Highlights, references, go to definition on a declaration, call and type hierarchy work inside decompiled `csharp:/` documents, and their outline no longer shows an internal path
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/450
 * Go to definition into assemblies and source-generated code returns `csharp:/` documents by default for clients that support LSP 3.18 `workspace/textDocumentContent`
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/449
 * Go to definition, hover and other navigation work inside decompiled and source-generated `csharp:/` documents
