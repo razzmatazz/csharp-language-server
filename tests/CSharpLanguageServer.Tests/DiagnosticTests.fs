@@ -1049,7 +1049,7 @@ let testWorkspaceDiagnosticsReturnUnchangedOnSecondPollForFileInTwoProjects () =
     // Shared/Shared.cs is compiled into both ProjectA and ProjectB.  Each project used to
     // report it with its own resultId; the client keeps one resultId per URI, so on every
     // poll the other project saw a resultId that wasn't its own and re-sent the file in full.
-    use client = rentFixture "multiProjectSharedFile"
+    use client = rentFixture "multiProjectDiagnosticCycle"
 
     let firstParams: WorkspaceDiagnosticParams =
         { WorkDoneToken = None
