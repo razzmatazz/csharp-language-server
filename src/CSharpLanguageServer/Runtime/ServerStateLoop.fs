@@ -419,11 +419,17 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
             cc.Experimental
             |> Option.bind (fun a -> tryGetNestedBool (boolPropPath.Split('.') |> List.ofArray) a.JsonElement)
 
+        // a client with LSP 3.18 `workspace/textDocumentContent` can fetch csharp:/ documents,
+        // so turn csharp:/ uris on for it unless they were set explicitly
+        let textDocumentContentSupported =
+            cc.Workspace |> Option.bind _.TextDocumentContent |> Option.isSome
+
         let newConfig =
             { state.Config with
                 useMetadataUris =
                     experimentalCapsBoolValue "csharp.metadataUris"
-                    |> Option.orElse state.Config.useMetadataUris }
+                    |> Option.orElse state.Config.useMetadataUris
+                    |> Option.orElse (if textDocumentContentSupported then Some true else None) }
 
         return
             { state with
