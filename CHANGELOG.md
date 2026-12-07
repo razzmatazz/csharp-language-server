@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Go to definition into assemblies and source-generated code returns `csharp:/` documents by default for clients that support LSP 3.18 `workspace/textDocumentContent`
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/449
 * Format several ranges in one request with LSP 3.18 `textDocument/rangesFormatting`, for clients that support it
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/448
 * Move refactorings, such as move type to file, have the `refactor.move` code action kind
