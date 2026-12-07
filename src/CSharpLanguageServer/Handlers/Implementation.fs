@@ -32,7 +32,7 @@ module Implementation =
         | false -> None
         | true ->
             let registerOptions: ImplementationRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   Id = None
                   WorkDoneProgress = None }
 

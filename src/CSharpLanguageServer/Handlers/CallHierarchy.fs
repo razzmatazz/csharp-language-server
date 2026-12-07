@@ -32,7 +32,7 @@ module CallHierarchy =
         | false -> None
         | true ->
             let registerOptions: CallHierarchyRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   Id = None
                   WorkDoneProgress = None }
 

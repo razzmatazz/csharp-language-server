@@ -35,7 +35,7 @@ module SelectionRange =
         | false -> None
         | true ->
             let registerOptions: SelectionRangeRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   WorkDoneProgress = None
                   Id = None }
 

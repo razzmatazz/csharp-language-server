@@ -36,7 +36,7 @@ module References =
         | false -> None
         | true ->
             let registerOptions: ReferenceRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   WorkDoneProgress = None }
 
             Some

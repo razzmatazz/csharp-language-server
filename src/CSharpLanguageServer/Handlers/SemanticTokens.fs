@@ -330,7 +330,7 @@ module SemanticTokens =
                   Full = Some(U2.C1 true)
                   Id = None
                   WorkDoneProgress = None
-                  DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some }
+                  DocumentSelector = documentSelectorForNavigableDocuments config |> Some }
 
             Some
                 { Id = Guid.NewGuid() |> string

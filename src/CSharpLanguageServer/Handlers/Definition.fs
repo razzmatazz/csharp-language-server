@@ -29,7 +29,7 @@ module Definition =
         | false -> None
         | true ->
             let registerOptions: DefinitionRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   WorkDoneProgress = None }
 
             Some

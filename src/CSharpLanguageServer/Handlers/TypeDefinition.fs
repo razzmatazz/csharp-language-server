@@ -30,7 +30,7 @@ module TypeDefinition =
         | false -> None
         | true ->
             let registerOptions: TypeDefinitionRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   Id = None
                   WorkDoneProgress = None }
 

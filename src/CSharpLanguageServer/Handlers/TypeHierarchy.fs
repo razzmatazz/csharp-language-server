@@ -38,7 +38,7 @@ module TypeHierarchy =
         | false -> None
         | true ->
             let registerOptions: TypeHierarchyRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   Id = None
                   WorkDoneProgress = None }
 

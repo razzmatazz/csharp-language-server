@@ -138,6 +138,20 @@ let documentSelectorForCSharpAndRazorDocuments (config: CSharpConfiguration) : D
     | true -> [| csharpDocumentFilter |> U2.C1; razorCsharpDocumentFilter |> U2.C1 |]
     | false -> [| csharpDocumentFilter |> U2.C1 |]
 
+/// Read-only decompiled and source-generated `csharp:/` documents.
+let csharpSchemeDocumentFilter: TextDocumentFilter =
+    { TextDocumentFilterLanguage.Language = "csharp"
+      Scheme = Some "csharp"
+      Pattern = None }
+    |> U3.C1
+
+/// Like `documentSelectorForCSharpAndRazorDocuments`, plus `csharp:/` documents when
+/// csharp:/ uris are on, for features that read a document but never edit it.
+let documentSelectorForNavigableDocuments (config: CSharpConfiguration) : DocumentSelector =
+    match config.useMetadataUris |> Option.defaultValue false with
+    | true -> Array.append (documentSelectorForCSharpAndRazorDocuments config) [| csharpSchemeDocumentFilter |> U2.C1 |]
+    | false -> documentSelectorForCSharpAndRazorDocuments config
+
 let emptyClientCapabilities: ClientCapabilities =
     { Workspace = None
       TextDocument = None
