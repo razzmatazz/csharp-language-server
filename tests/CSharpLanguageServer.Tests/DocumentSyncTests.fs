@@ -315,3 +315,54 @@ let testOpeningAndClosingNonExistingCshtmlFileRemovesItFromSolution () =
             diagnosticsWaitTimeout
             (fun () -> brokenCshtmlFileUri |> getWorkspaceDiagnosticsForUri client |> _.Length = 0)
             "Expected no diagnostic items for BrokenView.cshtml"
+
+[<Test>]
+let testDidOpenOfUnknownCSharpUriDoesNotAddItToTheSolution () =
+    // A fresh server has decompiled nothing yet, as after a restart with a decompiled
+    // `csharp:/` document still open in the editor.
+    use client = activateFixture "genericProject"
+
+    let csharpUriForSystemString =
+        client.SolutionDir
+        |> Uri
+        |> string
+        |> _.Substring("file:///".Length)
+        |> sprintf "csharp:/%s/Project/Project.csproj/decompiled/System.String.cs"
+
+    // `System.String` by name: the `string` keyword always binds to the core library type.
+    use classFile =
+        client.OpenWithText("Project/Class.cs", "class Class { System.String s; }")
+
+    // Requests wait for the solution to load: `didOpen` must arrive after that.
+    let documentSymbolParams: DocumentSymbolParams =
+        { TextDocument = { Uri = classFile.Uri }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let _: U2<SymbolInformation[], DocumentSymbol[]> option =
+        client.Request("textDocument/documentSymbol", documentSymbolParams)
+
+    let didOpenParams: DidOpenTextDocumentParams =
+        { TextDocument =
+            { Uri = csharpUriForSystemString
+              LanguageId = "csharp"
+              Version = 1
+              Text = "namespace System\n{\n    public sealed class String\n    {\n    }\n}\n" } }
+
+    client.Notify("textDocument/didOpen", didOpenParams)
+
+    // `String` in `System.String`
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 0u; Character = 23u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let declaration: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match declaration with
+    | Some(U2.C2 locations) ->
+        Assert.That(locations, Has.Length.EqualTo(1))
+        Assert.That(locations[0].Uri, Is.EqualTo(csharpUriForSystemString))
+    | _ -> failwithf "Location[] was expected, got %A" declaration
