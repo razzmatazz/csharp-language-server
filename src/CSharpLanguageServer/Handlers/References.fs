@@ -61,6 +61,9 @@ module References =
                 | Some(symbol, symbolProject, _) ->
                     let wfPathToUri path = workspaceFolderPathToUri path wf
 
+                    // a document decompiled from metadata is only in its project's fork of the solution
+                    let solution = symbolProject.Solution
+
                     // SymbolFinder.FindReferencesAsync(symbol, solution) does not search
                     // SourceGeneratedDocuments (Roslyn bug #63375). The document-set
                     // overload restricts the search to only the given set, so we must
@@ -90,7 +93,7 @@ module References =
                         refs
                         |> Seq.collect _.Locations
                         |> Seq.map _.Location
-                        |> Seq.choose (Location.fromRoslynLocation wfPathToUri)
+                        |> Seq.choose (workspaceFolderSourceLocation wf)
                         |> Seq.append (
                             razorUsages
                             |> Seq.map (fun (path, span) ->

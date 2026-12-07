@@ -248,22 +248,3 @@ mechanism is `CodeFixContext` / `ICodeFixProvider.RegisterCodeFixesAsync`, drive
 `CompilationWithAnalyzers` diagnostic results used in the diagnostic pipeline. Also check whether
 any other analyzer-adjacent features (e.g. `CodeRefactoringProvider`-based refactorings,
 `ICodeStyleService` suggestions) are missing and worth adding at the same time.
-
----
-
-## Navigation gaps inside decompiled `csharp:/` documents
-
-Found while testing #449 in VS Code: hover, go to definition onward (e.g. `IEnumerable<char>` in
-`System.String.cs`), semantic tokens and document symbols work inside decompiled documents, but:
-
-- **Document highlights are always empty.** Every `textDocument/documentHighlight` in a decompiled
-  document returns `[]` (once `null`). See `Handlers/DocumentHighlight.fs`.
-- **Go to definition on a type's own declaration name returns nothing**, e.g. `String` in
-  `public sealed class String`. Hover on the same spot works.
-- **The outline shows the internal decompilation path.** `textDocument/documentSymbol` returns a
-  top-level File-kind symbol named e.g. `$metadata$/assemblies/System.Runtime/symbols/System.String.cs`,
-  which VS Code shows in the outline and breadcrumbs. Drop it, or name it after the type. See
-  `Handlers/DocumentSymbol.fs`.
-
-The first two probably share a cause: the decompiled document isn't part of the solution, so
-features that look for a symbol's locations in the solution find none.
