@@ -23,6 +23,17 @@ recompiled and re-sent in full on every `workspace/diagnostic` poll.
 
 ---
 
+## Workspace diagnostics: clean projects are re-checked on every poll
+
+A project with no diagnostics sends no reports, so the client never holds a resultId for it and
+`clientHasCurrentProjectVersion` in `Handlers/Diagnostic.fs` is always false: every
+`workspace/diagnostic` poll (about every 2 s in VS Code) rebuilds its compilation and reruns
+`GetDiagnostics()`, only to send nothing. Invisible in the rpc log, but likely much of the
+background CPU on large solutions. Fix idea: cache server-side the project versions
+(`projectResultId`) last found clean and skip those projects until the version changes.
+
+---
+
 ## Parity with Microsoft's Roslyn language server
 
 See `plans/roslyn-parity.md`: selection ranges, found by running eglot-csharp's tests against
