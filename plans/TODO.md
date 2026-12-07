@@ -15,6 +15,14 @@ HTML completion and hover, and semantic tokens for `.cshtml`, built on the Razor
 
 ---
 
+## Workspace diagnostics: projects that never report "unchanged"
+
+See `plans/workspace-diagnostics-unchanged-check.md`: `.cshtml` URIs are missing from the
+project's document set and shared files ping-pong between projects, so some projects are
+recompiled and re-sent in full on every `workspace/diagnostic` poll.
+
+---
+
 ## Parity with Microsoft's Roslyn language server
 
 See `plans/roslyn-parity.md`: selection ranges, found by running eglot-csharp's tests against

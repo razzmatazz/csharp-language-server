@@ -419,3 +419,11 @@ files.
   DiagnosticServerCancellationData error"
 - Reference session: `~/csharp-ls-rpc.log` against a large real-world solution
   (73 projects), captured after a VS Code restart with both prototyped fixes live
+
+---
+
+## Update: projects that never report "unchanged"
+
+See `plans/workspace-diagnostics-unchanged-check.md`: Razor-only projects and files shared
+between projects defeat the resultId check, so they are recompiled and re-sent in full on
+every poll.
