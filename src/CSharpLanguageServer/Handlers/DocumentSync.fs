@@ -184,15 +184,21 @@ module TextDocumentSync =
         match wf with
         | None -> return Ok(), LspWorkspaceUpdate.Empty
         | Some wf ->
-            let wfUpdates =
-                if p.TextDocument.Uri.EndsWith ".cshtml" then
-                    didOpenCshtmlFile wf p
-                else
-                    didOpenCsharpFile wf context p
+            if p.TextDocument.Uri.StartsWith("csharp:", StringComparison.Ordinal) then
+                // decompiled and source-generated documents are never added to the solution as files;
+                // one we don't know yet (e.g. after a server restart) is decompiled again instead
+                let! _, wfUpdates = workspaceFolderCSharpDocumentContent p.TextDocument.Uri wf
+                return Ok(), LspWorkspaceUpdate.Empty.WithFolderUpdates(wf.Uri, wfUpdates)
+            else
+                let wfUpdates =
+                    if p.TextDocument.Uri.EndsWith ".cshtml" then
+                        didOpenCshtmlFile wf p
+                    else
+                        didOpenCsharpFile wf context p
 
-            let wsUpdate = LspWorkspaceUpdate.Empty.WithFolderUpdates(wf.Uri, wfUpdates)
+                let wsUpdate = LspWorkspaceUpdate.Empty.WithFolderUpdates(wf.Uri, wfUpdates)
 
-            return Ok(), wsUpdate
+                return Ok(), wsUpdate
     }
 
     let didChangeCshtmlFile wf (p: DidChangeTextDocumentParams) = async {

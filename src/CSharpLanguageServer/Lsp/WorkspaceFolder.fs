@@ -291,6 +291,66 @@ let workspaceFolderDocumentFromMetadata
         return updatedWf, symbolMetadata
     }
 
+/// Source text and origin of the decompiled or source-generated `csharp:/` document at `uri`,
+/// decompiling it first if needed; None if there is no such document.
+let workspaceFolderCSharpDocumentContent
+    (uri: string)
+    (wf: LspWorkspaceFolder)
+    : Async<CSharpMetadataInformation option * LspWorkspaceFolderUpdateFn list> =
+    async {
+        let! ct = Async.CancellationToken
+
+        match workspaceFolderLoadedSolution wf with
+        | None -> return None, []
+        | Some solution ->
+
+            match workspaceFolderParseCSharpDocumentUri uri wf with
+            | UnrecognizedDocumentUri -> return None, []
+
+            // --- Path A: source-generated document ---
+            | GeneratedDocumentUri(projectFilePath, hintName) ->
+                let project =
+                    solution.Projects |> Seq.tryFind (fun p -> p.FilePath = projectFilePath)
+
+                match project with
+                | Some project ->
+                    let! generatedDocs = project.GetSourceGeneratedDocumentsAsync(ct).AsTask() |> Async.AwaitTask
+                    let doc = generatedDocs |> Seq.tryFind (fun d -> d.HintName = hintName)
+
+                    match doc with
+                    | Some doc ->
+                        let! sourceText = doc.GetTextAsync(ct) |> Async.AwaitTask
+
+                        let metadata: CSharpMetadataInformation =
+                            { ProjectName = project.Name
+                              AssemblyName = project.AssemblyName
+                              SymbolName = hintName
+                              Source = sourceText.ToString() }
+
+                        return Some metadata, []
+
+                    | None -> return None, []
+                | None -> return None, []
+
+            // --- Path B: decompiled metadata symbol ---
+            | DecompiledDocumentUri(projectFilePath, symbolMetadataName) ->
+                let project =
+                    solution.Projects |> Seq.tryFind (fun p -> p.FilePath = projectFilePath)
+
+                match project with
+                | Some project ->
+                    let! compilation = project.GetCompilationAsync(ct) |> Async.AwaitTask
+                    let symbol = compilation.GetTypeByMetadataName(symbolMetadataName) |> Option.ofObj
+
+                    match symbol with
+                    | Some symbol ->
+                        let! symbolMetadata, wfUpdates = workspaceFolderDecompiledDocumentFromMetadata project symbol wf
+                        return Some symbolMetadata.Metadata, wfUpdates
+
+                    | None -> return None, []
+                | None -> return None, []
+    }
+
 let workspaceFolderSymbolLocationsInMetadata project symbol wf = async {
     let! ct = Async.CancellationToken
 
