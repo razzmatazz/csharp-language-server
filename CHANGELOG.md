@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Workspace diagnostics no longer re-send Razor views and files shared by several projects on every poll, which slowed down other requests in VS Code
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/451
 * Highlights, references, go to definition on a declaration, call and type hierarchy work inside decompiled `csharp:/` documents, and their outline no longer shows an internal path
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/450
 * Go to definition into assemblies and source-generated code returns `csharp:/` documents by default for clients that support LSP 3.18 `workspace/textDocumentContent`
