@@ -34,7 +34,7 @@ module Hover =
         | false -> None
         | true ->
             let registerOptions: HoverRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   WorkDoneProgress = None }
 
             Some

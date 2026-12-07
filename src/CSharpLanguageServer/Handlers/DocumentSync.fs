@@ -62,7 +62,7 @@ module TextDocumentSync =
         | false -> None
         | true ->
             let registerOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some }
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some }
 
             Some
                 { Id = Guid.NewGuid() |> string
@@ -74,7 +74,7 @@ module TextDocumentSync =
         | false -> None
         | true ->
             let registerOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   SyncKind = TextDocumentSyncKind.Incremental }
 
             Some
@@ -87,7 +87,7 @@ module TextDocumentSync =
         | false -> None
         | true ->
             let registerOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   IncludeText = Some true }
 
             Some
@@ -100,7 +100,7 @@ module TextDocumentSync =
         | false -> None
         | true ->
             let registerOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some }
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some }
 
             Some
                 { Id = Guid.NewGuid() |> string

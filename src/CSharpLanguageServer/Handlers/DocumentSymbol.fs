@@ -306,7 +306,7 @@ module DocumentSymbol =
             let registerOptions: DocumentSymbolRegistrationOptions =
                 { Label = None
                   WorkDoneProgress = None
-                  DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some }
+                  DocumentSelector = documentSelectorForNavigableDocuments config |> Some }
 
             Some
                 { Id = Guid.NewGuid() |> string

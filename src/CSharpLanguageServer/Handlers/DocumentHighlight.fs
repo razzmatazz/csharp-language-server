@@ -36,7 +36,7 @@ module DocumentHighlight =
         | false -> None
         | true ->
             let registerOptions: DocumentHighlightRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   WorkDoneProgress = None }
 
             Some

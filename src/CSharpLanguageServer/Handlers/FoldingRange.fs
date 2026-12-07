@@ -35,7 +35,7 @@ module FoldingRange =
         | false -> None
         | true ->
             let registerOptions: FoldingRangeRegistrationOptions =
-                { DocumentSelector = documentSelectorForCSharpAndRazorDocuments config |> Some
+                { DocumentSelector = documentSelectorForNavigableDocuments config |> Some
                   WorkDoneProgress = None
                   Id = None }
 
