@@ -980,3 +980,123 @@ let testWorkspaceDiagnosticsStreamingEmitEmptyFullReportForDocumentThatBecomesCl
         | U2.C2 _ ->
             Assert.Fail(sprintf "URI %s returned Unchanged but resultId changed — expected a full report" prevId.Uri)
         | U2.C1 _ -> ()
+
+[<Test>]
+let testWorkspaceDiagnosticsReturnUnchangedOnSecondPollForRazorFiles () =
+    // A .cshtml's diagnostics are reported against its own URI, but .cshtml files are
+    // AdditionalDocuments, not Documents, of the project.  The server then never counted
+    // the client's resultIds for them, and re-sent them in full on every poll.
+    use client = rentFixture "razorProject"
+
+    let firstParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let firstReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", firstParams)
+
+    let previousResultIds =
+        match firstReport with
+        | Some report ->
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C1 full -> full.ResultId |> Option.map (fun rid -> { Uri = full.Uri; Value = rid })
+                | U2.C2 _ -> None)
+        | None -> failwith "expected Some from first workspace/diagnostic"
+
+    Assert.That(
+        previousResultIds
+        |> Array.exists _.Uri.EndsWith("/Views/Home/WithErrors.cshtml"),
+        Is.True,
+        "expected WithErrors.cshtml among the first poll's reports"
+    )
+
+    let secondParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = previousResultIds }
+
+    let secondReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", secondParams)
+
+    match secondReport with
+    | Some report ->
+        let fullReportUris =
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C1 full -> Some full.Uri
+                | U2.C2 _ -> None)
+
+        Assert.That(fullReportUris, Is.Empty)
+
+        let unchangedReportUris =
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C2 unchanged -> Some unchanged.Uri
+                | U2.C1 _ -> None)
+
+        Assert.That(unchangedReportUris, Is.EquivalentTo(previousResultIds |> Array.map _.Uri))
+    | None -> Assert.Fail("expected Some from second workspace/diagnostic")
+
+[<Test>]
+let testWorkspaceDiagnosticsReturnUnchangedOnSecondPollForFileInTwoProjects () =
+    // Shared/Shared.cs is compiled into both ProjectA and ProjectB.  Each project used to
+    // report it with its own resultId; the client keeps one resultId per URI, so on every
+    // poll the other project saw a resultId that wasn't its own and re-sent the file in full.
+    use client = rentFixture "multiProjectSharedFile"
+
+    let firstParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let firstReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", firstParams)
+
+    // Like VS Code, keep the last resultId received for each URI.
+    let previousResultIds =
+        match firstReport with
+        | Some report ->
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C1 full -> full.ResultId |> Option.map (fun rid -> full.Uri, rid)
+                | U2.C2 _ -> None)
+            |> Map.ofArray
+            |> Map.toArray
+            |> Array.map (fun (uri, rid) -> { Uri = uri; Value = rid })
+        | None -> failwith "expected Some from first workspace/diagnostic"
+
+    Assert.That(
+        previousResultIds |> Array.exists _.Uri.EndsWith("/Shared/Shared.cs"),
+        Is.True,
+        "expected Shared.cs among the first poll's reports"
+    )
+
+    let secondParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = previousResultIds }
+
+    let secondReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", secondParams)
+
+    match secondReport with
+    | Some report ->
+        let fullReportUris =
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C1 full -> Some full.Uri
+                | U2.C2 _ -> None)
+
+        Assert.That(fullReportUris, Is.Empty)
+    | None -> Assert.Fail("expected Some from second workspace/diagnostic")
