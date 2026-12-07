@@ -113,3 +113,108 @@ let ``workspace/textDocumentContent fails for a csharp:/ uri with no content`` (
         )
 
     Assert.That((ex |> nonNull "ex").Message, Does.Contain "no content for")
+
+[<Test>]
+let ``csharp:/ uris are on by default for a client that supports workspace/textDocumentContent`` () =
+    let profile =
+        { defaultClientProfile with
+            ClientCapabilities =
+                { defaultClientCapabilities with
+                    Workspace =
+                        Some
+                            { defaultClientCapabilities.Workspace.Value with
+                                TextDocumentContent = Some { DynamicRegistration = None } }
+                    Experimental = None }
+            ServerConfig =
+                { defaultClientProfile.ServerConfig with
+                    useMetadataUris = None } }
+
+    use client =
+        rentFixtureWithProfile "genericProject" "textDocumentContentWithoutMetadataUrisSetting" profile
+
+    use classFile = client.Open("Project/Class.cs")
+
+    // `string` in `public void MethodA(string arg)`
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 4u; Character = 24u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let declaration: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match declaration with
+    | Some(U2.C2 locations) ->
+        Assert.That(locations, Has.Length.EqualTo(1))
+        Assert.That(locations[0].Uri, Does.StartWith "csharp:/")
+        Assert.That(locations[0].Uri, Does.EndWith "/Project/Project.csproj/decompiled/System.String.cs")
+    | _ -> failwithf "Location[] was expected, got %A" declaration
+
+[<Test>]
+let ``csharp:/ uris stay off for a client that supports workspace/textDocumentContent when the user turns them off``
+    ()
+    =
+    let profile =
+        { defaultClientProfile with
+            ClientCapabilities =
+                { defaultClientCapabilities with
+                    Workspace =
+                        Some
+                            { defaultClientCapabilities.Workspace.Value with
+                                TextDocumentContent = Some { DynamicRegistration = None } }
+                    Experimental = None }
+            ServerConfig =
+                { defaultClientProfile.ServerConfig with
+                    useMetadataUris = Some false } }
+
+    use client =
+        rentFixtureWithProfile "genericProject" "textDocumentContentWithMetadataUrisOff" profile
+
+    use classFile = client.Open("Project/Class.cs")
+
+    // `string` in `public void MethodA(string arg)`
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 4u; Character = 24u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let declaration: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match declaration with
+    | None
+    | Some(U2.C2 [||]) -> ()
+    | _ -> failwithf "no locations were expected, got %A" declaration
+
+[<Test>]
+let ``csharp:/ uris stay off by default for a client without workspace/textDocumentContent`` () =
+    let profile =
+        { defaultClientProfile with
+            ClientCapabilities =
+                { defaultClientCapabilities with
+                    Experimental = None }
+            ServerConfig =
+                { defaultClientProfile.ServerConfig with
+                    useMetadataUris = None } }
+
+    use client =
+        rentFixtureWithProfile "genericProject" "withoutMetadataUrisSetting" profile
+
+    use classFile = client.Open("Project/Class.cs")
+
+    // `string` in `public void MethodA(string arg)`
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 4u; Character = 24u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let declaration: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match declaration with
+    | None
+    | Some(U2.C2 [||]) -> ()
+    | _ -> failwithf "no locations were expected, got %A" declaration
