@@ -15,12 +15,18 @@ let private logger = Logging.getLoggerByName "Runtime.DebugInfo"
 // Types
 
 type DebugWorkspaceFolderInfo =
-    { uri: string
-      name: string
-      solutionState: string
-      solutionPathOverride: string option
-      generation: string
-      pushDiagnosticsBacklogUpdatePending: bool }
+    {
+        uri: string
+        name: string
+        solutionState: string
+        solutionPathOverride: string option
+        generation: string
+        pushDiagnosticsBacklogUpdatePending: bool
+        /// Number of times `workspace/diagnostic` computed a project's diagnostics, rather
+        /// than answering from what it already knew. Growing on every poll while nothing
+        /// changes means the polls are not settling.
+        workspaceDiagnosticsProjectsChecked: int64
+    }
 
 type DebugWorkspaceInfo =
     { phase: string
@@ -65,7 +71,8 @@ let private toDebugWorkspaceFolderInfo (wf: LspWorkspaceFolder) : DebugWorkspace
       solutionState = sprintf "%A" wf.Solution
       solutionPathOverride = wf.SolutionPathOverride
       generation = string wf.Generation
-      pushDiagnosticsBacklogUpdatePending = wf.PushDiagnosticsBacklogUpdatePending }
+      pushDiagnosticsBacklogUpdatePending = wf.PushDiagnosticsBacklogUpdatePending
+      workspaceDiagnosticsProjectsChecked = wf.WorkspaceDiagnostics.ProjectsChecked }
 
 let private toDebugRequestInfo (ordinal: int64) (r: RequestInfo) : DebugRequestInfo =
     { ordinal = ordinal
@@ -163,13 +170,14 @@ let dumpDebugInfo (info: DebugInfo) : unit =
             let pathOverride = f.solutionPathOverride |> Option.defaultValue "(none)"
 
             logger.LogDebug(
-                "  {uri} [{name}]: {state} override={pathOverride} gen={generation} pdPending={pdPending}",
+                "  {uri} [{name}]: {state} override={pathOverride} gen={generation} pdPending={pdPending} wdChecked={wdChecked}",
                 f.uri,
                 f.name,
                 f.solutionState,
                 pathOverride,
                 f.generation,
-                f.pushDiagnosticsBacklogUpdatePending
+                f.pushDiagnosticsBacklogUpdatePending,
+                f.workspaceDiagnosticsProjectsChecked
             )
 
     logger.LogDebug("---------------------------------")

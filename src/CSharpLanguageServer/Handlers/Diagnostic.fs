@@ -189,6 +189,8 @@ module Diagnostic =
 
                         yield documentReport
                 else
+                    wf.WorkspaceDiagnostics.CountProjectCheck()
+
                     let! ct = Async.CancellationToken
                     let! compilation = project.GetCompilationAsync(ct) |> Async.AwaitTask
 

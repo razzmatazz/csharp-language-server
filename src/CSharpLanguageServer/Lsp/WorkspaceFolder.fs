@@ -30,6 +30,17 @@ type LspWorkspaceDecompiledMetadataDocument =
 
 type LspWorkspaceOpenDocInfo = { Version: int; Touched: DateTime }
 
+/// What `workspace/diagnostic` keeps between polls.
+type WorkspaceDiagnosticsState() =
+    let mutable projectsChecked = 0L
+
+    /// Number of times a poll computed a project's diagnostics, rather than answering
+    /// from what it already knew.
+    member _.ProjectsChecked = Interlocked.Read(&projectsChecked)
+
+    member _.CountProjectCheck() =
+        Interlocked.Increment(&projectsChecked) |> ignore
+
 type LspWorkspaceFolderSolution =
     | Uninitialized
     | Loading
@@ -53,6 +64,8 @@ type LspWorkspaceFolder =
 
         AnalyzerDiagnostics: AnalyzerDiagnosticsCache
 
+        WorkspaceDiagnostics: WorkspaceDiagnosticsState
+
         /// key is (project.Path * symbol metadata name)
         DecompiledSymbolMetadata: Map<string * string, LspWorkspaceDecompiledMetadataDocument>
 
@@ -68,6 +81,7 @@ type LspWorkspaceFolder =
           Generation = Guid.NewGuid()
           Solution = Uninitialized
           AnalyzerDiagnostics = AnalyzerDiagnosticsCache()
+          WorkspaceDiagnostics = WorkspaceDiagnosticsState()
           DecompiledSymbolMetadata = Map.empty
           OpenDocs = Map.empty
           PushDiagnosticsBacklogUpdatePending = false }
@@ -936,5 +950,6 @@ let workspaceFolderTeardown (wf: LspWorkspaceFolder) : LspWorkspaceFolder =
         Generation = Guid.NewGuid()
         Solution = Uninitialized
         AnalyzerDiagnostics = AnalyzerDiagnosticsCache()
+        WorkspaceDiagnostics = WorkspaceDiagnosticsState()
         DecompiledSymbolMetadata = Map.empty
         OpenDocs = Map.empty }
