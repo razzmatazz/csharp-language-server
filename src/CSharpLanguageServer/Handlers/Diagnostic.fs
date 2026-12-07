@@ -137,13 +137,20 @@ module Diagnostic =
                 | None -> return emptyReport |> U2.C1 |> LspResult.success, LspWorkspaceUpdate.Empty
         }
 
+    /// URIs of the project's files that diagnostics can be reported against: its source
+    /// documents and its additional documents (`.cshtml` views, via `#line`).
+    let private projectFileUris pathToUri (project: Microsoft.CodeAnalysis.Project) : string seq =
+        Seq.append (project.Documents |> Seq.map _.FilePath) (project.AdditionalDocuments |> Seq.map _.FilePath)
+        |> Seq.choose Option.ofObj
+        |> Seq.map pathToUri
+
     let private getWorkspaceDiagnosticReports
         (config: CSharpConfiguration)
         (knownResultIds: Map<string, string>)
         (workspaceFolders: LspWorkspaceFolder list)
         : AsyncSeq<WorkspaceDocumentDiagnosticReport> =
         asyncSeq {
-            let generateProjectDiagnosticReports' wf (project: Microsoft.CodeAnalysis.Project) = asyncSeq {
+            let generateProjectDiagnosticReports' wf uriOwners (project: Microsoft.CodeAnalysis.Project) = asyncSeq {
                 let analyzersEnabled = config.analyzersEnabled |> Option.defaultValue false
                 // Include analyzersEnabled in the resultId so that toggling the setting
                 // invalidates any cached "unchanged" result the client holds.
@@ -151,11 +158,14 @@ module Diagnostic =
 
                 let pathToUri path = workspaceFolderPathToUri path wf
 
+                // A file compiled into several projects is reported by one of them only;
+                // otherwise each would send it with its own resultId, the client would keep
+                // just the last one, and the others would re-send it on every poll.
+                let isOwnedByProject uri =
+                    uriOwners |> Map.tryFind uri |> Option.forall ((=) project.Id)
+
                 let projectDocumentUris =
-                    project.Documents
-                    |> Seq.choose (fun d -> d.FilePath |> Option.ofObj)
-                    |> Seq.map pathToUri
-                    |> Set.ofSeq
+                    project |> projectFileUris pathToUri |> Seq.filter isOwnedByProject |> Set.ofSeq
 
                 let clientKnownResultsForProject =
                     knownResultIds
@@ -214,6 +224,7 @@ module Diagnostic =
                                 let path = d.Location.GetMappedLineSpan().Path
                                 not (sourceGeneratedFilePaths.Contains(path)) && not (isUnderObjDir path))
                             |> Seq.map (Diagnostic.fromRoslynDiagnostic pathToUri)
+                            |> Seq.filter (snd >> isOwnedByProject)
                             |> Seq.groupBy snd
                             |> Map.ofSeq
 
@@ -275,11 +286,21 @@ module Diagnostic =
                     |> Option.map (_.Projects >> List.ofSeq)
                     |> Option.defaultValue []
 
+                // The first project in the solution to contain a file owns it.
+                let uriOwners =
+                    solutionProjects
+                    |> List.rev
+                    |> Seq.collect (fun project ->
+                        project
+                        |> projectFileUris (fun path -> workspaceFolderPathToUri path wf)
+                        |> Seq.map (fun uri -> uri, project.Id))
+                    |> Map.ofSeq
+
                 for project in solutionProjects do
                     // A single project's failure should not abort the rest of the sweep.
                     let projectReports = asyncSeq {
                         try
-                            yield! generateProjectDiagnosticReports' wf project
+                            yield! generateProjectDiagnosticReports' wf uriOwners project
                         with _ ->
                             ()
                     }
