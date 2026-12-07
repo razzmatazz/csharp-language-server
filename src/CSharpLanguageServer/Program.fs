@@ -102,7 +102,12 @@ let entry args =
         let config =
             { CSharpConfiguration.Default with
                 logLevel = Some logLevel
-                useMetadataUris = Some(features.Contains "metadata-uris")
+                // left unset without the flag, so other sources (e.g. client capabilities) can decide
+                useMetadataUris =
+                    if features.Contains "metadata-uris" then
+                        Some true
+                    else
+                        None
                 razorSupport = Some(features.Contains "razor-support")
                 locale = locale
                 debug =
