@@ -96,16 +96,19 @@ Plan for csharp-ls:
    it, following the other handlers' `registration` functions.
 3. Metadata URIs are currently opt-in (`metadata-uris` feature or
    `csharp.useMetadataUris`). If the client advertises `workspace.textDocumentContent`
-   and the user has not set the option, turn `csharp:/` URIs on by default. **Open
-   decision:** this changes behaviour for 3.18 clients that rely on the current
-   temp-file fallback today.
+   and the user has not set the option, turn `csharp:/` URIs on by default. This
+   changes behaviour for 3.18 clients that haven't set the option. Without it, go to
+   definition into an assembly finds nothing, and generated code is returned under the
+   generator's file path, which usually doesn't exist on disk. There is no temp-file
+   fallback.
 4. Later, optionally: send `workspace/textDocumentContent/refresh` for an open
    `csharp:/.../generated/...` document when its generator output changes. This needs
    the server to track which generated URIs the client has fetched. It fits with
    `plans/source-generator-support.md`.
-**Done** except for item 4 (refresh) and the auto-enable decision in item 3: `csharp:/`
-URIs stay opt-in, and `workspace/textDocumentContent` is advertised to any client that
-sends the 3.18 capability. `Handlers/TextDocumentContent.fs` holds the lookup;
+**Done** except for item 4 (refresh). `workspace/textDocumentContent` is advertised to
+any client that sends the 3.18 capability. Item 3 shipped in a follow-up PR: such
+clients get `csharp:/` URIs unless the option is set explicitly. That PR also stopped the
+CLI from turning a missing `--features metadata-uris` into an explicit `false`. `Handlers/TextDocumentContent.fs` holds the lookup;
 `CSharpMetadata.fs` is now a thin wrapper around it, ready to be removed later.
 
 5. Tests go in the handler's test file. Cover decompiled and generated URIs, the
@@ -155,13 +158,6 @@ From the 3.18.0 change log and the meta model diff.
 
 None of these block the sync. They were left open on purpose.
 
-- **Turn `csharp:/` URIs on by default for 3.18 clients (step 1, item 3).** If a client
-  sends `workspace.textDocumentContent`, it can fetch `csharp:/` documents, so we could
-  stop writing decompiled and generated code to temp files for it. The downside: a client
-  that sends the capability but gives `csharp:` no special handling, or that depends on
-  the `file://` temp paths, would change behaviour without opting in. For now the URIs
-  stay opt-in via `metadata-uris` / `csharp.useMetadataUris`. Revisit once a few clients
-  are known to handle the scheme. Then it's a one-line default change.
 - **`workspace/textDocumentContent/refresh` for generated documents (step 1, item 4).**
   When source-generator output changes, an open `csharp:/.../generated/...` buffer goes
   stale until the client fetches it again. Fixing this means tracking which generated URIs
