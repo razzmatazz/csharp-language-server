@@ -366,3 +366,53 @@ let testDidOpenOfUnknownCSharpUriDoesNotAddItToTheSolution () =
         Assert.That(locations, Has.Length.EqualTo(1))
         Assert.That(locations[0].Uri, Is.EqualTo(csharpUriForSystemString))
     | _ -> failwithf "Location[] was expected, got %A" declaration
+
+[<Test>]
+let testDidOpenOfUnknownDecompiledCSharpUriDecompilesItAgain () =
+    // A fresh server has decompiled nothing yet, as after a restart with a decompiled
+    // `csharp:/` document still open in the editor.
+    use client = activateFixture "genericProject"
+
+    let csharpUriForSystemString =
+        client.SolutionDir
+        |> Uri
+        |> string
+        |> _.Substring("file:///".Length)
+        |> sprintf "csharp:/%s/Project/Project.csproj/decompiled/System.String.cs"
+
+    // Requests wait for the solution to load: `didOpen` must arrive after that.
+    use classFile = client.Open("Project/Class.cs")
+
+    let documentSymbolParams: DocumentSymbolParams =
+        { TextDocument = { Uri = classFile.Uri }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let _: U2<SymbolInformation[], DocumentSymbol[]> option =
+        client.Request("textDocument/documentSymbol", documentSymbolParams)
+
+    let didOpenParams: DidOpenTextDocumentParams =
+        { TextDocument =
+            { Uri = csharpUriForSystemString
+              LanguageId = "csharp"
+              Version = 1
+              Text = "" } }
+
+    client.Notify("textDocument/didOpen", didOpenParams)
+
+    // `IEnumerable` in `public sealed class String : IEnumerable<char>, ...`
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = csharpUriForSystemString }
+          Position = { Line = 12u; Character = 32u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let declaration: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    match declaration with
+    | Some(U2.C2 locations) ->
+        Assert.That(locations, Has.Length.EqualTo(1))
+        Assert.That(locations[0].Uri, Does.StartWith "csharp:/")
+        Assert.That(locations[0].Uri, Does.Contain "/decompiled/System.Collections.Generic.IEnumerable")
+    | _ -> failwithf "Location[] was expected, got %A" declaration
