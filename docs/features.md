@@ -2,7 +2,9 @@
 
 When the `metadataUris` feature is enabled, `textDocument/definition` on a
 symbol that lives outside the user's own source files returns a virtual
-`csharp:/` URI instead of a temporary file path. There are two kinds:
+`csharp:/` URI. Without it, a symbol from an assembly has no location, and
+source-generated code is returned under the generator's file path, which usually
+doesn't exist on disk. There are two kinds:
 
 | Kind | URI format |
 |------|-----------|
@@ -15,7 +17,10 @@ request for clients without 3.18 support.
 
 ## Enabling the feature
 
-Any one of the following is sufficient:
+The feature is on by default for clients that send the LSP 3.18
+`workspace.textDocumentContent` client capability, unless it is set explicitly:
+`csharp.useMetadataUris = false` turns it off. For other clients, any one of the
+following is sufficient:
 
 - Set `csharp.useMetadataUris = true` in your editor's workspace configuration
   (`workspace/configuration` / `workspace/didChangeConfiguration`)
@@ -32,8 +37,8 @@ server advertises `workspace.textDocumentContent = { "schemes": ["csharp"] }`
 content fails with an `InvalidParams` error. Clients should treat the document
 as read-only.
 
-This only serves `csharp:/` URIs: the server still returns them only when the
-`metadataUris` feature is enabled (see above).
+This only serves `csharp:/` URIs. The server returns them by default to clients
+that send this capability, unless `metadataUris` is turned off (see above).
 
 ## `csharp/metadata` request
 

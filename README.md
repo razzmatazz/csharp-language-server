@@ -73,7 +73,8 @@ extended client capabilities, then workspace configuration.
   defaults to `false`
 
 - `csharp.useMetadataUris` - serve decompiled metadata and source-generated
-  documents under `csharp:/` URIs; defaults to `false`
+  documents under `csharp:/` URIs; defaults to `true` for clients that support
+  LSP 3.18 `workspace/textDocumentContent`, `false` otherwise
 
 - `csharp.razorSupport` - enable Razor (`.cshtml`) document support;
   defaults to `false`
@@ -133,16 +134,21 @@ via the `[langId].trace.server` setting.
 
 ### Decompiled and Source-Generated Document URIs
 When enabled, `textDocument/definition` on symbols in compiled assemblies or
-source-generated files returns a virtual `csharp:/` URI instead of a temporary
-file path. The URI can then be passed to the custom `csharp/metadata` request to
-retrieve the decompiled or generated source text.
+source-generated files returns a virtual `csharp:/` URI. Without it, go to
+definition on a symbol from an assembly finds nothing, and on source-generated
+code it returns the generator's file path, which usually doesn't exist on disk.
+The URI can then be passed to LSP 3.18's `workspace/textDocumentContent` request
+or the custom `csharp/metadata` request to retrieve the decompiled or generated
+source text.
 
 - Decompiled symbols: `csharp:/<project.csproj>/decompiled/<Symbol>.cs`
 - Source-generated files: `csharp:/<project.csproj>/generated/<HintName>`
 
-This can be enabled via the `csharp.useMetadataUris` configuration setting, the
-`--features metadata-uris` CLI flag, or by setting the
-`experimental.csharp.metadataUris` client capability to `true`.
+It is on by default for clients that send the LSP 3.18
+`workspace.textDocumentContent` client capability. Otherwise it can be enabled via
+the `csharp.useMetadataUris` configuration setting, the `--features metadata-uris`
+CLI flag, or by setting the `experimental.csharp.metadataUris` client capability to
+`true`. Setting `csharp.useMetadataUris = false` turns it off.
 
 ### Razor (.cshtml) support
 Can be enabled via the `csharp.razorSupport` configuration setting or by passing
