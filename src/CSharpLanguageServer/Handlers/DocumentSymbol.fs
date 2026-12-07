@@ -1,6 +1,7 @@
 namespace CSharpLanguageServer.Handlers
 
 open System
+open System.IO
 
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.Text
@@ -338,7 +339,8 @@ module DocumentSymbol =
                 let! syntaxTree = doc.GetSyntaxTreeAsync(ct) |> Async.AwaitTask
 
                 let collector = DocumentSymbolCollector(docText, semanticModel)
-                collector.Init(doc.Name, docText)
+                // a document decompiled from metadata is named `$metadata$/assemblies/<assembly>/symbols/<type>.cs`
+                collector.Init(Path.GetFileName doc.Name, docText)
 
                 let! root = syntaxTree.GetRootAsync(ct) |> Async.AwaitTask
                 collector.Visit(root)

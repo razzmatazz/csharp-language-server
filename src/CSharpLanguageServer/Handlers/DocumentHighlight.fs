@@ -51,7 +51,7 @@ module DocumentHighlight =
 
     // We only need to find references in the file (not the whole workspace), so we don't use
     // context.FindSymbol & context.FindReferences here.
-    let private getHighlights symbol (project: Project) (docMaybe: Document option) wfPathToUri (filePath: string) = async {
+    let private getHighlights symbol (project: Project) (docMaybe: Document option) wf (filePath: string) = async {
         let! ct = Async.CancellationToken
 
         let docSet: ImmutableHashSet<Document> option =
@@ -83,7 +83,7 @@ module DocumentHighlight =
 
         return
             locations
-            |> Seq.choose (Location.fromRoslynLocation wfPathToUri)
+            |> Seq.choose (workspaceFolderSourceLocation wf)
             |> Seq.map (fun l ->
                 { Range = l.Range
                   Kind = Some DocumentHighlightKind.Read })
@@ -135,15 +135,13 @@ module DocumentHighlight =
 
                 | Some(symbol, project, docMaybe) ->
                     if shouldHighlight symbol then
-                        let wfPathToUri path = workspaceFolderPathToUri path wf
+                        // a document decompiled from metadata has no file path, its syntax tree is named after it
+                        let filePath =
+                            docMaybe
+                            |> Option.map (fun doc -> doc.FilePath |> Option.ofObj |> Option.defaultValue doc.Name)
+                            |> Option.defaultWith (fun () -> workspaceFolderUriToPath p.TextDocument.Uri wf |> _.Value)
 
-                        let! highlights =
-                            getHighlights
-                                symbol
-                                project
-                                docMaybe
-                                wfPathToUri
-                                (workspaceFolderUriToPath p.TextDocument.Uri wf |> _.Value)
+                        let! highlights = getHighlights symbol project docMaybe wf filePath
 
                         return highlights |> Seq.toArray |> Some |> LspResult.success, LspWorkspaceUpdate.Empty
                     else

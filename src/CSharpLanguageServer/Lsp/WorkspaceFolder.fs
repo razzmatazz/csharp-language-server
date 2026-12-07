@@ -136,21 +136,24 @@ let workspaceFolderMetadataUriBase (wf: LspWorkspaceFolder) =
     |> _.TrimEnd('/')
     |> sprintf "csharp:/%s"
 
-let workspaceFolderMetadataSymbolSourceViewUri
-    (project: Microsoft.CodeAnalysis.Project)
-    (symbol: Microsoft.CodeAnalysis.ISymbol)
-    _wf
-    =
+/// Build a virtual URI for a document decompiled from metadata.
+/// Format: csharp:/<projectFile>/decompiled/<symbolMetadataName>.cs
+let encodeDecompiledDocumentUri (projectFilePath: string) (symbolMetadataName: string) : string =
     let projectFile =
-        project.FilePath
+        projectFilePath
         |> Uri
         |> string
         |> fun s -> if s.StartsWith "file:///" then s.Substring(8) else s
         |> _.TrimEnd('/')
 
-    let symbolMetadataName = symbolGetMetadataName symbol
-
     sprintf "csharp:/%s/decompiled/%s.cs" projectFile (Uri.EscapeDataString symbolMetadataName)
+
+let workspaceFolderMetadataSymbolSourceViewUri
+    (project: Microsoft.CodeAnalysis.Project)
+    (symbol: Microsoft.CodeAnalysis.ISymbol)
+    _wf
+    =
+    encodeDecompiledDocumentUri project.FilePath (symbolGetMetadataName symbol)
 
 /// Build a virtual URI for a source-generated document.
 /// Format: csharp:/<projectFile>/generated/<hintName>
@@ -379,6 +382,27 @@ let workspaceFolderSymbolLocationsInMetadata project symbol wf = async {
         | ls -> ls, wfUpdates
 }
 
+/// If `l` points into a document decompiled from metadata in `wf`, which has no file on disk,
+/// returns a Location with that document's virtual csharp:/<proj>/decompiled/<symbol>.cs URI.
+let workspaceFolderDecompiledLocation (wf: LspWorkspaceFolder) (l: Microsoft.CodeAnalysis.Location) : Location option =
+    let isDocumentOfLocation (md: LspWorkspaceDecompiledMetadataDocument) =
+        match md.Document.TryGetSyntaxTree() with
+        | true, tree -> tree = l.SourceTree
+        | false, _ -> false
+
+    wf.DecompiledSymbolMetadata
+    |> Map.tryFindKey (fun _ md -> isDocumentOfLocation md)
+    |> Option.map (fun (projectFilePath, symbolMetadataName) ->
+        { Uri = encodeDecompiledDocumentUri projectFilePath symbolMetadataName
+          Range = l.GetLineSpan().Span |> Range.fromLinePositionSpan })
+
+/// A Location for a source location `l` in `wf`: on disk, in a decompiled document or nowhere.
+let workspaceFolderSourceLocation (wf: LspWorkspaceFolder) (l: Microsoft.CodeAnalysis.Location) : Location option =
+    let wfPathToUri path = workspaceFolderPathToUri path wf
+
+    Location.fromRoslynLocation wfPathToUri l
+    |> Option.orElseWith (fun () -> workspaceFolderDecompiledLocation wf l)
+
 /// If useMetadataUris is enabled and `l` points into a source-generated document in
 /// `wf`'s solution, returns a virtual csharp:/<proj>/generated/<hint> Location for it;
 /// otherwise returns None.
@@ -421,10 +445,8 @@ let workspaceFolderResolveSymbolLocation
 
     | false, true ->
         let locations: Location list =
-            let wfPathToUri path = workspaceFolderPathToUri path wf
-
             workspaceFolderSourceGeneratedLocation config l wf
-            |> Option.orElseWith (fun () -> Location.fromRoslynLocation wfPathToUri l)
+            |> Option.orElseWith (fun () -> workspaceFolderSourceLocation wf l)
             |> Option.toList
 
         async.Return(locations, [])
