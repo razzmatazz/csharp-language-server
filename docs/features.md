@@ -15,6 +15,13 @@ Clients fetch the source text for such a URI with LSP 3.18's
 `workspace/textDocumentContent` request, or with the custom `csharp/metadata`
 request for clients without 3.18 support.
 
+These documents are read-only, but navigation works inside them: definition,
+hover, references and the other features that never edit a document. For clients
+that use dynamic registration, those features are registered for the `csharp`
+scheme too. A `didOpen` for a document the server hasn't decompiled yet, such as
+one still open in the editor after a server restart, decompiles it again; a
+`csharp:/` document is never added to the solution as a file.
+
 ## Enabling the feature
 
 The feature is on by default for clients that send the LSP 3.18

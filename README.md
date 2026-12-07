@@ -139,7 +139,8 @@ definition on a symbol from an assembly finds nothing, and on source-generated
 code it returns the generator's file path, which usually doesn't exist on disk.
 The URI can then be passed to LSP 3.18's `workspace/textDocumentContent` request
 or the custom `csharp/metadata` request to retrieve the decompiled or generated
-source text.
+source text. Navigation (go to definition, hover, references and similar) works
+inside these read-only documents too.
 
 - Decompiled symbols: `csharp:/<project.csproj>/decompiled/<Symbol>.cs`
 - Source-generated files: `csharp:/<project.csproj>/generated/<HintName>`
