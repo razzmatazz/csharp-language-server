@@ -47,6 +47,7 @@
     <Compile Include="WorkspaceFolderTests.fs" />
     <Compile Include="WorkspaceFolderRegressionTests.fs" />
     <Compile Include="CallHierarchyTests.fs" />
+    <Compile Include="TypeHierarchyTests.fs" />
     <Compile Include="FoldingRangeTests.fs" />
     <Compile Include="LinkedEditingRangeTests.fs" />
     <Compile Include="SelectionRangeTests.fs" />

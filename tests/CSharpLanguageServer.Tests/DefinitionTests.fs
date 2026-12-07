@@ -1,8 +1,11 @@
 module CSharpLanguageServer.Tests.DefinitionTests
 
+open System
+
 open NUnit.Framework
 open Ionide.LanguageServerProtocol.Types
 
+open CSharpLanguageServer.Types
 open CSharpLanguageServer.Tests.Tooling
 open CSharpLanguageServer.Tests.Fixtures
 
@@ -126,3 +129,38 @@ let testDefinitionOnNamespaceFromMetadataInRazorFileReturnsNothing () =
     | None
     | Some(U2.C2 [||]) -> ()
     | _ -> failwithf "no location was expected but %A received" definition
+
+[<Test>]
+let ``definition of a type's own name in a decompiled csharp:/ document`` () =
+    use client = rentFixture "genericProject"
+
+    let csharpUriForSystemString =
+        client.SolutionDir
+        |> Uri
+        |> string
+        |> _.Substring("file:///".Length)
+        |> sprintf "csharp:/%s/Project/Project.csproj/decompiled/System.String.cs"
+
+    let metadataParams: CSharpMetadataParams =
+        { TextDocument = { Uri = csharpUriForSystemString } }
+
+    let _: CSharpMetadataResponse option =
+        client.Request("csharp/metadata", metadataParams)
+
+    // `String` in `public sealed class String`
+    let definitionParams: DefinitionParams =
+        { TextDocument = { Uri = csharpUriForSystemString }
+          Position = { Line = 12u; Character = 20u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let declaration: Declaration option =
+        client.Request("textDocument/definition", definitionParams)
+
+    let expectedLocations: Location array =
+        [| { Uri = csharpUriForSystemString
+             Range =
+               { Start = { Line = 12u; Character = 20u }
+                 End = { Line = 12u; Character = 26u } } } |]
+
+    Assert.That(declaration, Is.EqualTo(Some(U2<Location, Location array>.C2 expectedLocations)))

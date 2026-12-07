@@ -7,6 +7,7 @@ open NUnit.Framework
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.Server
 
+open CSharpLanguageServer.Types
 open CSharpLanguageServer.Tests.Tooling
 open CSharpLanguageServer.Tests.Fixtures
 
@@ -109,3 +110,38 @@ let ``test textDocument/documentHighlight highlights matching tags in .cshtml ma
 
     // <input ... />: no end tag to match
     Assert.That(highlightsAt 5u 6u, Is.EqualTo None)
+
+[<Test>]
+let ``test textDocument/documentHighlight works in a decompiled csharp:/ document`` () =
+    use client = rentFixture "genericProject"
+
+    let csharpUriForSystemString =
+        client.SolutionDir
+        |> Uri
+        |> string
+        |> _.Substring("file:///".Length)
+        |> sprintf "csharp:/%s/Project/Project.csproj/decompiled/System.String.cs"
+
+    let metadataParams: CSharpMetadataParams =
+        { TextDocument = { Uri = csharpUriForSystemString } }
+
+    let _: CSharpMetadataResponse option =
+        client.Request("csharp/metadata", metadataParams)
+
+    // `Length` in `public int Length`
+    let highlightParams: DocumentHighlightParams =
+        { TextDocument = { Uri = csharpUriForSystemString }
+          Position = { Line = 33u; Character = 12u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let highlights: DocumentHighlight[] option =
+        client.Request("textDocument/documentHighlight", highlightParams)
+
+    let expectedHighlights: DocumentHighlight list =
+        [ { Range =
+              { Start = { Line = 33u; Character = 12u }
+                End = { Line = 33u; Character = 18u } }
+            Kind = Some DocumentHighlightKind.Read } ]
+
+    Assert.That(highlights |> Option.map List.ofArray, Is.EqualTo(Some expectedHighlights))

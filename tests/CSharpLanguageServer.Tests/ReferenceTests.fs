@@ -6,6 +6,7 @@ open System.Threading
 open NUnit.Framework
 open Ionide.LanguageServerProtocol.Types
 
+open CSharpLanguageServer.Types
 open CSharpLanguageServer.Tests.Tooling
 open CSharpLanguageServer.Tests.Fixtures
 
@@ -347,3 +348,39 @@ let testReferencesOfTagHelperAreItsTagsAndAttributesInRazorFiles () =
 
     // <a asp-action="Index" href="#">
     Assert.That(referencesAt 4u 8u, Is.EqualTo<(uint32 * uint32 * uint32) array>([| (4u, 7u, 17u) |]))
+
+[<Test>]
+let ``test textDocument/references works in a decompiled csharp:/ document`` () =
+    use client = rentFixture "genericProject"
+
+    let csharpUriForSystemString =
+        client.SolutionDir
+        |> Uri
+        |> string
+        |> _.Substring("file:///".Length)
+        |> sprintf "csharp:/%s/Project/Project.csproj/decompiled/System.String.cs"
+
+    let metadataParams: CSharpMetadataParams =
+        { TextDocument = { Uri = csharpUriForSystemString } }
+
+    let _: CSharpMetadataResponse option =
+        client.Request("csharp/metadata", metadataParams)
+
+    // `Empty` in `public static readonly string Empty;`
+    let referenceParams: ReferenceParams =
+        { TextDocument = { Uri = csharpUriForSystemString }
+          Position = { Line = 15u; Character = 31u }
+          WorkDoneToken = None
+          PartialResultToken = None
+          Context = { IncludeDeclaration = true } }
+
+    let locations: Location[] option =
+        client.Request("textDocument/references", referenceParams)
+
+    let expectedLocations: Location array =
+        [| { Uri = csharpUriForSystemString
+             Range =
+               { Start = { Line = 15u; Character = 31u }
+                 End = { Line = 15u; Character = 36u } } } |]
+
+    Assert.That(locations, Is.EqualTo(Some expectedLocations))

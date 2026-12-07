@@ -1,8 +1,11 @@
 module CSharpLanguageServer.Tests.DocumentSymbolTests
 
+open System
+
 open NUnit.Framework
 open Ionide.LanguageServerProtocol.Types
 
+open CSharpLanguageServer.Types
 open CSharpLanguageServer.Tests.Tooling
 open CSharpLanguageServer.Tests.Fixtures
 
@@ -111,3 +114,34 @@ let ``test textDocument/documentSymbol root range covers file with namespace`` (
         Is.True,
         "Root range should cover the full file, not be an empty range at 0,0"
     )
+
+[<Test>]
+let ``documentSymbol names the root of a decompiled csharp:/ document after the type`` () =
+    use client = rentFixture "genericProject"
+
+    let csharpUriForSystemString =
+        client.SolutionDir
+        |> Uri
+        |> string
+        |> _.Substring("file:///".Length)
+        |> sprintf "csharp:/%s/Project/Project.csproj/decompiled/System.String.cs"
+
+    let metadataParams: CSharpMetadataParams =
+        { TextDocument = { Uri = csharpUriForSystemString } }
+
+    let _: CSharpMetadataResponse option =
+        client.Request("csharp/metadata", metadataParams)
+
+    let documentSymbolParams: DocumentSymbolParams =
+        { TextDocument = { Uri = csharpUriForSystemString }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let symbols: U2<SymbolInformation[], DocumentSymbol[]> option =
+        client.Request("textDocument/documentSymbol", documentSymbolParams)
+
+    match symbols with
+    | Some(U2.C2 symbols) ->
+        Assert.That(symbols[0].Kind, Is.EqualTo(SymbolKind.File))
+        Assert.That(symbols[0].Name, Is.EqualTo("System.String.cs"))
+    | _ -> failwithf "DocumentSymbol[] was expected, got %A" symbols

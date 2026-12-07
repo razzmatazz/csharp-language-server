@@ -1,8 +1,11 @@
 module CSharpLanguageServer.Tests.CallHierarchyTests
 
+open System
+
 open NUnit.Framework
 open Ionide.LanguageServerProtocol.Types
 
+open CSharpLanguageServer.Types
 open CSharpLanguageServer.Tests.Tooling
 open CSharpLanguageServer.Tests.Fixtures
 
@@ -329,3 +332,36 @@ let testCallHierarchyPrepareReturnsNoneForNonCallableSymbol () =
     match prepareResult with
     | Some _ -> Assert.Fail("prepareCallHierarchy should return None for non-callable symbols")
     | None -> ()
+
+[<Test>]
+let ``prepareCallHierarchy works in a decompiled csharp:/ document`` () =
+    use client = rentFixture "genericProject"
+
+    let csharpUriForSystemString =
+        client.SolutionDir
+        |> Uri
+        |> string
+        |> _.Substring("file:///".Length)
+        |> sprintf "csharp:/%s/Project/Project.csproj/decompiled/System.String.cs"
+
+    let metadataParams: CSharpMetadataParams =
+        { TextDocument = { Uri = csharpUriForSystemString } }
+
+    let _: CSharpMetadataResponse option =
+        client.Request("csharp/metadata", metadataParams)
+
+    // `Clone` in `public object Clone()`
+    let prepareParams: CallHierarchyPrepareParams =
+        { TextDocument = { Uri = csharpUriForSystemString }
+          Position = { Line = 173u; Character = 15u }
+          WorkDoneToken = None }
+
+    let prepareResult: CallHierarchyItem[] option =
+        client.Request("textDocument/prepareCallHierarchy", prepareParams)
+
+    match prepareResult with
+    | Some [| item |] ->
+        Assert.That(item.Name, Is.EqualTo("Clone()"))
+        Assert.That(item.Uri, Is.EqualTo(csharpUriForSystemString))
+        Assert.That(item.SelectionRange.Start, Is.EqualTo({ Line = 173u; Character = 15u }))
+    | _ -> failwithf "one CallHierarchyItem was expected, got %A" prepareResult
