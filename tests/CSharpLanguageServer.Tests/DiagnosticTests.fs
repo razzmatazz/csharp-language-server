@@ -1100,3 +1100,50 @@ let testWorkspaceDiagnosticsReturnUnchangedOnSecondPollForFileInTwoProjects () =
 
         Assert.That(fullReportUris, Is.Empty)
     | None -> Assert.Fail("expected Some from second workspace/diagnostic")
+
+[<Test>]
+let testWorkspaceDiagnosticsDoNotRecheckCleanProjectOnSecondPoll () =
+    // ProjectB has no diagnostics of its own, so it sends no reports and the client never
+    // holds a resultId for it.  The server used to recompute its diagnostics on every poll
+    // anyway, only to send nothing.
+    use client = activateFixture "multiProjectDiagnosticCycle"
+
+    let firstParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let firstReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", firstParams)
+
+    let previousResultIds =
+        match firstReport with
+        | Some report ->
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C1 full -> full.ResultId |> Option.map (fun rid -> { Uri = full.Uri; Value = rid })
+                | U2.C2 _ -> None)
+        | None -> failwith "expected Some from first workspace/diagnostic"
+
+    let projectsCheckedAfterFirstPoll =
+        client.GetDebugInfo().workspace.folders
+        |> List.sumBy _.workspaceDiagnosticsProjectsChecked
+
+    Assert.That(projectsCheckedAfterFirstPoll, Is.EqualTo(2L))
+
+    let secondParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = previousResultIds }
+
+    let _secondReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", secondParams)
+
+    let projectsCheckedAfterSecondPoll =
+        client.GetDebugInfo().workspace.folders
+        |> List.sumBy _.workspaceDiagnosticsProjectsChecked
+
+    Assert.That(projectsCheckedAfterSecondPoll, Is.EqualTo(projectsCheckedAfterFirstPoll))
