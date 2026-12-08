@@ -94,7 +94,7 @@ Razor source-generator outputs under `obj/`:
 ```
 obj/Debug/net8.0/Microsoft.CodeAnalysis.Razor.Compiler/
     Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator/
-        Views_OfficeOrders_OrdersMerge_cshtml.g.cs
+        Views_Orders_Merge_cshtml.g.cs
         Views_*.g.cs   (one per .cshtml view)
         ...
 .AssemblyAttributes.cs
@@ -113,7 +113,7 @@ locations fall within a `#line`-remapped region of the `.g.cs` are attributed to
 the `.cshtml` URI via `GetMappedLineSpan()`, while diagnostics on auto-generated
 code outside `#line` regions (e.g. `CS8019` on generated `using` directives) keep
 the `.g.cs` URI.  Both URIs appear in the same round in the log (e.g.
-`OrdersMerge.cshtml` at line ~218 101 and its `.g.cs` at line ~199 842).
+`Merge.cshtml` at line ~218 101 and its `.g.cs` at line ~199 842).
 
 ---
 
@@ -312,7 +312,7 @@ With Fix 1 and Fix 2 above already implemented (resultId caching + generated-fil
 filtering) and the sequential per-project processing from
 `plans/interactive-request-latency-vs-analyzers.md` (Option C) also in place, a
 live `csharp-ls` session against a real, large multi-project solution (73
-projects, `~/csharp-ls-rpc.log`) still showed periodic CPU spikes (up to ~17% sustained,
+projects, captured with `--rpclog`) still showed periodic CPU spikes (up to ~17% sustained,
 occasionally much higher) and a rapidly-growing rpc log (140 MB+ within a single
 session). Two additional, narrower inefficiencies were identified in
 `Handlers/Diagnostic.fs` and prototyped:
@@ -417,7 +417,7 @@ files.
 - https://github.com/microsoft/vscode-languageserver-node/issues/1261 — "Workspace
   diagnostic pull retries continuously even when sending
   DiagnosticServerCancellationData error"
-- Reference session: `~/csharp-ls-rpc.log` against a large real-world solution
+- Reference session: an rpc log against a large real-world solution
   (73 projects), captured after a VS Code restart with both prototyped fixes live
 
 ---

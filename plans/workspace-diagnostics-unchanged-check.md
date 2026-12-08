@@ -10,7 +10,7 @@ reports again. VS Code polls about every 2 seconds, so this runs for the whole s
 ## Observed symptom
 
 Reported as "requests on `.cshtml` files (outline, highlights, …) take long to respond in VS
-Code". `~/csharp-ls-rpc.log` (2026-12-07, `printlog.slnx`, 57 projects, 126 MB):
+Code". An rpc log (2026-12-07, a 57-project solution with Razor views, 126 MB):
 
 - `textDocument/documentSymbol` on `.cshtml` is not slow itself: every request is answered
   immediately with `null` (no Razor outline support yet).
@@ -46,9 +46,9 @@ Razor diagnostics are reported against the `.cshtml` URI (via `#line` and
 `clientKnownResultsForProject` is always empty, so `clientHasCurrentProjectVersion` is always
 false, even though the client already holds the current resultId for each of those URIs.
 
-Projects affected in the log: `Printlog.AccountWeb` (`Views/_ViewImports.cshtml`),
-`Printlog.OmnigetApp` (`Views/_ViewImports.cshtml` with 95 diagnostics, plus 5 other views),
-`Printlog.Web.UserPart`. All are re-reported as `full` with the same resultId the client sent.
+Projects affected in the log: three web projects, each through `Views/_ViewImports.cshtml`
+(one with 95 diagnostics, plus 5 other views). All are re-reported as `full` with the same
+resultId the client sent.
 
 The empty-report pass below it has the same blind spot: a `.cshtml` that becomes clean is
 never sent an empty `full` report, so its stale diagnostics stay in VS Code.
@@ -94,6 +94,6 @@ diagnostic in a view):
 
 ## Acceptance criteria
 
-- In steady state (no edits), every `workspace/diagnostic` poll against `printlog.slnx` is
+- In steady state (no edits), every `workspace/diagnostic` poll against such a solution is
   made of `"unchanged"` items only.
 - Interactive requests on `.cshtml` files are no longer delayed by diagnostic streaming.

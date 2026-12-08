@@ -783,7 +783,7 @@ argument's own name" rule actually work in the two most common shapes it current
 
 A seventh sample, from a live editor session against a large private ERP/CRM codebase (contract
 pricing, product, and device-management "ops"/repository classes), captured via
-`~/csharp-ls-rpc.log`. Unlike the earlier samples' single-file/single-request snapshots, this
+an rpc log (`--rpclog`). Unlike the earlier samples' single-file/single-request snapshots, this
 session spanned many `textDocument/inlayHint` responses across several files. Label-frequency
 tally across the whole session, top entries:
 
@@ -955,7 +955,7 @@ and `oldValue`/`newValue`-style handlers are concrete, real examples where hints
 A targeted follow-up spot-check of two more files from the same private ERP/CRM-adjacent codebase
 session as the seventh sample (an entity class with a hand-written `Equals`/`GetHashCode`
 override plus a FluentNHibernate mapping class, and a small trace/log-event handler class),
-captured via `~/csharp-ls-rpc.log`. Unlike the seventh sample's broad label-frequency tally, this
+captured via an rpc log (`--rpclog`). Unlike the seventh sample's broad label-frequency tally, this
 was a narrow, line-by-line check of a single `textDocument/inlayHint` response per file — but it
 surfaced two new type-hint redundancy shapes not covered by any of the six `isTypeSpelledOutIn*`
 rules implemented so far, both now fixed:
@@ -1017,7 +1017,7 @@ initializer" rule family.
 
 A further follow-up spot-check of a message/event-processing handler class (illustrative
 description) from the same private ERP/CRM-adjacent codebase session as the seventh and eighth
-samples, captured via `~/csharp-ls-rpc.log`. Like the eighth sample, this was a narrow,
+samples, captured via an rpc log (`--rpclog`). Like the eighth sample, this was a narrow,
 line-by-line check rather than a broad label-frequency tally -- but it surfaced one more type-hint
 redundancy shape not covered by any of the seven `isTypeSpelledOutIn*`-family rules implemented so
 far.
