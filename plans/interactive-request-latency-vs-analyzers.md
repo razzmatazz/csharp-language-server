@@ -388,7 +388,7 @@ serviced by `max 1 Environment.ProcessorCount` dedicated, background,
 `getWorkspaceDiagnosticReports` was left unchanged, per the design.
 
 A second reference session was captured against the same 59-project
-solution (`~/csharp-ls-rpc.log`, distinct from the log referenced
+solution (an rpc log distinct from the one referenced
 elsewhere in this doc) with the fix live. The result: **no material
 improvement.** Completion requests issued while `workspace/diagnostic`'s
 initial full-solution scan was in flight (ids `39`, `56`, `57` in that log,
@@ -652,6 +652,6 @@ symptom; bounding the CPU-heavy work at its source is the direct fix.
 - `src/CSharpLanguageServer/Runtime/RequestScheduling.fs` — `RequestMode`, `processRequestQueue`
 - `plans/workspace-diagnostics-flood.md` — companion plan for polling volume/frequency
 - First reference session log: `csharp-ls-rpc.log` (59-project solution, `analyzersEnabled: true`) — completion request ids 42, 50, 51 cancelled by the client with no server response while a `workspace/diagnostic` analyzer sweep was in flight; captured before Option B existed
-- Second reference session log: `~/csharp-ls-rpc.log` (same 59-project solution) — completion request ids 39, 56, 57 cancelled the same way, captured with Option B's dedicated analyzer thread pool live, demonstrating it does not fix the problem
+- Second reference session log: rpc log (same 59-project solution) — completion request ids 39, 56, 57 cancelled the same way, captured with Option B's dedicated analyzer thread pool live, demonstrating it does not fix the problem
 - Roslyn `DiagnosticIncrementalAnalyzer.CompilationManager` — precedent for `concurrentAnalysis: false` in an IDE context (dotnet/roslyn PR #77113)
 - OmniSharp `OmniSharp.Roslyn` diagnostics provider — independent precedent for `concurrentAnalysis: false`

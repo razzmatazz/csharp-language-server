@@ -13,8 +13,8 @@ when the client advertises the matching capability. `csharp/metadata` and the
 References:
 - Spec: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/
 - Meta model: https://raw.githubusercontent.com/microsoft/language-server-protocol/gh-pages/_specifications/lsp/3.18/metaModel/metaModel.json
-- Roslyn (`~/src/roslyn`, `src/LanguageServer/Protocol`) for comparison
-- eglot-csharp (`~/src/eglot-csharp/eglot-csharp.el`), which already calls
+- Roslyn (`src/LanguageServer/Protocol` in dotnet/roslyn) for comparison
+- eglot-csharp (`eglot-csharp.el`), which already calls
   `workspace/textDocumentContent` for Roslyn's `roslyn-source-generated://` URIs
 
 ---
