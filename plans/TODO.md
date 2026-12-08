@@ -34,6 +34,13 @@ background CPU on large solutions. Fix idea: cache server-side the project versi
 
 ---
 
+## Workspace diagnostics: hold the poll open while nothing changed
+
+See `plans/workspace-diagnostics-long-poll.md`: answer an all-unchanged `workspace/diagnostic`
+poll only once the solution changes, stream only changed reports, and timestamp `--rpclog`.
+
+---
+
 ## Razor folding without waiting for the solution or the generator
 
 See `plans/razor-folding-without-generator.md`: the first `foldingRange` on a `.cshtml` waits
