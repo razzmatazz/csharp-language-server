@@ -34,6 +34,13 @@ background CPU on large solutions. Fix idea: cache server-side the project versi
 
 ---
 
+## JSON-RPC: cancel an outbound call
+
+See `plans/jsonrpc-outbound-call-cancellation.md`: the transport can't cancel a call it sent,
+so tests of long-running requests send `$/cancelRequest` by hand.
+
+---
+
 ## Workspace diagnostics: hold the poll open while nothing changed
 
 See `plans/workspace-diagnostics-long-poll.md`: answer an all-unchanged `workspace/diagnostic`
