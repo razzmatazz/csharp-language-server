@@ -1,5 +1,13 @@
 # TODO
 
+## Tests: one fluid pool of reusable server processes
+
+See `plans/test-server-process-reuse.md`: end sessions with a `$/csharp/reset` request
+instead of killing the server, and let one pool reuse live processes for ad-hoc and pooled
+fixtures alike — ~45 % faster per reused boot, ~10 startups per run instead of 204.
+
+---
+
 ## Bump Microsoft.Build.Locator version
 
 ## Razor markup support
