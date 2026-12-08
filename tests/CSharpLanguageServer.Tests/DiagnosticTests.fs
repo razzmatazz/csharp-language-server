@@ -699,7 +699,18 @@ let testWorkspaceDiagnosticsStreamingPollIsHeldUntilSolutionChanges () =
     // VS Code re-polls workspace/diagnostic 2 s after each response, forever.  Like Roslyn,
     // a streaming poll should be held open until the solution changes, instead of being
     // answered at once and restarting that loop.
-    use client = activateFixture "testDiagnosticsWork"
+    let holdingProfile =
+        { defaultClientProfile with
+            ServerConfig =
+                { defaultClientProfile.ServerConfig with
+                    debug =
+                        Some
+                            { defaultClientProfile.ServerConfig.debug.Value with
+                                holdWorkspaceDiagnosticPolls = Some true } } }
+
+    use client =
+        activateFixtureExt "testDiagnosticsWork" holdingProfile emptyFixturePatch id
+
     use classFile = client.Open("Project/Class.cs")
 
     let token1: ProgressToken = Guid.NewGuid() |> string |> U2.C2
@@ -772,17 +783,27 @@ let testWorkspaceDiagnosticsStreamingPollIsHeldUntilSolutionChanges () =
         "expected the held streaming poll to be answered after Class.cs changed"
     )
 
-    // the client then polls again and gets the fixed Class.cs streamed as a full report
+    // the client then polls again: the fixed Class.cs is streamed as a full report at once,
+    // and that poll in turn is held until the next change
     let token3: ProgressToken = Guid.NewGuid() |> string |> U2.C2
 
     let thirdParams: WorkspaceDiagnosticParams =
         { secondParams with
             PartialResultToken = Some token3 }
 
-    let _: WorkspaceDiagnosticReport option =
-        client.Request("workspace/diagnostic", thirdParams)
+    // still held when the test ends, so it fails with "Transport shut down" then: keep it
+    // in a task, where that failure goes unobserved instead of crashing the test host
+    let _thirdPoll =
+        async {
+            return
+                client.Request<WorkspaceDiagnosticParams, WorkspaceDiagnosticReport option>(
+                    "workspace/diagnostic",
+                    thirdParams
+                )
+        }
+        |> Async.StartAsTask
 
-    let streamedItems =
+    let streamedClassReport () =
         client.GetProgressParams token3
         |> List.collect (fun pp ->
             match pp.Value.JsonElement.TryGetProperty("items") with
@@ -792,15 +813,17 @@ let testWorkspaceDiagnosticsStreamingPollIsHeldUntilSolutionChanges () =
                 |> deserialize<WorkspaceDocumentDiagnosticReport[]>
                 |> List.ofArray
             | false, _ -> [])
-
-    let classReport =
-        streamedItems
         |> List.tryPick (fun item ->
             match item with
             | U2.C1 full -> if full.Uri = classFile.Uri then Some full else None
             | U2.C2 _ -> None)
 
-    Assert.That(classReport.IsSome, Is.True, "expected a full report for Class.cs streamed after it changed")
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds 30.0)
+        (fun () -> (streamedClassReport ()).IsSome)
+        "expected a full report for Class.cs streamed after it changed"
+
+    let classReport = streamedClassReport ()
 
     let errorItems =
         classReport.Value.Items
@@ -810,7 +833,17 @@ let testWorkspaceDiagnosticsStreamingPollIsHeldUntilSolutionChanges () =
 
 [<Test>]
 let testHeldWorkspaceDiagnosticsPollIsAnsweredWhenCancelled () =
-    use client = activateFixture "testDiagnosticsWork"
+    let holdingProfile =
+        { defaultClientProfile with
+            ServerConfig =
+                { defaultClientProfile.ServerConfig with
+                    debug =
+                        Some
+                            { defaultClientProfile.ServerConfig.debug.Value with
+                                holdWorkspaceDiagnosticPolls = Some true } } }
+
+    use client =
+        activateFixtureExt "testDiagnosticsWork" holdingProfile emptyFixturePatch id
 
     let firstParams: WorkspaceDiagnosticParams =
         { WorkDoneToken = None
