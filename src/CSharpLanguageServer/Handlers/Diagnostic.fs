@@ -222,7 +222,12 @@ module Diagnostic =
                             allDiags
                             |> Seq.filter (fun d ->
                                 let path = d.Location.GetMappedLineSpan().Path
-                                not (sourceGeneratedFilePaths.Contains(path)) && not (isUnderObjDir path))
+
+                                // a diagnostic with no location (e.g. CS5001, no Main) has no
+                                // path and belongs to no document
+                                not (String.IsNullOrEmpty path)
+                                && not (sourceGeneratedFilePaths.Contains(path))
+                                && not (isUnderObjDir path))
                             |> Seq.map (Diagnostic.fromRoslynDiagnostic pathToUri)
                             |> Seq.filter (snd >> isOwnedByProject)
                             |> Seq.groupBy snd
