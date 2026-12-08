@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Workspace diagnostics polls are held until the solution changes, instead of VS Code re-polling every 2 seconds
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
+* Workspace diagnostics no longer drop a whole project's report when it has a diagnostic with no location (e.g. CS5001)
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
+* `--rpclog` lines start with a timestamp and the milliseconds since the previous line
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
 * Workspace diagnostics no longer re-send Razor views and files shared by several projects on every poll, which slowed down other requests in VS Code
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/451
 * Highlights, references, go to definition on a declaration, call and type hierarchy work inside decompiled `csharp:/` documents, and their outline no longer shows an internal path
