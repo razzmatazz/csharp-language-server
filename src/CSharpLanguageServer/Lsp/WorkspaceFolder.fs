@@ -679,9 +679,16 @@ let workspaceFolderAdditionalTextDocumentTextUpdated
     workspaceFolderLoadedSolutionReplaced sln wf
 
 let workspaceFolderDocumentTextUpdated (doc: Document) (newSourceText: SourceText) (wf: LspWorkspaceFolder) =
-    let sln = newSourceText |> doc.WithText |> _.Project.Solution
+    // didOpen sends the text the solution usually already has, and didClose reloads an
+    // unchanged file from disk. Forking the solution for the same text still invalidates the
+    // project's compilation and those of the projects that depend on it, which reruns their
+    // source generators and rebinds on the next semantic request.
+    match doc.TryGetText() with
+    | true, currentText when currentText.ContentEquals newSourceText -> wf
+    | _ ->
+        let sln = newSourceText |> doc.WithText |> _.Project.Solution
 
-    workspaceFolderLoadedSolutionReplaced sln wf
+        workspaceFolderLoadedSolutionReplaced sln wf
 
 let workspaceFolderDocumentRemoved (uri: string) (wf: LspWorkspaceFolder) : LspWorkspaceFolder =
     let removeDoc (solution: Solution) =
