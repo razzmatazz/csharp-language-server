@@ -329,3 +329,43 @@ let ``workspace diagnostics do not include diagnostics from source-generated fil
                 "workspace/diagnostic should not report diagnostics from source-generated files, but got URIs: %A"
                 generatedFileUris
         )
+
+[<Test>]
+let ``generated code catches up with an edit once the file is saved`` () =
+    // Generators run in Roslyn's Balanced mode: an edit reuses their last output, and a save
+    // reruns them. NamesGenerator emits Generated.Names.<X> for each class named *Model, so
+    // code using a member generated from a class added in this edit compiles once saved.
+    use client =
+        activateFixtureExt "projectWithSourceGenerator" pullDiagnosticsClientProfile prebuildGenerator id
+
+    use classFile = client.Open "Project/Class.cs"
+
+    let diagnosticParams: DocumentDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          TextDocument = { Uri = classFile.Uri }
+          Identifier = None
+          PreviousResultId = None }
+
+    let diagnosticCodes () =
+        match client.Request<_, DocumentDiagnosticReport option>("textDocument/diagnostic", diagnosticParams) with
+        | Some(U2.C1 report) ->
+            report.Items
+            |> Array.choose (fun d ->
+                match d.Code with
+                | Some(U2.C2 code) -> Some code
+                | Some(U2.C1 code) -> Some(string code)
+                | None -> None)
+        | other -> failwithf "expected a full diagnostic report, got %A" other
+
+    // compile once so the generators have run and their output is cached
+    diagnosticCodes () |> ignore
+
+    classFile.Change(
+        classFile.GetFileContents()
+        + "\nclass FooModel { }\nclass UsesGenerated { string X => Generated.Names.FooModel; }\n"
+    )
+
+    classFile.Save()
+
+    Assert.That(diagnosticCodes (), Does.Not.Contain "CS0117", "Generated.Names.FooModel should exist after save")

@@ -6,6 +6,7 @@ open System.IO
 open System.Reflection
 open System.Threading
 open System.Collections.Generic
+open System.Collections.Immutable
 open System.Text.Json
 open System.Xml.Linq
 
@@ -28,6 +29,56 @@ open CSharpLanguageServer.Roslyn.WorkspaceServices
 open CSharpLanguageServer.Roslyn.Razor
 
 let private logger = Logging.getLoggerByName "Roslyn.Solution"
+
+/// Bump every project's source generator execution version, as Roslyn's language server does on
+/// save. With SourceGeneratorExecution = Balanced (see WorkspaceServices.fs) an edit reuses the
+/// generators' last output; the next compilation after this reruns them, incrementally.
+/// Solution.UpdateSpecificSourceGeneratorExecutionVersions and the version types are internal.
+let private sourceGeneratorVersionsRefresh: (Solution -> Solution) option =
+    try
+        let flags = BindingFlags.Instance ||| BindingFlags.NonPublic ||| BindingFlags.Public
+        let solutionType = typeof<Solution>
+
+        let getVersionMI =
+            solutionType.GetMethod("GetSourceGeneratorExecutionVersion", flags) |> Option.ofObj
+
+        let updateMI =
+            solutionType.GetMethod("UpdateSpecificSourceGeneratorExecutionVersions", flags)
+            |> Option.ofObj
+
+        match getVersionMI, updateMI with
+        | Some getVersionMI, Some updateMI ->
+            let versionType = getVersionMI.ReturnType
+            let mapType = updateMI.GetParameters().[0].ParameterType
+            let incrementMinorMI = versionType.GetMethod("IncrementMinorVersion") |> nonNull "IncrementMinorVersion"
+
+            let createBuilderMI =
+                typeof<ImmutableSortedDictionary>.GetMethods()
+                |> Array.find (fun m -> m.Name = "CreateBuilder" && m.GetParameters().Length = 0)
+                |> _.MakeGenericMethod(typeof<ProjectId>, versionType)
+
+            Some(fun (solution: Solution) ->
+                let builder = createBuilderMI.Invoke(null, [||]) |> nonNull "CreateBuilder"
+                let builderType = builder.GetType()
+                let addMI = builderType.GetMethod("Add", [| typeof<ProjectId>; versionType |]) |> nonNull "Builder.Add"
+                let toImmutableMI = builderType.GetMethod("ToImmutable") |> nonNull "Builder.ToImmutable"
+
+                for projectId in solution.ProjectIds do
+                    let version = getVersionMI.Invoke(solution, [| projectId |])
+                    addMI.Invoke(builder, [| projectId; incrementMinorMI.Invoke(version, [||]) |]) |> ignore
+
+                let map = Activator.CreateInstance(mapType, [| toImmutableMI.Invoke(builder, [||]) |])
+                updateMI.Invoke(solution, [| map |]) |> unbox<Solution>)
+        | _ -> None
+    with _ ->
+        None
+
+/// The solution with every project's source generators due to rerun on the next compilation.
+/// Unchanged when the Roslyn internals above have moved.
+let solutionWithSourceGeneratorsRerun (solution: Solution) : Solution =
+    match sourceGeneratorVersionsRefresh with
+    | Some refresh -> refresh solution
+    | None -> solution
 
 let initializeMSBuild () : unit =
     let vsInstanceQueryOpt = VisualStudioInstanceQueryOptions.Default

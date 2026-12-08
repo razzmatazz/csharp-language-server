@@ -690,6 +690,13 @@ let workspaceFolderDocumentTextUpdated (doc: Document) (newSourceText: SourceTex
 
         workspaceFolderLoadedSolutionReplaced sln wf
 
+/// Rerun the solution's source generators on the next compilation (see
+/// solutionWithSourceGeneratorsRerun): edits reuse their last output until then.
+let workspaceFolderSourceGeneratorsRerun (wf: LspWorkspaceFolder) : LspWorkspaceFolder =
+    match wf.Solution with
+    | Loaded _ -> workspaceFolderLoadedSolutionUpdated solutionWithSourceGeneratorsRerun wf
+    | _ -> wf
+
 let workspaceFolderDocumentRemoved (uri: string) (wf: LspWorkspaceFolder) : LspWorkspaceFolder =
     let removeDoc (solution: Solution) =
         let filename = workspaceFolderUriToPath uri wf
