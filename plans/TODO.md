@@ -48,10 +48,11 @@ only once the solution changes, and stream only changed reports.
 
 ---
 
-## Workspace change awaiters
+## Diagnostics actor
 
-See `plans/workspace-change-awaiters.md`: wake a held `workspace/diagnostic` poll from the
-server loop when the workspace changes, instead of re-checking every 500 ms.
+See `plans/diagnostics-actor.md`: wake held `workspace/diagnostic` polls from the server loop,
+share one per-document computation between push and pull, then move push and pulls into a
+diagnostics actor with a shared cache and content-based resultIds.
 
 ---
 
