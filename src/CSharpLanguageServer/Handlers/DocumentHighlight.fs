@@ -57,9 +57,7 @@ module DocumentHighlight =
         let docSet: ImmutableHashSet<Document> option =
             docMaybe |> Option.map (fun doc -> ImmutableHashSet.Create(doc))
 
-        let! refs =
-            SymbolFinder.FindReferencesAsync(symbol, project.Solution, docSet |> Option.toObj, cancellationToken = ct)
-            |> Async.AwaitTask
+        let! refs = solutionFindReferences symbol project.Solution (docSet |> Option.toObj) ct
 
         let! def =
             SymbolFinder.FindSourceDefinitionAsync(symbol, project.Solution, cancellationToken = ct)

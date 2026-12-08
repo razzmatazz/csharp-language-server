@@ -82,9 +82,7 @@ module References =
                         |> Seq.append regularDocs
                         |> ImmutableHashSet.CreateRange
 
-                    let! refs =
-                        SymbolFinder.FindReferencesAsync(symbol, solution, allDocs, ct)
-                        |> Async.AwaitTask
+                    let! refs = solutionFindReferences symbol solution allDocs ct
 
                     // a tag helper's usages are tags and attributes in .cshtml files
                     let! razorUsages = solutionFindRazorTagHelperUsages solution (fun _ -> true) symbol
