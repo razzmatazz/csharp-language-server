@@ -41,10 +41,10 @@ so tests of long-running requests send `$/cancelRequest` by hand.
 
 ---
 
-## Workspace diagnostics: hold the poll open while nothing changed
+## Workspace diagnostics: hold the poll open until something changes
 
-See `plans/workspace-diagnostics-long-poll.md`: answer an all-unchanged `workspace/diagnostic`
-poll only once the solution changes, stream only changed reports, and timestamp `--rpclog`.
+See `plans/workspace-diagnostics-long-poll.md`: like Roslyn, answer a `workspace/diagnostic` poll
+only once the solution changes, and stream only changed reports.
 
 ---
 
