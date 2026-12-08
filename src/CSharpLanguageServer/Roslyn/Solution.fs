@@ -5,6 +5,7 @@ open System.Diagnostics
 open System.IO
 open System.Reflection
 open System.Threading
+open System.Threading.Tasks
 open System.Collections.Generic
 open System.Collections.Immutable
 open System.Text.Json
@@ -79,6 +80,69 @@ let solutionWithSourceGeneratorsRerun (solution: Solution) : Solution =
     match sourceGeneratorVersionsRefresh with
     | Some refresh -> refresh solution
     | None -> solution
+
+/// The internal SymbolFinder.FindReferencesAsync overload that takes FindReferencesSearchOptions,
+/// with the options Roslyn's own Find References feature uses for a starting symbol.
+let private findReferencesWithFeatureOptions
+    : (ISymbol -> Solution -> IImmutableSet<Document> -> CancellationToken -> Task<ImmutableArray<FindSymbols.ReferencedSymbol>>) option =
+    try
+        let workspacesAssembly = typeof<Solution>.Assembly
+
+        let optionsType =
+            workspacesAssembly.GetType("Microsoft.CodeAnalysis.FindSymbols.FindReferencesSearchOptions")
+            |> nonNull "GetType(FindReferencesSearchOptions)"
+
+        let featureOptions =
+            optionsType.GetMethod("GetFeatureOptionsForStartingSymbol", BindingFlags.Public ||| BindingFlags.Static)
+            |> nonNull "GetFeatureOptionsForStartingSymbol"
+
+        let findReferences =
+            typeof<FindSymbols.SymbolFinder>.GetMethod(
+                "FindReferencesAsync",
+                BindingFlags.NonPublic ||| BindingFlags.Static,
+                null,
+                [| typeof<ISymbol>
+                   typeof<Solution>
+                   typeof<FindSymbols.IFindReferencesProgress>
+                   typeof<IImmutableSet<Document>>
+                   optionsType
+                   typeof<CancellationToken> |],
+                null
+            )
+            |> nonNull "SymbolFinder.FindReferencesAsync(..., FindReferencesSearchOptions, ...)"
+
+        Some(fun (symbol: ISymbol) (solution: Solution) (documents: IImmutableSet<Document>) (ct: CancellationToken) ->
+            let options = featureOptions.Invoke(null, [| box symbol |])
+
+            findReferences.Invoke(null, [| box symbol; box solution; null; box documents; options; box ct |])
+            :?> Task<ImmutableArray<FindSymbols.ReferencedSymbol>>)
+    with ex ->
+        logger.LogWarning(
+            "Find references falls back to cascading both ways through the type hierarchy: {error}",
+            ex.Message
+        )
+
+        None
+
+/// Finds references the way Roslyn's Find References feature does: the search cascades from the
+/// symbol up to members it overrides or implements, and down to members overriding it, but not
+/// back down from there. On an override of object.ToString, the public SymbolFinder API instead
+/// walks to every ToString override of every type in the solution and its references, which took
+/// over a minute on a large solution. `documents` (null means all) limits where references are
+/// searched for.
+let solutionFindReferences
+    (symbol: ISymbol)
+    (solution: Solution)
+    (documents: IImmutableSet<Document> | null)
+    (ct: CancellationToken)
+    : Async<FindSymbols.ReferencedSymbol seq> =
+    async {
+        match findReferencesWithFeatureOptions with
+        | Some find ->
+            let! refs = find symbol solution documents ct |> Async.AwaitTask
+            return refs :> FindSymbols.ReferencedSymbol seq
+        | None -> return! FindSymbols.SymbolFinder.FindReferencesAsync(symbol, solution, documents, ct) |> Async.AwaitTask
+    }
 
 let initializeMSBuild () : unit =
     let vsInstanceQueryOpt = VisualStudioInstanceQueryOptions.Default

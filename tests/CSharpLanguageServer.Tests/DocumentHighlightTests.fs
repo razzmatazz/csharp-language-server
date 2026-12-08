@@ -145,3 +145,41 @@ let ``test textDocument/documentHighlight works in a decompiled csharp:/ documen
             Kind = Some DocumentHighlightKind.Read } ]
 
     Assert.That(highlights |> Option.map List.ofArray, Is.EqualTo(Some expectedHighlights))
+
+[<Test>]
+let ``test textDocument/documentHighlight on an override leaves out sibling overrides`` () =
+    // From Derived.Name: its declaration, a call on Derived and a call through Base, but not the
+    // call on Other, which reaches Other.Name instead.
+    use client = rentFixture "genericProject"
+
+    use classFile =
+        client.OpenWithText(
+            "Project/Class.cs",
+            """class Base { public virtual string Name() => "b"; }
+class Derived : Base { public override string Name() => "d"; }
+class Other : Base { public override string Name() => "o"; }
+class Use {
+    string A(Derived d) => d.Name();
+    string B(Other o) => o.Name();
+    string C(Base b) => b.Name();
+}
+"""
+        )
+
+    let highlightParams: DocumentHighlightParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 1u; Character = 46u }
+          WorkDoneToken = None
+          PartialResultToken = None }
+
+    let highlights: DocumentHighlight[] option =
+        client.Request("textDocument/documentHighlight", highlightParams)
+
+    let highlightedLines =
+        highlights
+        |> Option.defaultValue [||]
+        |> Array.map _.Range.Start.Line
+        |> Array.distinct
+        |> Array.sort
+
+    Assert.That(highlightedLines, Is.EqualTo(box [| 1u; 4u; 6u |]))

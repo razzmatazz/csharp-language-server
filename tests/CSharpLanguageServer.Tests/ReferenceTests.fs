@@ -384,3 +384,40 @@ let ``test textDocument/references works in a decompiled csharp:/ document`` () 
                  End = { Line = 15u; Character = 36u } } } |]
 
     Assert.That(locations, Is.EqualTo(Some expectedLocations))
+
+[<Test>]
+let ``test textDocument/references on an override leaves out sibling overrides`` () =
+    // Like Roslyn's own Find References: from Derived.Name the search goes up to Base.Name (a call
+    // through Base may reach Derived.Name) but not back down to Other.Name, whose calls never
+    // reach Derived.Name. Cascading both ways also made this search walk every override of a
+    // widely overridden member, such as object.ToString.
+    use client = rentFixture "genericProject"
+
+    use classFile =
+        client.OpenWithText(
+            "Project/Class.cs",
+            """class Base { public virtual string Name() => "b"; }
+class Derived : Base { public override string Name() => "d"; }
+class Other : Base { public override string Name() => "o"; }
+class Use {
+    string A(Derived d) => d.Name();
+    string B(Other o) => o.Name();
+    string C(Base b) => b.Name();
+}
+"""
+        )
+
+    let referenceParams: ReferenceParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 1u; Character = 46u }
+          WorkDoneToken = None
+          PartialResultToken = None
+          Context = { IncludeDeclaration = false } }
+
+    let locations: Location[] option =
+        client.Request("textDocument/references", referenceParams)
+
+    let referencedLines =
+        locations |> Option.defaultValue [||] |> Array.map _.Range.Start.Line |> Array.sort
+
+    Assert.That(referencedLines, Is.EqualTo(box [| 4u; 6u |]))
