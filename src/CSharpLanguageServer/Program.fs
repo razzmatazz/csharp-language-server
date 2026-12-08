@@ -118,6 +118,8 @@ let entry args =
 
         let makeRpcLogCallback (path: string) : JsonRpcLogEntry -> unit =
             let writer = new StreamWriter(path, append = false)
+            let writerLock = obj ()
+            let lastLoggedAt = ref DateTime.UtcNow
 
             fun entry ->
                 let line =
@@ -128,8 +130,14 @@ let entry args =
                     | RpcWarn text -> sprintf "WARN  %s" text
                     | RpcDebug text -> sprintf "DEBUG %s" text
 
-                writer.WriteLine(line)
-                writer.Flush()
+                // called from both the read and the write path of the transport
+                lock writerLock (fun () ->
+                    let now = DateTime.UtcNow
+                    let sinceLast = int (now - lastLoggedAt.Value).TotalMilliseconds
+                    lastLoggedAt.Value <- now
+
+                    writer.WriteLine(sprintf "%s +%dms %s" (now.ToString("HH:mm:ss.fff")) sinceLast line)
+                    writer.Flush())
 
         let rpcLogCallback: (JsonRpcLogEntry -> unit) option =
             serverArgs.TryGetResult <@ RpcLog @> |> Option.map makeRpcLogCallback
