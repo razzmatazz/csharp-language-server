@@ -34,6 +34,13 @@ background CPU on large solutions. Fix idea: cache server-side the project versi
 
 ---
 
+## Razor folding without waiting for the solution or the generator
+
+See `plans/razor-folding-without-generator.md`: the first `foldingRange` on a `.cshtml` waits
+15–23 s for the solution load and the Razor generator; parse the open file on its own instead.
+
+---
+
 ## Parity with Microsoft's Roslyn language server
 
 See `plans/roslyn-parity.md`: selection ranges, found by running eglot-csharp's tests against
