@@ -694,6 +694,180 @@ let testWorkspaceDiagnosticsReturnUnchangedOnSecondPoll () =
                 Assert.Fail(sprintf "expected Unchanged on second poll but got full report for %s" fullReport.Uri)
     | None -> Assert.Fail("expected Some WorkspaceDiagnosticReport on second poll")
 
+[<Test>]
+let testWorkspaceDiagnosticsStreamingPollIsHeldUntilSolutionChanges () =
+    // VS Code re-polls workspace/diagnostic 2 s after each response, forever.  Like Roslyn,
+    // a streaming poll should be held open until the solution changes, instead of being
+    // answered at once and restarting that loop.
+    use client = activateFixture "testDiagnosticsWork"
+    use classFile = client.Open("Project/Class.cs")
+
+    let token1: ProgressToken = Guid.NewGuid() |> string |> U2.C2
+
+    let firstParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = Some token1
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let firstReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", firstParams)
+
+    let previousResultIds =
+        match firstReport with
+        | Some report ->
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C1 full -> full.ResultId |> Option.map (fun rid -> { Uri = full.Uri; Value = rid })
+                | U2.C2 unchanged ->
+                    Some
+                        { Uri = unchanged.Uri
+                          Value = unchanged.ResultId })
+        | None -> failwith "expected first workspace/diagnostic to succeed"
+
+    Assert.That(previousResultIds.Length > 0, Is.True, "expected resultIds from first poll")
+
+    let secondParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = Some(Guid.NewGuid() |> string |> U2.C2)
+          Identifier = None
+          PreviousResultIds = previousResultIds }
+
+    let secondPoll =
+        async {
+            return
+                client.Request<WorkspaceDiagnosticParams, WorkspaceDiagnosticReport option>(
+                    "workspace/diagnostic",
+                    secondParams
+                )
+        }
+        |> Async.StartAsTask
+
+    Assert.That(
+        secondPoll.Wait(TimeSpan.FromSeconds 2.0),
+        Is.False,
+        "expected a streaming poll with nothing changed to be held open, but it was answered"
+    )
+
+    // the held poll must not hold up other requests
+    let diagnosticParams: DocumentDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          TextDocument = { Uri = classFile.Uri }
+          Identifier = None
+          PreviousResultId = None }
+
+    let documentDiagnostic: DocumentDiagnosticReport option =
+        client.Request("textDocument/diagnostic", diagnosticParams)
+
+    Assert.That(documentDiagnostic.IsSome, Is.True, "expected textDocument/diagnostic to answer during a held poll")
+
+    // fix the compile error in Class.cs: the solution changed, so the held poll is answered
+    classFile.Change("class Class {}")
+
+    Assert.That(
+        secondPoll.Wait(TimeSpan.FromSeconds 30.0),
+        Is.True,
+        "expected the held streaming poll to be answered after Class.cs changed"
+    )
+
+    // the client then polls again and gets the fixed Class.cs streamed as a full report
+    let token3: ProgressToken = Guid.NewGuid() |> string |> U2.C2
+
+    let thirdParams: WorkspaceDiagnosticParams =
+        { secondParams with
+            PartialResultToken = Some token3 }
+
+    let _: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", thirdParams)
+
+    let streamedItems =
+        client.GetProgressParams token3
+        |> List.collect (fun pp ->
+            match pp.Value.JsonElement.TryGetProperty("items") with
+            | true, items ->
+                items
+                |> LSPAny.fromJsonElement
+                |> deserialize<WorkspaceDocumentDiagnosticReport[]>
+                |> List.ofArray
+            | false, _ -> [])
+
+    let classReport =
+        streamedItems
+        |> List.tryPick (fun item ->
+            match item with
+            | U2.C1 full -> if full.Uri = classFile.Uri then Some full else None
+            | U2.C2 _ -> None)
+
+    Assert.That(classReport.IsSome, Is.True, "expected a full report for Class.cs streamed after it changed")
+
+    let errorItems =
+        classReport.Value.Items
+        |> Array.filter (fun d -> d.Severity = Some DiagnosticSeverity.Error)
+
+    Assert.That(errorItems.Length, Is.EqualTo(0), "expected no errors in Class.cs after the fix")
+
+[<Test>]
+let testHeldWorkspaceDiagnosticsPollIsAnsweredWhenCancelled () =
+    use client = activateFixture "testDiagnosticsWork"
+
+    let firstParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let firstReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", firstParams)
+
+    let previousResultIds =
+        match firstReport with
+        | Some report ->
+            report.Items
+            |> Array.choose (fun item ->
+                match item with
+                | U2.C1 full -> full.ResultId |> Option.map (fun rid -> { Uri = full.Uri; Value = rid })
+                | U2.C2 _ -> None)
+        | None -> failwith "expected first workspace/diagnostic to succeed"
+
+    let secondParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          Identifier = None
+          PreviousResultIds = previousResultIds }
+
+    let secondPoll =
+        async {
+            return
+                client.Request<WorkspaceDiagnosticParams, WorkspaceDiagnosticReport option>(
+                    "workspace/diagnostic",
+                    secondParams
+                )
+        }
+        |> Async.StartAsTask
+
+    // the test client logs its own requests: find the id of the second poll to cancel it
+    let isWorkspaceDiagnosticCall (m: RpcMessageLogEntry) =
+        m.Source = Client
+        && (Some m.Message |> jeStringProp "method") = Some "workspace/diagnostic"
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds 5.0)
+        (fun () -> (client.GetRpcLog() |> Seq.filter isWorkspaceDiagnosticCall |> Seq.length) = 2)
+        "the second workspace/diagnostic request was never sent"
+
+    let secondPollId =
+        (client.GetRpcLog() |> Seq.filter isWorkspaceDiagnosticCall |> Seq.last).Message.GetProperty("id").GetInt32()
+
+    client.Notify("$/cancelRequest", ({ Id = U2.C1 secondPollId }: CancelParams))
+
+    // answered either with a result or a "request cancelled" error, but answered
+    let finished =
+        Threading.Tasks.Task.WhenAny(secondPoll, Threading.Tasks.Task.Delay(TimeSpan.FromSeconds 5.0)).Result
+
+    Assert.That(Object.ReferenceEquals(finished, secondPoll), Is.True, "expected a cancelled poll to be answered")
+
 /// Default (push-diagnostics) client capabilities, with analyzers turned on.
 let private pushAnalyzersProfile =
     { defaultClientProfile with
