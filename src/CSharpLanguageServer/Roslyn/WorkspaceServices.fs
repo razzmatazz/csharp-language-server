@@ -303,6 +303,31 @@ type RemoteHostClientProviderInterceptor(_logMessage) =
             | _ -> NotImplementedException(string invocation.Method) |> raise
 
 
+/// Answers IWorkspaceConfigurationService with SourceGeneratorExecution = Balanced: once a
+/// project's generators have run, an edit reuses their output instead of rerunning them on
+/// every keystroke (generators Roslyn marks as required, like Razor's, still rerun).
+type WorkspaceConfigurationServiceInterceptor() =
+    static let balancedOptions =
+        let workspacesAssembly = Assembly.Load "Microsoft.CodeAnalysis.Workspaces"
+
+        let optionsType =
+            workspacesAssembly.GetType "Microsoft.CodeAnalysis.Host.WorkspaceConfigurationOptions"
+            |> nonNull "GetType(Microsoft.CodeAnalysis.Host.WorkspaceConfigurationOptions)"
+
+        let preferenceType =
+            workspacesAssembly.GetType "Microsoft.CodeAnalysis.Host.SourceGeneratorExecutionPreference"
+            |> nonNull "GetType(Microsoft.CodeAnalysis.Host.SourceGeneratorExecutionPreference)"
+
+        let balanced = Enum.Parse(preferenceType, "Balanced")
+        Activator.CreateInstance(optionsType, [| balanced; box false |])
+
+    interface IInterceptor with
+        member __.Intercept(invocation: IInvocation) =
+            match invocation.Method.Name with
+            | "get_Options" -> invocation.ReturnValue <- balancedOptions
+            | _ -> NotImplementedException(string invocation.Method) |> raise
+
+
 type WorkspaceServicesInterceptor() =
     // A ProxyGenerator caches generated proxy *types* per instance; creating a
     // fresh generator on every intercepted GetService call defeats that cache
@@ -311,11 +336,31 @@ type WorkspaceServicesInterceptor() =
 
     let logger = Logging.getLoggerByName "WorkspaceServicesInterceptor"
 
+    static let workspaceConfigurationServiceTypeName =
+        "Microsoft.CodeAnalysis.Host.IWorkspaceConfigurationService"
+
+    // Roslyn exports a default for this service, so it never reaches the null branch below;
+    // it is read on every compilation, so build the proxy once.
+    static let workspaceConfigurationService =
+        lazy
+            (let serviceType =
+                Assembly.Load("Microsoft.CodeAnalysis.Workspaces").GetType workspaceConfigurationServiceTypeName
+                |> nonNull "GetType(IWorkspaceConfigurationService)"
+
+             lock generator (fun () ->
+                 generator.CreateInterfaceProxyWithoutTarget(serviceType, WorkspaceConfigurationServiceInterceptor())))
+
     interface IInterceptor with
         member __.Intercept(invocation: IInvocation) =
             invocation.Proceed()
 
-            if invocation.Method.Name = "GetService" && invocation.ReturnValue = null then
+            if
+                invocation.Method.Name = "GetService"
+                && invocation.GenericArguments[0].FullName = workspaceConfigurationServiceTypeName
+            then
+                invocation.ReturnValue <- workspaceConfigurationService.Value
+
+            elif invocation.Method.Name = "GetService" && invocation.ReturnValue = null then
                 let updatedReturnValue =
                     let serviceType = invocation.GenericArguments[0]
 

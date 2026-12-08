@@ -280,7 +280,17 @@ module TextDocumentSync =
         async { return LspResult.notImplemented<TextEdit[] option>, LspWorkspaceUpdate.Empty }
 
     let didSave (context: RequestContext) (p: DidSaveTextDocumentParams) : Async<LspResult<unit> * LspWorkspaceUpdate> = async {
-        return Ok(), LspWorkspaceUpdate.Empty
+        // Source generators run in Roslyn's Balanced mode (see WorkspaceServices.fs): an edit
+        // reuses their last output. Like Roslyn's own language server, rerun them on save.
+        let! wf, _ = context.LoadWorkspaceFolder(p.TextDocument.Uri)
+
+        match wf with
+        | None -> return Ok(), LspWorkspaceUpdate.Empty
+        | Some wf ->
+            let wsUpdate =
+                LspWorkspaceUpdate.Empty.WithFolderUpdates(wf.Uri, [ workspaceFolderSourceGeneratorsRerun ])
+
+            return Ok(), wsUpdate
     }
 
     let didCloseCshtmlFile wf (p: DidCloseTextDocumentParams) =

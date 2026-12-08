@@ -25,3 +25,30 @@ public class HelloGenerator : IIncrementalGenerator
         });
     }
 }
+
+/// Emits <c>Generated.Names.&lt;X&gt;</c> for every class named <c>*Model</c>, so its output
+/// depends on the project's own source: a test can tell whether generated code is current.
+[Generator]
+public class NamesGenerator : IIncrementalGenerator
+{
+    public void Initialize(IncrementalGeneratorInitializationContext context)
+    {
+        var modelNames = context.SyntaxProvider
+            .CreateSyntaxProvider(
+                (node, _) => node is Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax c
+                             && c.Identifier.ValueText.EndsWith("Model"),
+                (ctx, _) => ((Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax)ctx.Node).Identifier.ValueText)
+            .Collect();
+
+        context.RegisterSourceOutput(modelNames, (ctx, names) =>
+        {
+            var source = new StringBuilder("namespace Generated;\npublic static class Names\n{\n");
+            foreach (var name in names)
+            {
+                source.Append($"    public const string {name} = \"{name}\";\n");
+            }
+            source.Append("}\n");
+            ctx.AddSource("Names.g.cs", SourceText.From(source.ToString(), Encoding.UTF8));
+        });
+    }
+}
