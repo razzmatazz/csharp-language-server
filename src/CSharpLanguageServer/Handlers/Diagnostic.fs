@@ -313,6 +313,38 @@ module Diagnostic =
                     yield! projectReports
         }
 
+    /// Wait until any workspace folder's solution differs from the one in `workspaceFolders`
+    /// (an edit, a file change, a reload) or the folder list itself changes.  Like Roslyn, a
+    /// poll is held open this way so the client does not re-poll every 2 s while nothing
+    /// changes; cancellation ends the wait.
+    let private waitForWorkspaceChange (context: RequestContext) (workspaceFolders: LspWorkspaceFolder list) =
+        let solutionsOf (folders: LspWorkspaceFolder list) =
+            folders |> List.map (fun wf -> wf.Uri, workspaceFolderLoadedSolution wf)
+
+        let isSameSolution (uri, solution) (otherUri, otherSolution) =
+            uri = otherUri
+            && match solution, otherSolution with
+               | Some s, Some o -> obj.ReferenceEquals(s, o)
+               | None, None -> true
+               | _ -> false
+
+        let solutionsAtStart = solutionsOf workspaceFolders
+
+        let rec loop () = async {
+            do! Async.Sleep 500
+            let! currentFolders = context.GetWorkspaceFolderList()
+            let currentSolutions = solutionsOf currentFolders
+
+            let unchanged =
+                currentSolutions.Length = solutionsAtStart.Length
+                && List.forall2 isSameSolution solutionsAtStart currentSolutions
+
+            if unchanged then
+                return! loop ()
+        }
+
+        loop ()
+
     let handleWorkspaceDiagnostic
         (context: RequestContext)
         (p: WorkspaceDiagnosticParams)
@@ -321,6 +353,11 @@ module Diagnostic =
             let knownResultIds =
                 p.PreviousResultIds |> Seq.map (fun r -> r.Uri, r.Value) |> Map.ofSeq
 
+            let holdPolls =
+                context.Config.debug
+                |> Option.bind _.holdWorkspaceDiagnosticPolls
+                |> Option.defaultValue true
+
             match p.PartialResultToken with
             | None ->
                 let! workspaceFolders = context.GetWorkspaceFolderList()
@@ -328,6 +365,18 @@ module Diagnostic =
                 let! diagnosticReports =
                     getWorkspaceDiagnosticReports context.Config knownResultIds workspaceFolders
                     |> AsyncSeq.toArrayAsync
+
+                // Without streaming the client only sees results in the response, so hold
+                // the poll only when there is nothing new to tell it.
+                let allUnchanged =
+                    diagnosticReports
+                    |> Array.forall (fun r ->
+                        match r with
+                        | U2.C1 _ -> false
+                        | U2.C2 _ -> true)
+
+                if holdPolls && not knownResultIds.IsEmpty && allUnchanged then
+                    do! waitForWorkspaceChange context workspaceFolders
 
                 let fullReport: WorkspaceDiagnosticReport = { Items = diagnosticReports }
                 return fullReport |> LspResult.success, LspWorkspaceUpdate.Empty
@@ -360,6 +409,11 @@ module Diagnostic =
                     AsyncSeq.ofSeq (Seq.initInfinite id)
                     |> AsyncSeq.zip (getWorkspaceDiagnosticReports context.Config knownResultIds workspaceFolders)
                     |> AsyncSeq.iterAsync sendWorkspaceDiagnosticReport
+
+                // The client already has the results via $/progress: hold the poll until
+                // something changes.  A first poll (no resultIds yet) is answered at once.
+                if holdPolls && not knownResultIds.IsEmpty then
+                    do! waitForWorkspaceChange context workspaceFolders
 
                 // Echo back an unchanged-kind stub for every document we streamed via
                 // $/progress. This gives the client the uri+resultId pairs it needs to

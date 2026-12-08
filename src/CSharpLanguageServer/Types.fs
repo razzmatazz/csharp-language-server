@@ -5,12 +5,18 @@ open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.JsonRpc
 
 type CSharpDebugConfiguration =
-    { solutionLoadDelay: int option
-      debugMode: bool option }
+    {
+        solutionLoadDelay: int option
+        debugMode: bool option
+        /// Hold a workspace/diagnostic poll open until the solution changes (default: true).
+        /// Tests turn it off so a second poll is answered at once.
+        holdWorkspaceDiagnosticPolls: bool option
+    }
 
     static member Default =
         { solutionLoadDelay = None
-          debugMode = None }
+          debugMode = None
+          holdWorkspaceDiagnosticPolls = None }
 
 type CSharpConfiguration =
     { logLevel: string option
@@ -54,7 +60,10 @@ let mergeCSharpConfiguration (oldConfig: CSharpConfiguration) (newConfig: CSharp
                 { solutionLoadDelay =
                     newDebug.solutionLoadDelay
                     |> Option.orElse (oldConfig.debug |> Option.bind _.solutionLoadDelay)
-                  debugMode = newDebug.debugMode |> Option.orElse (oldConfig.debug |> Option.bind _.debugMode) }
+                  debugMode = newDebug.debugMode |> Option.orElse (oldConfig.debug |> Option.bind _.debugMode)
+                  holdWorkspaceDiagnosticPolls =
+                    newDebug.holdWorkspaceDiagnosticPolls
+                    |> Option.orElse (oldConfig.debug |> Option.bind _.holdWorkspaceDiagnosticPolls) }
         | None -> oldConfig.debug
       solutionPathOverride = newConfig.solutionPathOverride |> Option.orElse oldConfig.solutionPathOverride }
 

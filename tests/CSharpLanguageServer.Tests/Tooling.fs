@@ -150,7 +150,9 @@ let defaultClientProfile =
             debug =
                 Some
                     { CSharpDebugConfiguration.Default with
-                        debugMode = Some true } }
+                        debugMode = Some true
+                        // most tests expect a second workspace/diagnostic poll to answer at once
+                        holdWorkspaceDiagnosticPolls = Some false } }
       ExtraEnv = Map.empty
       ExtraArgs = [] }
 

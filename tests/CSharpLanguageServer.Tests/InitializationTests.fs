@@ -668,8 +668,8 @@ let testWorkspacePhaseTransitionConfiguredLoadingReadyShuttingDown () =
                 { defaultClientProfile.ServerConfig with
                     debug =
                         Some
-                            { debugMode = Some true
-                              solutionLoadDelay = Some loadDelayMs } } }
+                            { defaultClientProfile.ServerConfig.debug.Value with
+                                solutionLoadDelay = Some loadDelayMs } } }
 
     use client =
         activateFixtureExt "genericProject" profileWithDelay emptyFixturePatch id
