@@ -48,6 +48,13 @@ only once the solution changes, and stream only changed reports.
 
 ---
 
+## Workspace change awaiters
+
+See `plans/workspace-change-awaiters.md`: wake a held `workspace/diagnostic` poll from the
+server loop when the workspace changes, instead of re-checking every 500 ms.
+
+---
+
 ## Razor folding without waiting for the solution or the generator
 
 See `plans/razor-folding-without-generator.md`: the first `foldingRange` on a `.cshtml` waits
