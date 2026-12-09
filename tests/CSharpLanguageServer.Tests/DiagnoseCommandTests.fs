@@ -23,7 +23,7 @@ let testDiagnoseCommandWorks () =
         |> _.FullName
 
     let processStartInfo = makeServerProcessInfo actualFixtureDir
-    processStartInfo.Arguments <- "--diagnose"
+    processStartInfo.Arguments <- "diagnose"
 
     let p = new Process()
     p.StartInfo <- processStartInfo
