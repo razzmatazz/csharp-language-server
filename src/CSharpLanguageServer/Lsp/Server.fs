@@ -102,6 +102,7 @@ let getServerCapabilities (config: CSharpConfiguration) (lspClient: InitializePa
 
 let configureRpcTransport
     (config: CSharpConfiguration)
+    (startupWarnings: string list)
     (stateActor: MailboxProcessor<ServerEvent>)
     (rpcTransport: MailboxProcessor<JsonRpcTransportEvent>)
     =
@@ -174,7 +175,9 @@ let configureRpcTransport
 
     let callHandlers: JsonRpcCallHandlerMap =
         Map.empty
-        |> Map.add "initialize" (callHandler ReadWrite (LifeCycle.handleInitialize getServerCapabilities))
+        |> Map.add
+            "initialize"
+            (callHandler ReadWrite (LifeCycle.handleInitialize startupWarnings getServerCapabilities))
         |> Map.add "codeAction/resolve" (callHandler ReadOnly CodeAction.resolve)
         |> Map.add "csharp/metadata" (callHandler ReadOnly CSharpMetadata.handle)
         |> Map.add "workspace/textDocumentContent" (callHandler ReadOnly TextDocumentContent.handle)
@@ -241,7 +244,11 @@ let configureRpcTransport
 
     callHandlers, notificationHandlers
 
-let startCore (config: CSharpConfiguration) (rpcLogCallback: (JsonRpcLogEntry -> unit) option) =
+let startCore
+    (config: CSharpConfiguration)
+    (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
+    (startupWarnings: string list)
+    =
     use input = Console.OpenStandardInput()
     use output = Console.OpenStandardOutput()
 
@@ -259,7 +266,7 @@ let startCore (config: CSharpConfiguration) (rpcLogCallback: (JsonRpcLogEntry ->
                 new CSharpLspClient(sendJsonRpcNotification rpcTransport, sendJsonRpcCall rpcTransport)
 
             stateActor.Post(ServerStarted(lspClient, fun () -> getJsonRpcStats rpcTransport))
-            configureRpcTransport config stateActor rpcTransport)
+            configureRpcTransport config startupWarnings stateActor rpcTransport)
 
     rpcTransport.PostAndAsyncReply(AwaitShutdown) |> Async.RunSynchronously
 

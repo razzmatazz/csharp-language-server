@@ -23,6 +23,7 @@ module LifeCycle =
     let private logger = Logging.getLoggerByName "LifeCycle"
 
     let handleInitialize
+        (startupWarnings: string list)
         (getServerCapabilities: CSharpConfiguration -> InitializeParams -> ServerCapabilities)
         (context: RequestContext)
         (p: InitializeParams)
@@ -60,6 +61,15 @@ module LifeCycle =
                         "csharp-ls: %s is released under MIT license and is not affiliated with Microsoft Corp.; see https://github.com/razzmatazz/csharp-language-server"
                         serverName
                 )
+
+            for warning in startupWarnings do
+                logger.LogWarning(warning)
+
+                do!
+                    context.LspClient.WindowLogMessage(
+                        { Type = MessageType.Warning
+                          Message = warning }
+                    )
 
             initializeMSBuild ()
 
