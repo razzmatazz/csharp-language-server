@@ -26,6 +26,7 @@ type ServerArguments =
     | Debug
     | [<AltCommandLine("-f")>] Features of features: string
     | RpcLog of path: string
+    | [<Hidden>] Allow_Reset
 
     interface IArgParserTemplate with
         member s.Usage =
@@ -37,6 +38,7 @@ type ServerArguments =
             | Debug -> "enable debug mode"
             | Features _ -> "enable optional features, comma-separated: [metadata-uris, razor-support]"
             | RpcLog _ -> "write RPC wire log to file (READ/WRITE/ERROR/...)"
+            | Allow_Reset -> "let the client start over with `$/csharp/reset` (for test suites)"
 
 type DiagnoseArguments =
     | [<AltCommandLine("-L")>] Locale of locale: string
@@ -241,7 +243,10 @@ let entry args =
                             jsonRpcLogCallback entry)
                     | None -> Some jsonRpcLogCallback
 
-                Server.startCore config combinedRpcLogCallback startupWarnings
+                let allowReset =
+                    serverCmdArgs |> Option.exists (fun a -> a.Contains ServerArguments.Allow_Reset)
+
+                Server.startCore config combinedRpcLogCallback startupWarnings allowReset
 
         exitCode
     with

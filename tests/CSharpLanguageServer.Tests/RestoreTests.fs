@@ -98,6 +98,27 @@ let testUnrestoredProjectIsRestoredOnLoad () =
     Assert.That(File.Exists(assetsFilePath client.SolutionDir), Is.True, "expected the server to have restored")
 
 [<Test>]
+let testNeverRestoredSolutionIsRestoredBeforeItsOnlyLoad () =
+    use client =
+        activateFixtureExt "projectNotRestored" defaultClientProfile assertNotRestored id
+
+    let errors = documentErrorCodes client "Project/Class.cs"
+    Assert.That(errors, Is.Empty, "expected no errors once the project has been restored")
+
+    // no obj/ at all, so the server restores first instead of loading, restoring and reloading
+    let loads =
+        client.GetRpcLog()
+        |> List.filter (fun m ->
+            m.Source = Server
+            && (Some m.Message |> jeStringProp "method") = Some "window/logMessage"
+            && (Some m.Message
+                |> indexJE "params"
+                |> jeStringProp "message"
+                |> Option.exists _.Contains("Finished loading solution")))
+
+    Assert.That(loads.Length, Is.EqualTo(1), "expected the solution to be loaded exactly once")
+
+[<Test>]
 let testProjectMissingItsTargetingPackIsRestoredOnLoad () =
     use client =
         activateFixtureExt "projectRestoredWithoutTargetingPack" defaultClientProfile restoreWithoutTargetingPack id

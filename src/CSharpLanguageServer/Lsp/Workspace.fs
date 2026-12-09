@@ -43,16 +43,21 @@ type LspWorkspacePhase =
     | ShuttingDown
 
 type LspWorkspace =
-    { Folders: LspWorkspaceFolder list
-      Phase: LspWorkspacePhase
-      LoadingCts: System.Threading.CancellationTokenSource option
-      ReloadPending: DateTime option
-      ReadyAwaiters: list<string * AsyncReplyChannel<LspWorkspaceFolder option>> }
+    {
+        Folders: LspWorkspaceFolder list
+        Phase: LspWorkspacePhase
+        LoadingCts: System.Threading.CancellationTokenSource option
+        /// The solution load started with LoadingCts; finishes (or is cancelled) after it.
+        LoadingTask: System.Threading.Tasks.Task option
+        ReloadPending: DateTime option
+        ReadyAwaiters: list<string * AsyncReplyChannel<LspWorkspaceFolder option>>
+    }
 
     static member Empty =
         { Folders = []
           Phase = LspWorkspacePhase.Uninitialized
           LoadingCts = None
+          LoadingTask = None
           ReloadPending = None
           ReadyAwaiters = [] }
 
@@ -240,11 +245,12 @@ let workspaceLoadingStarted
             onSolutionChange (results |> Array.toList)
         }
 
-        Async.Start(aggregatingAsync, cancellationToken = cts.Token)
+        let loadingTask = Async.StartAsTask(aggregatingAsync, cancellationToken = cts.Token)
 
         { updatedWorkspace with
             Phase = LspWorkspacePhase.Loading
-            LoadingCts = Some cts }
+            LoadingCts = Some cts
+            LoadingTask = Some loadingTask }
 
 /// Satisfy and release awaiters immediately where uri resolves to wf.Solution that is Loaded or Defunct
 let workspaceReadyAwaitersProcessed (workspace: LspWorkspace) : LspWorkspace =
@@ -309,4 +315,5 @@ let workspaceTeardown (workspace: LspWorkspace) : LspWorkspace =
         Phase = LspWorkspacePhase.ShuttingDown
         Folders = tornDownFolders
         LoadingCts = None
+        LoadingTask = None
         ReloadPending = None }

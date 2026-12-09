@@ -9,6 +9,7 @@ open System.Threading
 open NUnit.Framework
 
 open JsonRpc
+open JsonRpcFraming
 
 /// Unwraps a nullable reference, failing the test with `name` when it is null.
 /// NOTE: uses the `'T | null` union annotation rather than the classic `'T when 'T: null`
@@ -2659,3 +2660,148 @@ let testGetRpcStatsTimedCallArmsAndDisarmsTimer () =
     Assert.That(resolvedStats.TimerArmed, Is.EqualTo(false), "Timer must be disarmed after all timed calls resolve")
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
+
+[<Test>]
+let testFrameReaderPushBackIsDeliveredFirst () =
+    use input = makeInputStream [ """{"n":1}"""; """{"n":2}""" ]
+    let reader = JsonRpcFrameReader(input)
+
+    let readBody () =
+        match reader.ReadAsync(CancellationToken.None).Result with
+        | Frame body -> Encoding.UTF8.GetString(body)
+        | other -> failwithf "expected a frame, got %A" other
+
+    let first = reader.ReadAsync(CancellationToken.None).Result
+    reader.PushBack first
+
+    Assert.That(readBody (), Is.EqualTo("""{"n":1}"""))
+    Assert.That(readBody (), Is.EqualTo("""{"n":2}"""))
+    Assert.That(reader.ReadAsync(CancellationToken.None).Result, Is.EqualTo(EndOfStream))
+    Assert.That(reader.ReadAsync(CancellationToken.None).Result, Is.EqualTo(EndOfStream))
+
+[<Test>]
+let testFrameReaderCancelledPullLosesNoFrame () =
+    let writeEnd, input = makeOpenInput ()
+    use writeEnd = writeEnd
+    let reader = JsonRpcFrameReader(input)
+
+    use cts = new CancellationTokenSource()
+    let cancelledPull = reader.ReadAsync(cts.Token)
+    cts.Cancel()
+
+    Assert.That(waitUntil 5000 (fun () -> cancelledPull.IsCompleted), Is.True)
+    Assert.That(cancelledPull.IsCanceled, Is.True)
+
+    writeMessageToPipe writeEnd """{"n":1}"""
+
+    match reader.ReadAsync(CancellationToken.None).Wait(TimeSpan.FromSeconds 5.0) with
+    | false -> Assert.Fail("the frame written after the cancelled pull never arrived")
+    | true -> ()
+
+[<Test>]
+let testFrameReaderSkipsMalformedFrame () =
+    let bytes =
+        Array.append (Encoding.ASCII.GetBytes "X-Other: 1\r\n\r\n") (encodeMessage """{"n":1}""")
+
+    use input = new MemoryStream(bytes)
+    let reader = JsonRpcFrameReader(input)
+
+    match reader.ReadAsync(CancellationToken.None).Result with
+    | MalformedFrame _ -> ()
+    | other -> Assert.Fail(sprintf "expected a malformed frame, got %A" other)
+
+    match reader.ReadAsync(CancellationToken.None).Result with
+    | Frame body -> Assert.That(Encoding.UTF8.GetString(body), Is.EqualTo("""{"n":1}"""))
+    | other -> Assert.Fail(sprintf "expected a frame, got %A" other)
+
+[<Test>]
+let testShutdownFlushesRepliesOfCancelledHandlers () =
+    let request =
+        JsonSerializer.Serialize(
+            {| jsonrpc = "2.0"
+               id = 1
+               ``method`` = "test/hang"
+               ``params`` = {| |} |}
+        )
+
+    let started = new ManualResetEventSlim(false)
+
+    let handler _ctx = async {
+        started.Set()
+        do! Async.Sleep Timeout.Infinite
+        return Ok(JsonSerializer.SerializeToElement({| |}))
+    }
+
+    let writeEnd, input = makeOpenInput ()
+    use writeEnd = writeEnd
+    let output = new MemoryStream()
+
+    let server =
+        startJsonRpcTransport input output None (fun _ -> Map.ofList [ "test/hang", handler ], Map.empty)
+
+    writeMessageToPipe writeEnd request
+    Assert.That(started.Wait(TimeSpan.FromSeconds 5.0), Is.True)
+
+    shutdownJsonRpcTransport server |> Async.RunSynchronously
+
+    // no waiting: the -32800 reply must already be on the output when shutdown returns
+    output.Position <- 0L
+
+    match readMessage output |> Async.RunSynchronously with
+    | Some body ->
+        use doc = JsonDocument.Parse(ReadOnlyMemory<byte>(body))
+        Assert.That(doc.RootElement.GetProperty("id").GetInt32(), Is.EqualTo(1))
+        Assert.That(doc.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32800))
+    | None -> Assert.Fail("the cancelled handler's reply was not flushed before shutdown returned")
+
+[<Test>]
+let testNewTransportOnSameReaderPicksUpNextFrameWithFreshIds () =
+    let request (id: int) (methodName: string) =
+        JsonSerializer.Serialize(
+            {| jsonrpc = "2.0"
+               id = id
+               ``method`` = methodName
+               ``params`` = {| |} |}
+        )
+
+    let handler name _ctx = async { return Ok(JsonSerializer.SerializeToElement({| handledBy = name |})) }
+
+    let writeEnd, input = makeOpenInput ()
+    use writeEnd = writeEnd
+    let reader = JsonRpcFrameReader(input)
+    let output = new MemoryStream()
+
+    let first =
+        attachJsonRpcTransport reader output None (fun _ -> Map.ofList [ "test/a", handler "first" ], Map.empty)
+
+    writeMessageToPipe writeEnd (request 1 "test/a")
+    Assert.That(waitUntil 5000 (fun () -> countMessages output = 1), Is.True)
+
+    // an outbound call left pending is failed by the shutdown, and its id is the first one
+    let firstCall =
+        sendJsonRpcCall first "test/outbound" (JsonSerializer.SerializeToElement({| |}))
+        |> Async.StartAsTask
+
+    Assert.That(waitUntil 5000 (fun () -> countMessages output = 2), Is.True)
+    shutdownJsonRpcTransport first |> Async.RunSynchronously
+    Assert.That(firstCall.Wait(TimeSpan.FromSeconds 5.0), Is.True)
+
+    let second =
+        attachJsonRpcTransport reader output None (fun _ -> Map.ofList [ "test/b", handler "second" ], Map.empty)
+
+    writeMessageToPipe writeEnd (request 2 "test/b")
+    Assert.That(waitUntil 5000 (fun () -> countMessages output = 3), Is.True)
+
+    let secondCall =
+        sendJsonRpcCall second "test/outbound" (JsonSerializer.SerializeToElement({| |}))
+        |> Async.StartAsTask
+
+    let messages = waitForMessages output 4 5000
+
+    Assert.That(messages.[0].GetProperty("result").GetProperty("handledBy").GetString(), Is.EqualTo("first"))
+    Assert.That(messages.[1].GetProperty("id").GetInt32(), Is.EqualTo(1))
+    Assert.That(messages.[2].GetProperty("result").GetProperty("handledBy").GetString(), Is.EqualTo("second"))
+    Assert.That(messages.[3].GetProperty("id").GetInt32(), Is.EqualTo(1), "a new transport starts its ids afresh")
+
+    shutdownJsonRpcTransport second |> Async.RunSynchronously
+    Assert.That(secondCall.Wait(TimeSpan.FromSeconds 5.0), Is.True)
