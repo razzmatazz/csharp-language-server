@@ -2,7 +2,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Description>JSON-RPC 2.0 transport for the Language Server Protocol</Description>
     <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>
