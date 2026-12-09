@@ -4,15 +4,26 @@ Drives a Release build of csharp-ls over stdio the way an editor does, against a
 solution, and measures what a user waits for. It compares two builds run against the same
 solution (A/B), and uses [perfectionist](#profiling) to find where the time and allocations go.
 
-Python 3.10+ (standard library only) and Linux (`/proc` is read for CPU and memory).
+An F# console project (`CSharpLanguageServer.Perf`), kept out of the solution so it does not
+slow the server build. Linux only: `/proc` is read for CPU and memory.
+
+```sh
+alias bench='dotnet run --project perf/CSharpLanguageServer.Perf -c Release --'
+bench --help
+```
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `bench.py` | CLI: `run`, `compare`, `profile` |
-| `scenarios.py` | The editor scenarios and the response digests |
-| `lsp_client.py` | Minimal stdio LSP client |
+| `CSharpLanguageServer.Perf/Program.fs` | CLI: `run`, `compare`, `profile`, `analyze` |
+| `CSharpLanguageServer.Perf/Scenarios.fs` | The editor scenarios and the response digests |
+| `CSharpLanguageServer.Perf/LspClient.fs` | Minimal stdio LSP client |
+| `CSharpLanguageServer.Perf/Bench.fs` | Server start-up and the `run` command |
+| `CSharpLanguageServer.Perf/Compare.fs` | The `compare` command and its statistics |
+| `CSharpLanguageServer.Perf/Profile.fs` | The `profile` and `analyze` commands |
+| `CSharpLanguageServer.Perf/ProcStats.fs` | CPU and memory of the server's process tree |
+| `CSharpLanguageServer.Perf/Json.fs` | JSON helpers |
 | `build-snapshot.sh` | Build Release and copy the output to a fixed folder |
 
 ## Workload
@@ -81,11 +92,11 @@ P=/path/to/private/perf-dir
 perf/build-snapshot.sh baseline $P/builds <worktree-at-base-commit>
 perf/build-snapshot.sh my-change $P/builds          # this checkout
 
-python3 perf/bench.py run --workload $P/workload.json \
+bench run --workload $P/workload.json \
   --server baseline=$P/builds/baseline --server my-change=$P/builds/my-change \
   --scenarios typing,navigation --reps 5 --out $P/results/my-change.json
 
-python3 perf/bench.py compare $P/results/my-change.json --base baseline --cand my-change
+bench compare $P/results/my-change.json --base baseline --cand my-change
 ```
 
 Runs alternate between builds in ABBA order. `compare` prints, per metric, the medians, the
@@ -99,7 +110,7 @@ on the same build) to see how much the metrics move by chance on the machine.
 ## Profiling
 
 ```sh
-python3 perf/bench.py profile --workload $P/workload.json --server $P/builds/baseline \
+bench profile --workload $P/workload.json --server $P/builds/baseline \
   --scenario typing --duration 40 --out $P/profiles/typing-baseline
 ```
 
