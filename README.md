@@ -96,25 +96,37 @@ extended client capabilities, then workspace configuration.
 ## Command Line Arguments
 
 ```
-USAGE: csharp-ls [--help] [--version] [--loglevel <level>] [--solution <solution>] [--locale <locale>] [--debug] [--diagnose] [--features <features>] [--rpclog <path>]
+USAGE: csharp-ls [--help] [--version] [<subcommand> [<options>]]
+
+SUBCOMMANDS:
+
+    server <options>      run the language server (see `csharp-ls server --help`)
+    diagnose <options>    load the solution in the current directory and report problems
+```
+
+Editors should start the server with `csharp-ls server --stdio`:
+
+```
+USAGE: csharp-ls server [--help] [--stdio] [--loglevel <level>] [--solution <solution>] [--locale <locale>] [--debug] [--features <features>] [--rpclog <path>]
 
 OPTIONS:
 
-    --version, -v         display versioning information
+    --stdio               communicate over stdin/stdout
     --loglevel, -l <level>
                           set log level, <trace|debug|info|warning|error>; default is `info`
     --solution, -s <solution>
                           specify .sln file to load (relative to CWD)
     --locale, -L <locale> force output locale, e.g. `en-US` or `de`; overrides DOTNET_CLI_UI_LANGUAGE
     --debug               enable debug mode
-    --diagnose            run diagnostics
     --features, -f <features>
                           enable optional features, comma-separated: [metadata-uris, razor-support]
     --rpclog <path>       write RPC wire log to file (READ/WRITE/ERROR/...)
     --help                display this list of options.
 ```
 
-See `csharp-ls --help`.
+Running `csharp-ls` without a subcommand (optionally with the options above, or
+`--diagnose`) still starts the server over stdio, but is deprecated and logs a
+warning; it will stop working in a future release.
 
 ## Environment Variables
 
