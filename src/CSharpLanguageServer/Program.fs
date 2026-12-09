@@ -6,6 +6,7 @@ open System.IO
 open System.Reflection
 
 open Argu
+open Microsoft.FSharp.Quotations
 open Microsoft.Extensions.Logging
 
 open CSharpLanguageServer.Types
@@ -17,20 +18,54 @@ open CSharpLanguageServer.Diagnostics
 open CSharpLanguageServer.Runtime
 open JsonRpc
 
-type CLIArguments =
-    | [<AltCommandLine("-v")>] Version
+type ServerArguments =
+    | Stdio
     | [<AltCommandLine("-l")>] LogLevel of level: string
     | [<AltCommandLine("-s")>] Solution of solution: string
     | [<AltCommandLine("-L")>] Locale of locale: string
     | Debug
-    | Diagnose
     | [<AltCommandLine("-f")>] Features of features: string
     | RpcLog of path: string
 
     interface IArgParserTemplate with
         member s.Usage =
             match s with
+            | Stdio -> "communicate over stdin/stdout"
+            | Solution _ -> "specify .sln file to load (relative to CWD)"
+            | LogLevel _ -> "set log level, <trace|debug|info|warning|error>; default is `info`"
+            | Locale _ -> "force output locale, e.g. `en-US` or `de`; overrides DOTNET_CLI_UI_LANGUAGE"
+            | Debug -> "enable debug mode"
+            | Features _ -> "enable optional features, comma-separated: [metadata-uris, razor-support]"
+            | RpcLog _ -> "write RPC wire log to file (READ/WRITE/ERROR/...)"
+
+type DiagnoseArguments =
+    | [<AltCommandLine("-L")>] Locale of locale: string
+
+    interface IArgParserTemplate with
+        member s.Usage =
+            match s with
+            | Locale _ -> "force output locale, e.g. `en-US` or `de`; overrides DOTNET_CLI_UI_LANGUAGE"
+
+/// Options without a subcommand are how csharp-ls was invoked before `server`/`diagnose` existed;
+/// they still work but are hidden from --help.
+type CLIArguments =
+    | [<AltCommandLine("-v")>] Version
+    | [<CustomCommandLine("server")>] ServerCmd of ParseResults<ServerArguments>
+    | [<CustomCommandLine("diagnose")>] DiagnoseCmd of ParseResults<DiagnoseArguments>
+    | [<Hidden; AltCommandLine("-l")>] LogLevel of level: string
+    | [<Hidden; AltCommandLine("-s")>] Solution of solution: string
+    | [<Hidden; AltCommandLine("-L")>] Locale of locale: string
+    | [<Hidden>] Debug
+    | [<Hidden>] Diagnose
+    | [<Hidden; AltCommandLine("-f")>] Features of features: string
+    | [<Hidden>] RpcLog of path: string
+
+    interface IArgParserTemplate with
+        member s.Usage =
+            match s with
             | Version -> "display versioning information"
+            | ServerCmd _ -> "run the language server (see `csharp-ls server --help`)"
+            | DiagnoseCmd _ -> "load the solution in the current directory and report problems"
             | Solution _ -> "specify .sln file to load (relative to CWD)"
             | LogLevel _ -> "set log level, <trace|debug|info|warning|error>; default is `info`"
             | Locale _ -> "force output locale, e.g. `en-US` or `de`; overrides DOTNET_CLI_UI_LANGUAGE"
@@ -67,12 +102,48 @@ let entry args =
             printVersion ()
             exit 0)
 
-        let debugMode: bool = serverArgs.Contains Debug
-        let logLevel = serverArgs.TryGetResult <@ LogLevel @> |> Option.defaultValue "info"
+        let serverCmdArgs = serverArgs.TryGetResult <@ ServerCmd @>
+        let diagnoseCmdArgs = serverArgs.TryGetResult <@ DiagnoseCmd @>
+        let diagnoseMode = diagnoseCmdArgs.IsSome || serverArgs.Contains Diagnose
+
+        if diagnoseMode && serverCmdArgs.IsSome then
+            eprintfn "csharp-ls: `server` and `diagnose` cannot be combined"
+            exit 1
+
+        if serverCmdArgs |> Option.exists (fun a -> not (a.Contains Stdio)) then
+            eprintfn "csharp-ls server: a transport must be given, e.g. `--stdio`"
+            exit 1
+
+        let bareInvocationWarning =
+            "csharp-ls: running without a subcommand is deprecated and will stop working in a future release; "
+            + "use `csharp-ls server --stdio` instead (it takes the same options)"
+
+        let startupWarnings =
+            if diagnoseMode || serverCmdArgs.IsSome then
+                []
+            else
+                eprintfn "%s" bareInvocationWarning
+                [ bareInvocationWarning ]
+
+        // options given after `server` win over the same ones given before it
+        let tryGetArg (serverCase: Expr<'a -> ServerArguments>) (topLevelCase: Expr<'a -> CLIArguments>) =
+            serverCmdArgs
+            |> Option.bind (fun a -> a.TryGetResult serverCase)
+            |> Option.orElse (serverArgs.TryGetResult topLevelCase)
+
+        let debugMode: bool =
+            serverArgs.Contains Debug
+            || serverCmdArgs |> Option.exists (fun a -> a.Contains ServerArguments.Debug)
+
+        let logLevel =
+            tryGetArg <@ ServerArguments.LogLevel @> <@ LogLevel @>
+            |> Option.defaultValue "info"
 
         // Resolve locale: CLI arg takes priority, then DOTNET_CLI_UI_LANGUAGE env var.
         let locale =
-            serverArgs.TryGetResult <@ Locale @>
+            diagnoseCmdArgs
+            |> Option.bind (fun a -> a.TryGetResult <@ DiagnoseArguments.Locale @>)
+            |> Option.orElse (tryGetArg <@ ServerArguments.Locale @> <@ Locale @>)
             |> Option.orElseWith (fun () ->
                 Environment.GetEnvironmentVariable("DOTNET_CLI_UI_LANGUAGE") |> Option.ofObj)
 
@@ -89,7 +160,7 @@ let entry args =
             CultureInfo.DefaultThreadCurrentUICulture <- culture)
 
         let features: Set<string> =
-            serverArgs.TryGetResult <@ Features @>
+            tryGetArg <@ ServerArguments.Features @> <@ Features @>
             |> Option.defaultValue ""
             |> _.Split(",")
             |> Seq.map _.Trim()
@@ -97,7 +168,8 @@ let entry args =
             |> Set.ofSeq
 
         let slnFullPath =
-            serverArgs.TryGetResult <@ Solution @> |> Option.map Path.GetFullPath
+            tryGetArg <@ ServerArguments.Solution @> <@ Solution @>
+            |> Option.map Path.GetFullPath
 
         let config =
             { CSharpConfiguration.Default with
@@ -140,11 +212,12 @@ let entry args =
                     writer.Flush())
 
         let rpcLogCallback: (JsonRpcLogEntry -> unit) option =
-            serverArgs.TryGetResult <@ RpcLog @> |> Option.map makeRpcLogCallback
+            tryGetArg <@ ServerArguments.RpcLog @> <@ RpcLog @>
+            |> Option.map makeRpcLogCallback
 
         let exitCode =
-            match serverArgs.TryGetResult <@ Diagnose @> with
-            | Some _ ->
+            match diagnoseMode with
+            | true ->
                 Logging.setupLogging LogLevel.Trace
                 diagnose config |> Async.RunSynchronously
             | _ ->
@@ -168,7 +241,7 @@ let entry args =
                             jsonRpcLogCallback entry)
                     | None -> Some jsonRpcLogCallback
 
-                Server.startCore config combinedRpcLogCallback
+                Server.startCore config combinedRpcLogCallback startupWarnings
 
         exitCode
     with
