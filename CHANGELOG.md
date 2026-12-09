@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* New `csharp-ls server --stdio` and `csharp-ls diagnose` commands; running `csharp-ls` without a command still works but is deprecated and logs a warning
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/457
 * Faster file open, typing and find references in large solutions: opening or closing a document with unchanged text no longer forks the solution, source generators rerun when a document is saved instead of on every edit, and references and highlights cascade like Roslyn's own Find References
   - By @chinwobble in https://github.com/razzmatazz/csharp-language-server/pull/455
 * A performance harness in `perf/` drives a build over stdio against a real solution and compares two builds (A/B)
