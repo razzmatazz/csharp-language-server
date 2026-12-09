@@ -1,109 +1,193 @@
 # Test suite: one fluid pool of reusable server processes
 
+Status: **implemented, experimental** (draft PR). Full suite on a 10-core macOS machine went
+from **2:43 to 0:53** wall time, and from one server process per session (~200 per run) to
+~20. This document records the design as built, every experiment along the way with its
+result, and the decisions taken. Open items are at the end.
+
 ## Idea
 
-Every server boot in the tests pays process start + JIT (Roslyn/MSBuild/F# core) + SDK
+Every server boot in the tests paid process start + JIT (Roslyn/MSBuild/F# core) + SDK
 resolution before any real work. Goal: **minimize process startups.** Instead of killing
 the server when a test client is done with it, end the LSP session with a reset and reuse
 the live process for whatever needs a server next — another ad-hoc test, or a pooled
-fixture. The process becomes the pooled unit; a loaded fixture is just a state it is in.
+fixture. The process became the pooled unit; a loaded fixture is a state it is in.
 
-## Measurement (2026-12-08, macOS, 10 cores, SDK 11)
+Along the way the measurements showed process startup was only the first bottleneck; the
+rest of this work followed the profile: per-session `dotnet restore`, a double solution
+load, a pool that blocked on boots, and the process cap.
 
-Cold = new process; warm = same process, workspace folder swapped to a fresh fixture copy
-(also pays for tearing down the old workspace). Both time copy → load → first `hover` →
-first `textDocument/diagnostic`.
+## Results at a glance
 
-| Fixture | Cold | Warm | Saved |
-|---|---|---|---|
-| small console project | 3.9–4.5 s | 2.2–2.5 s | ~1.9 s (~45 %) |
-| Razor MVC project | 5.5–6.0 s | 2.9–3.2 s | ~2.7 s (~48 %) |
+10 cores, macOS, SDK 11.0.100 default, 351-352 tests, all passing in every run listed.
 
-A full run (404 tests, ~3 min wall) boots 204 servers (116 of the small console fixture, 42
-Razor). ~2 s × 204 over 10 slots ≈ 40 s off wall time; the same share on smaller CI runners.
-With a fluid pool the floor is ≈ the process cap (~10 locally) + one family per rare key
-(below) + recycles, instead of 204.
+| Step | Wall | User CPU | Processes started / sessions | First request (load) avg |
+|---|---|---|---|---|
+| Before (one process per session) | 2:43 | — | ~200 / ~200 | — |
+| Process pool + reset handshake | 1:31 | 687 s¹ | 20 / 154 | 5.1 s |
+| + restore before first load, pool policy tweaks | 1:31 | 616 s | 17 / 161 | 4.0 s |
+| + restored fixture templates (A) + in-process restore (B) | 1:22 | 439 s | 17 / 150 | 2.0 s |
+| + pooled preload, boots off the pool thread, 3 boots/fixture | 1:02 | 422 s | 17 / 149 | 1.8 s |
+| + process cap 1.4× cores (14) | **0:53** | 384 s | 22 / 111 | 1.8 s |
+
+¹ measured in a run with a CPU sampler attached (1:50 wall in that run).
+
+The initial measurement that justified the work (same process, workspace swapped to a fresh
+fixture copy vs a new process, copy → load → first `hover` → first `textDocument/diagnostic`):
+small console project 3.9-4.5 s cold vs 2.2-2.5 s warm, Razor MVC project 5.5-6.0 s vs
+2.9-3.2 s — ~45 % saved per boot.
 
 ## Transport (`src/JsonRpc`)
 
-Model: a transport can be **detached** from its streams at any moment and a new one
-**attached** to the same streams. The reset handshake itself is a small protocol owned by
-csharp-ls and the harness, written with bare frames; the library stays generic and
-stream-agnostic and knows nothing about `$/csharp/reset`.
+JsonRpc is treated as an independent library: API changes are fine as long as they stay
+generic — it knows nothing about `$/csharp/reset` or about stdio.
 
-- Today: reads are unbuffered (`readLine` takes a byte at a time, the body exactly
-  `Content-Length`), but the next read starts in `InboundMessage` as soon as a message is
-  dispatched (`JsonRpc.fs:721`), so a transport reading a `Stream` always has a read in
-  flight: it can't let go of the stream without that read either eating the next session's
-  bytes or being cancelled mid-frame. Streams are never disposed by the transport.
-- The existing shutdown can't serve as detach: `Shutdown` clears `Input` but leaves the
-  in-flight read running, and `Stopped` is reached once handlers drain, without waiting
-  for the write queue to flush (plain exit has the same race).
+### Problem
 
-Changes:
+- Reads are unbuffered (one byte at a time for headers, exactly `Content-Length` for the
+  body), but a transport reading a `Stream` always has a read in flight: the next read
+  starts as soon as a message is dispatched. It can't let go of the stream without that
+  read either eating the next session's bytes or being cancelled mid-frame.
+- `Shutdown` cleared `Input` but left the in-flight read running, and `Stopped` was reached
+  once handlers drained, without waiting for the write queue to flush (plain process exit
+  had the same race).
 
-1. **Bare frame reader/writer**, its own public module, usable without a transport (the
-   handshake markers here; any tool that just wants LSP frames). Mostly existing code
-   moved out of `JsonRpc.fs` into a framing module (e.g. `Framing.fs`, compiled before it),
-   which the transport then uses:
-   - reading: `readBytes`/`readLine`/`readHeaders`/`readMessage` already read exactly one
-     frame, unbuffered, as `byte[] option` — move them as is. New on top: the frame reader,
-     a loop of `readMessage` that owns the input `Stream` and puts whole frames (or EOF)
-     into a capacity-1 channel; consumers pull with a cancellation token. A cancelled pull
-     leaves the frame for the next consumer — never half-read — so whoever owns the reader
-     can hand it from one transport to the next. It outlives any transport.
-   - `readMessage` returns `None` for EOF and for a missing / zero `Content-Length` alike,
-     and the transport treats both as EOF (shutdown). The reader should tell them apart:
-     a bad header is a read error (logged, next frame), only EOF ends the stream.
-   - writing: the framing inside `writeMessage` (serialize the payload, `Content-Length`
-     header, body, flush) becomes a standalone `writeFrame output payload`; `writeMessage`
-     keeps only the logging and `MessageWriteComplete` posting around it.
-2. **Transport on a frame reader**: `startJsonRpcTransport` takes a reader + output; the
-   current `Stream` overload creates a private reader, so existing callers are unchanged.
-3. **`detachJsonRpcTransport`**: stop pulling from the reader, fail pending outbound calls,
-   cancel and drain running handlers (their replies are still written), wait for the write
-   queue to flush, `Stopped`. Reader and output stay usable. Sends after detach are rejected
-   as in `ShuttingDown` today.
-4. **`Stopped` waits for the write queue** in the regular shutdown path too.
+### Tried: a "final message" mode in the transport — rejected (design only)
 
-Neither side ever re-attaches the *same* transport: a new one gets fresh request ids,
-handler maps and (server) state actor; "reattach" = a new transport on the same reader and
-output, on both ends.
+The first plan had the transport learn "final" methods/calls: stop reading at dispatch of a
+marked message, drop client writes after a final call, make the final reply the last byte.
+Rejected before implementing: it put session protocol into the library, needed decisions at
+dispatch time, and a separate "stay quiet" mode for the client.
+
+### Built: detach/attach over a persistent frame reader
+
+- **`Framing.fs` (module `JsonRpcFraming`)**, usable without a transport:
+  - `readFrame` → `Frame of byte[] | MalformedFrame of string | EndOfStream`. The existing
+    read helpers moved here unchanged. Fixed on the way: a missing/zero `Content-Length`
+    used to be reported like EOF and shut the transport down; it is now `MalformedFrame`,
+    logged and skipped.
+  - `readMessage` kept (body or None) for existing callers/tests; `writeFrame` = the
+    framing part of the old `writeMessage`, which now wraps it.
+  - **`JsonRpcFrameReader`**: owns the input stream and a background read loop that reads at
+    most one frame ahead. Consumers pull with `BeginPull(deliver)`; `CancelPull()` withdraws
+    a pull atomically under the reader's lock and returns whether it was withdrawn before a
+    frame reached it; `PushBack` returns a taken-but-unused frame so it is delivered next.
+    `ReadAsync(ct)`/`Read()` wrap this for bare use.
+- **Transport on a reader**: `attachJsonRpcTransport reader output …`; the old
+  `startJsonRpcTransport input output …` creates a private reader, so existing callers are
+  unchanged.
+- **Shutdown is detach**: fail pending outbound calls, withdraw the pending pull (or push
+  back a frame that was delivered just as the shutdown began), cancel and drain handlers
+  (their replies are still written), wait for the write queue to flush, `Stopped`. The
+  reader and output stay usable, positioned at the next unconsumed frame. No separate
+  `detach` function was needed.
+- Every session uses a totally new transport instance on both ends — fresh request ids
+  (from 1), handler maps and state; "reattach" = a new transport on the same reader/output.
+
+### Tried: cancelling pulls through a `Channel` read token — replaced
+
+First version of the reader put frames in a `Channel` and cancelled pulls with a
+`CancellationToken`. `testWriteFailureStopsTransportAndFailsPendingOutboundCall` failed: the
+cancellation completes asynchronously, so the transport couldn't know at shutdown time
+whether the pull would still deliver a frame, and `Stopped` raced it. **Decision:** the
+reader manages pulls itself (`BeginPull`/`CancelPull` under a lock), so cancellation is
+synchronous and conclusive.
+
+### Tests (`tests/JsonRpc.Tests`)
+
+All 56 existing tests pass unchanged (plus `open JsonRpcFraming`); new: push-back order and
+`EndOfStream` stickiness, a cancelled pull loses no frame, a malformed frame is skipped,
+shutdown flushes the replies of cancelled handlers before returning, and a second transport
+attached to the same reader picks up the next frame with fresh ids.
 
 ## Server
 
-- Reset handshake, behind a hidden `--allow-reset` option of `server`:
-  1. `$/csharp/reset` **notification**, sendable any time (no `shutdown` first). Its
-     handler is a plain transport notification handler that only signals `startCore` — it
-     bypasses the state actor and request scheduling, so it works in any phase.
-  2. `startCore` detaches transport N (cancelled handlers' `-32800` replies and anything
-     already queued are flushed), then tears down session N (workspace as in
-     `ClientShutdown`, tick timer, state actor).
-  3. Writes a bare `$/csharp/resetDone` frame: everything session N wrote precedes it.
-  4. Attaches transport N+1 + a new state actor to the same stdin reader and stdout, with
-     the CLI-derived `Config` and startup warnings.
+### Reset handshake (behind hidden `server --allow-reset`)
 
-  It ends the whole session instead of resetting fields, so "known 0" is whatever a fresh
-  boot builds. `$/logTrace` sent from the process-wide provider during teardown goes to the
-  detached transport N and is dropped.
-- `startCore` owns the stdin frame reader and stdout for the process's lifetime. EOF on the
-  reader still ends the process, so a parked server exits when the test host dies without
-  cleaning up.
-- Teardown must be complete before `resetDone`: `workspaceTeardown` cancels `LoadingCts`
-  but doesn't wait for the load to stop — a load still running into the next session would
-  break "as bare as a fresh boot". Await it (or its cancellation) first.
-- Parked = as bare as a fresh boot before its first read: transport N+1 and a fresh state
-  actor attached, waiting on stdin.
-  Carried over: JIT'd code, loaded assemblies, the MSBuildLocator registration, and
-  (fine) a live MSBuild BuildHost — if session teardown kills it, keep it process-wide.
-- `initializeMSBuild` runs on every `initialize` and `RegisterInstance` throws the second
-  time: skip when `MSBuildLocator.IsRegistered`.
-- Re-establish per session: `Logging` trace client and level. `ServerStarted` already sets
-  the client and `initialize` the level, but the level must go back to `Off` on reset — a
-  fresh process sends no `$/logTrace` before `initialize`, a reused one at `Verbose` would.
-  `CultureInfo` comes from CLI args and env, both in the process key, so it carries over.
+```
+ client                                         server
+ shut down its transport N
+   (fail pending calls, drain handlers —
+    their replies are still written:
+    the server is still in session N —
+    flush writes)
+ write bare  $/csharp/reset (notification) ──►  handler signals startCore (bypasses the
+                                                state actor: works in any phase, even
+                                                after `shutdown`)
+                                                shut down transport N (cancel + drain
+                                                handlers, flush their replies)
+                                                SessionReset → state actor: trace client
+                                                cleared, trace level Off, tick timer
+                                                disposed, workspace torn down, a solution
+                                                load still running awaited (≤30 s)
+ read bare frames, discarding them,        ◄──  write bare  $/csharp/resetDone
+ until $/csharp/resetDone                       attach transport N+1 + a new state actor to
+ hand the process back to the pool              the same stdin reader and stdout
+```
+
+Ordering makes it safe: before the client writes `reset`, everything it wrote belongs to
+session N; before the server writes `resetDone`, everything it wrote belongs to session N.
+Between the two markers neither side has anything of session N+1 to send. A server→client
+request that arrives after the client shut its transport down is never answered; the server
+fails it itself when it shuts its own transport down, and the client discards it with the
+other frames before `resetDone`.
+
+Details as built:
+
+- `startCore` owns the stdin frame reader and stdout for the process lifetime and loops only
+  after a reset; EOF on stdin still ends the process, so pooled servers exit if the test
+  host dies.
+- `CultureInfo.DefaultThread*Culture` is restored to the CLI-derived value at each session
+  start: `workspace/didChangeConfiguration` with a `locale` changes it process-wide.
+- `Workspace.LoadingTask` (new) keeps the solution-load task so `SessionReset` can wait for
+  a cancelled load to stop; `workspaceTeardown` only cancels it.
+- `initializeMSBuild` is a no-op once `MSBuildLocator.IsRegistered` (it runs on every
+  `initialize`, and `RegisterInstance` throws the second time).
 - Already safe across sessions: the analyzer cache (`ConditionalWeakTable` on `Solution`)
   and the Razor reflection cache (keyed by type).
+
+### Restore before the first load (product change)
+
+Finding (one isolated cold session): load 1.1 s → assets missing → `dotnet restore` 1.1 s →
+load again 0.65 s. Every fresh fixture copy (no `obj/`) loaded twice and started two
+BuildHosts. **Built:** if a C# project of the solution the load would pick has **no `obj`
+directory at all**, run the restore first and load once (`solutionNeverRestored`). Skipped
+when an `artifacts/` directory sits next to the solution (`UseArtifactsOutput` projects never
+have `obj/`). The post-load check (`solutionProjectsNeedingRestore`) stays as the safety net.
+Helps real users opening a fresh clone too. Test:
+`testNeverRestoredSolutionIsRestoredBeforeItsOnlyLoad` (exactly one "Finished loading
+solution").
+
+Result in the suite: load avg 5.1 s → 4.0 s, BuildHosts 265 → 205, server CPU 313 s → 278 s.
+
+### In-process restore (option B, experimental, product change)
+
+Finding: `dotnet restore` of a fixture takes **0.8 s wall / 0.73 s CPU, of which the NuGet
+restore itself is 37 ms**; a no-op restore at the same path also takes 0.79 s. Nearly all of
+it is CLI startup (host, SDK resolution, MSBuild startup + JIT, restore-target evaluation).
+So giving fixture copies stable paths (no-op restores) would not have helped.
+
+Prototype (fsi, `BuildManager`, `Restore` target, global properties
+`MSBuildRestoreSessionId`/`MSBuildIsRestoring`/`ExcludeRestorePackageImports`, flags
+`ClearCachesAfterBuild | SkipNonexistentTargets | IgnoreMissingEmptyAndInvalidImports`):
+376 ms cold, **~100 ms warm**; `project.assets.json` identical to the CLI's modulo the path.
+
+**Built:** `runDotnetRestore` restores in-process when the target directory resolves to the
+SDK registered in this process — checked with `MSBuildLocator.QueryVisualStudioInstances`
+with `WorkingDirectory` set (hostfxr `hostfxr_resolve_sdk2`, no process) — under a lock
+(`BuildManager.DefaultBuildManager` is process-wide), errors collected by an MSBuild logger;
+otherwise, or on failure, falls back to the CLI. Observed 445 ms in a cold server.
+`CSHARP_LS_INPROC_RESTORE=0` turns it off.
+
+Caveats, why it stays experimental: projects pinned to another SDK must keep using the CLI
+(restoring with a different SDK than the design-time build is the "targeting pack missing"
+case the server already works around); NuGet task assemblies stay loaded in the server.
+For users restore is rare (fresh clone, package change), so the benefit is mostly the tests'
+— and with option A the tests rarely restore at all.
+
+Also considered: MSBuild node reuse (`-nodeReuse:true`) for the CLI restore — no help, a
+one-project restore runs in the CLI process itself, and the server turns node reuse off on
+purpose (worker nodes inherit its pipes).
 
 ## SDK selection
 
@@ -111,228 +195,163 @@ Only part of the server takes its SDK from the CWD:
 
 | Part | Runs in | SDK picked by |
 |---|---|---|
-| design-time build (`MSBuildWorkspace`) | Roslyn's out-of-proc BuildHost | the project dir — `global.json` honored (the hostfxr error `describeSolutionLoadFailure` parses names the project's `global.json`) |
+| design-time build (`MSBuildWorkspace`) | Roslyn's out-of-proc BuildHost | the project dir — `global.json` honored |
 | `dotnet restore` | child process | `WorkingDirectory` = solution dir, MSBuildLocator env vars removed |
-| Razor source generator | server, as an analyzer | the SDK the BuildHost picked; analyzer loading is isolated per assembly and the Razor reflection cache is keyed by type, so generators of two SDKs coexist |
-| in-proc MSBuild (`ProjectCollection`: TFM evaluation, restore checks in `Solution.fs`) | server | MSBuildLocator, **once per process**, from the CWD at the first `initialize` |
+| Razor source generator | server, as an analyzer | the SDK the BuildHost picked; analyzer loading is isolated, the Razor reflection cache keyed by type |
+| in-proc MSBuild (`ProjectCollection`: TFM evaluation, restore checks; in-process restore) | server | MSBuildLocator, **once per process**, from the CWD at the first `initialize` |
 
-The last row is the only process-wide one: MSBuild assemblies can't be swapped after
-registration. So the CWD a process is spawned in fixes its in-proc SDK for life.
-
-Pinned fixtures are more than `rentFixtureWithSdk` (6 tests: hover, completion and
-semantic tokens × SDK 10.0.100/10.0.300): three fixtures ship their own `global.json`
-(`razorProject` → 10.0.1xx `latestFeature`, `razorPagesProject` → `latestMajor`,
-`projectWithEditorConfigAnalyzers` → 10.0.100 `minor`), used by ~50 tests across 16 files.
-Today all of them get the pinned in-proc SDK because the fixture dir is the CWD.
-
-**Checked (2026-12-09, macOS, SDKs 8.0–11.0.100 installed):** full suite with every
-LSP server spawned in one shared empty temp dir, so the in-proc MSBuild always registered
-the default SDK (11.0.100) while the BuildHost followed each fixture's `global.json`: 350
-of 351 passed, all pinned and `global.json` fixtures included, none skipped. The one failure
-is `DiagnoseCommandTests`, which runs `diagnose` on the CWD by design and shares
-`makeServerProcessInfo` — not an LSP session, never pooled.
-
-So:
-
-- All LSP servers spawn in one stable empty temp dir (not under the repo, whose
-  `global.json` would switch every test's SDK). The fixture dir can't be the CWD any more
-  — it's deleted on dispose and the process outlives it. The CWD is also used for relative
-  `--solution` and the workspace root fallback when `initialize` has no `rootUri` (tests
-  always send one).
-- The SDK stays out of the process key: pinned fixtures share the common pool, no
-  exclusion, no per-SDK families.
-- Keep `makeServerProcessInfo`'s CWD parameter for `DiagnoseCommandTests`; only the pool's
-  spawns use the stable dir.
-- If a future test needs the in-proc MSBuild on the pinned SDK (e.g. it asserts on TFM
-  evaluation of an SDK-specific project), give it a key carrying the `global.json`
-  contents and a per-key CWD holding that file.
+**Experiment:** full suite with every LSP server spawned in one shared empty temp dir, so the
+in-proc MSBuild always registered the default SDK (11.0.100) while BuildHosts followed each
+fixture's `global.json`: 350/351 passed — all `rentFixtureWithSdk` tests (6) and the ~50
+tests on fixtures that ship a `global.json` included. The one failure was
+`DiagnoseCommandTests`, which runs `diagnose` on its CWD by design and is not pooled.
+**Decision:** one stable empty CWD for every pooled server, the SDK stays out of the process
+key, pinned fixtures share the pool. A future test that depends on the in-proc SDK needs its
+own key (args/env) with a per-key CWD holding its `global.json`.
 
 ## Process pool (test harness)
 
 ### Ownership
 
-Split what `LspTestClient` owns today into:
+- **`ServerProcess`** (`Tooling.fs`), owned by `poolManager` (`Fixtures.fs`): the `Process`,
+  stdin, the persistent stdout frame reader, the stderr pump (with a sink each session swaps
+  in), the key, a session count, `Reset(timeout)` (bare `reset` write + read-and-discard up to
+  `resetDone`) and `Kill`.
+- **`LspTestClient`** = one session on a `ServerProcess`: attaches a new transport to the
+  process's reader/stdin, owns the fixture dir and per-test state; `Dispose` shuts its
+  transport down, resets the process and hands it back (`releaseProcess reusable`). It never
+  kills.
+- `activeClientsSemaphore` is gone: `poolManager` owns every process, so the cap is a count
+  inside it. Ad-hoc boots go through the same pool.
 
-- **Server process** — owned by `poolManager`: the `Process`, its stdin, the **stdout
-  frame reader** (persistent, see Transport), the stderr pump (today a loop of
-  `ServerStderrLineRead` posts into the owning client's mailbox; it moves here, with a sink
-  each new session swaps in), the key, the CWD, a session count.
-- **Session** — owned by an `LspTestClient`: a new client transport attached to the
-  process's stdout reader and stdin, the fixture dir, per-test state (rpc log, progress,
-  diagnostics). `Dispose` ends the session with the reset handshake and hands the process
-  back to the pool; it never kills it.
+### Process key and CWD
 
-`poolManager` owns every process, so the process cap becomes a count inside it and
-`activeClientsSemaphore` goes away, together with the separate-gate starvation cases its
-doc comment guards against. Ad-hoc boots (`activateFixture*`) go through the same pool.
+Key = assembled args (`server --stdio --features razor-support --allow-reset` + `ExtraArgs`
++ mirrored `--debug`) + extra env. All pooled servers run in one stable empty temp dir
+(`CSharpLanguageServer.Tests.cwd`) — fixture dirs are deleted while the process lives on.
+`makeServerProcessInfo`'s CWD parameter stays for `DiagnoseCommandTests`.
 
-### Process key
-
-(server args, extra env) — no SDK, see above — args as finally assembled:
-`server --stdio --allow-reset …` plus `ExtraArgs` and the mirrored `--debug`. A process only
-serves its own key. Fewer keys = fewer startups: `--debug` is on the CLI only because of a
-race with early `debugInfo` calls; if debug mode can arrive per session (e.g.
-`initializationOptions`, applied before the first request) it drops out of the key.
-Locale/extra-env tests stay separate families, but they are few.
-
-### States
+### Process lifetime
 
 ```
-              spawn (only when every process of the key is busy, below cap)
+              spawn (nothing reusable, below the cap)
                      │
                      ▼
                ┌───────────┐  ad-hoc boot            ┌───────────────────┐
      ┌────────►│   bare    │────────────────────────►│ ad-hoc session    │
-     │         │ (parked)  │                         │ (one test)        │
      │         └─────┬─────┘                         └─────────┬─────────┘
-     │               │ rent X: load X                          │ Dispose
+     │               │ pooled boot: load X, preload            │ Dispose
      │               ▼                                         │
      │         ┌───────────┐  lease / check-in                 │
      │         │ loaded X  │◄────────────────► pooled lease    │
-     │         │ idle      │                   (read-only test)│
+     │         │ idle      │                                   │
      │         └─────┬─────┘                                   │
-     │               │ repurpose / idle TTL                    │
+     │               │ repurposed at the cap / idle TTL        │
      │               ▼                                         │
-     │         ┌───────────┐◄────────────────────────────────── ┘
+     │         ┌───────────┐◄──────────────────────────────────┘
      └─────────│ resetting │
                └─────┬─────┘
-                     │ reset failed / timed out / process exited
+                     │ reset failed / timed out / exited / over the working-set limit
                      ▼
-               ┌───────────┐  also: recycle limit, cap trim for another key, end of run
+               ┌───────────┐  also: bare TTL, room for another key at the cap, end of run
                │  killed   │
                └───────────┘
 ```
 
-### State transitions
+### Choosing a process (`drainProcessWaiters`, as built)
 
-| From | Event | Action | To |
-|---|---|---|---|
-| — | request, nothing reusable for the key, below cap | spawn in the stable CWD | bare |
-| bare | ad-hoc boot | new client transport on its stdout reader + stdin, swap stderr sink, `initialize` | ad-hoc session |
-| bare | rent fixture X | as above, then load X | loaded X (leased) |
-| loaded X idle | rent X | lease | loaded X (leased) |
-| loaded X leased | lease ends (`CheckIn`) | reset client-side per-test state | loaded X idle |
-| loaded X idle | needed by another request of the same key, nothing bare | reset (`Dispose` of the pooled client) | resetting → bare → adopted |
-| loaded X idle | idle TTL | reset | resetting → bare |
-| ad-hoc session | `Dispose` | `$/csharp/debugInfo` (debug mode); detach client transport; bare-write `$/csharp/reset` | resetting |
-| ad-hoc session | test sends `exit` | server calls `Environment.Exit` | killed (discarded at `Dispose`) |
-| resetting | bare-read frames, discarding, until `$/csharp/resetDone` | server has attached transport N+1, waiting on stdin | bare |
-| resetting | no `resetDone` within the timeout, EOF, process exited | kill | killed |
-| bare | session count / memory over the recycle limit | kill (a request may then spawn) | killed |
-| bare / loaded idle | a request of another key needs a slot at the cap | kill the least-popular of another key | killed |
-| any but leased | end of run (`disposeAll`) | kill | killed |
+1. a bare process with the same key;
+2. start a new one if below the cap (keys other than the default profile's may go
+   `maxExtraProcessesForOtherKeys` = 2 over it);
+3. at the cap: repurpose an idle pooled instance with the same key (reset in the background;
+   the freed process serves the waiter);
+4. at the cap: kill a bare process of another key, or repurpose an idle instance of another
+   key, then start one;
+5. else wait.
 
-No kill on test failure: a reset ends the whole session, so the process after it is
-meant to be indistinguishable from a fresh one, and killing would add startups and need
-the outcome, which `Dispose` can't see (NUnit records the failure only after `Dispose`
-returns). That guarantee is tested directly (step 3) and by shuffled runs (step 6). An env
-var turns reuse off for debugging a suspected leak. A pooled lease whose test failed is
-reset instead of checked back in loaded.
+Other rules: no kill on test failure (a reset is meant to be indistinguishable from a fresh
+process; the outcome isn't visible in `Dispose` anyway — NUnit records it only after
+`Dispose` returns — so the planned "pending until `AfterTest`" state was dropped); kill when
+a reset fails, when the working set is over 4 GB, after 2 min bare, and at the end of the
+run. Idle pooled instances are reset to bare after 2 min. `CSHARP_LS_TESTS_PROCESS_REUSE=0`
+kills every released process (debugging a suspected leak between sessions).
 
-### Choosing a process
+### Pool experiments and decisions
 
-| Request | Order |
-|---|---|
-| rent fixture X | idle loaded X → bare → repurpose least-popular idle loaded Y → spawn (all busy, below cap) → wait |
-| ad-hoc boot | bare → repurpose least-popular idle loaded Y → spawn (all busy, below cap) → wait |
-
-Reusing beats spawning even below the cap: a reset (~2 s warm path) is cheaper than a cold
-start (~4 s), and the process count grows only as concurrency actually demands.
-Repurposing replaces today's evict-then-spawn: `evictIfSaturated`/`evictLeastPopularIdle`
-and the `CheckIn` eviction become "repurpose an idle loaded process"; nothing has to be
-freed to make room. The idle TTL reverts an idle loaded process to bare (memory), and only
-kills above a floor.
-
-### Stdio traffic
-
-One process across two sessions, as the test client sees it (`→` = to server on stdin,
-`←` = from server on stdout; tests send `trace: verbose`, so `$/logTrace` is interleaved
-throughout and not shown). Every session uses a totally new transport instance on both
-ends, so request ids start at 1 on each side every session.
-
-```
- session 1 (cold)              client transport 1 ⇄ server transport 1
- → initialize                         id c1
- ← window/logMessage ×2  (+ startup warnings, none under `server --stdio`)
- ← result                             id c1
- → initialized
- ← workspace/configuration            id s1     (client advertises configuration)
- → result                             id s1
- ← client/registerCapability          id s2
- → result                             id s2
- ← window/workDoneProgress/create … $/progress … (solution load)
-   … test requests / publishDiagnostics …
- → $/csharp/debugInfo                 id cN     (debug mode only, from Dispose)
- ← result                             id cN
-                                       ── client detaches transport 1: pending calls
-                                          failed, handlers drained (their replies still
- → result                             id sK       written, server is still in session 1),
-                                          writes flushed; nothing more from client 1
- → $/csharp/reset   (bare frame, notification)
-                                       ── server handler signals startCore; server
-                                          detaches transport 1: cancel + drain handlers
- ← error -32800 / queued notifications    (written, flushed), tear down session 1
- ← $/csharp/resetDone (bare frame)     ── last byte from session 1
-   client bare-reads and discards everything up to resetDone
-                                       ── server attaches transport 2 + state actor 2
- ═══════ idle: bare; frame readers held by startCore (stdin) and the pool (stdout) ═══════
- session 2 (adopted)           client transport 2 ⇄ server transport 2  (new instances)
- → initialize                         id c1     ── first frame pulled by server transport 2
- ← window/logMessage ×2
- ← result                             id c1
- → initialized
- ← workspace/configuration            id s1
-   …
-```
-
-Ordering is what makes it safe: before the client writes `reset`, everything it wrote
-belongs to session 1; before the server writes `resetDone`, everything it wrote belongs to
-session 1. Between the two markers neither side has anything of session 2 to send.
-
-### Edge cases at reset
-
-| In flight | What happens on the wire | Why it's safe |
+| Tried | Result | Decision |
 |---|---|---|
-| client→server request (test timed out on it) | server cancels it at detach, `← -32800` before `resetDone` | client bare-reads and discards up to `resetDone` |
-| server→client request (`workspace/configuration`, `workDoneProgress/create`) at client detach | client handler drains and its reply is written before `reset` | server still in session 1, matches it or logs an unknown id; nothing reaches session 2 |
-| server→client request arriving after client detach | not pulled by any client transport; discarded by the bare read | server fails it at its own detach |
-| server→client notification (`$/logTrace`, `publishDiagnostics`, `$/progress`) | written before `resetDone` if queued before server detach, else rejected | discarded by the bare read |
-| `$/logTrace` emitted during teardown (process-wide provider, `Async.Start`) | rejected: transport 1 detached | provider repointed by `ServerStarted` of session 2 |
-| solution load still running | teardown awaits its cancellation before `resetDone` | nothing from session 1 runs on into session 2 |
-| test already sent `shutdown` | normal reset: the reset handler bypasses the state actor | reset is valid in any phase |
-| test already sent `exit` | process gone: bare write fails or bare read hits EOF | killed, never reused |
-| server never answers | bare read times out | killed |
+| Two layers: fixture pool + a separate park of bare processes | design only | one pool owning processes — a second component sharing the slot semaphore is the starvation pattern the old pool was built to avoid |
+| Repurpose an idle loaded instance **before** starting a new process (minimize startups literally) | 94 repurposes per run, each discarding a loaded solution that a later rent reloads (~5 s) | start new processes first while below the cap; repurpose only at the cap |
+| Strict cap for rare keys (locale, extra env, `--features ""`) | 8 default-key processes killed and re-started for 4 rare-key sessions | rare keys may go 2 over the cap: kills 8 → 2, processes 20 → 17 |
+| Pooled boots handed out unloaded (first lessee loads) | decompilation tests "took" 8-10 s; their requests take 47 ms-0.9 s — the rest was waiting to rent while the first lessee held the lease through the load | **preload** in the pooled boot (`workspace/symbol` matching nothing loads every folder) |
+| Preload alone | rent wait got *worse* (avg 6.7 s → 13.2 s in a subset) | found a bug: `Async.StartWithContinuations` runs the boot synchronously on the caller — the pool actor — until its first async point; the old boot started with `semaphore.WaitAsync`, the new one blocked the actor for the whole `initialize` + preload. **Fix:** `Async.SwitchToThreadPool()` first |
+| One boot per fixture at a time | — | up to 3 concurrent boots per fixture (no measurable change in a boot-dominated subset, kept); full run with all three: **1:22 → 1:02**, rent wait p50 94 ms |
+| Process cap 1.0× cores (10) | 1:02, 149 sessions, 97 preloads | |
+| cap 14 | **0:53**, 111 sessions, 59 preloads, 22 processes | |
+| cap 20 | 0:56, 99 sessions, 25 processes, peak 22 alive | flattens above ~1.4× |
+| | | **default cap 1.5× cores**, `CSHARP_LS_TESTS_MAX_PROCESSES` overrides |
 
-## Steps
+### Restored fixture templates (option A, test-only)
 
-1. ~~Measure~~ — done, worth it.
-2. `src/JsonRpc`: framing module (existing read helpers + `writeFrame` moved out of
-   `JsonRpc.fs`, frame reader on top), transport on a frame reader, detach,
-   `Stopped` waiting for writes; tested in `tests/JsonRpc.Tests` over in-memory streams:
-   a cancelled pull loses no frame, detach at any moment leaves the reader positioned at
-   the next frame, everything queued before detach is flushed, and a second transport
-   attached to the same reader and output starts with fresh ids. Document both in
-   `src/JsonRpc/README.md`.
-3. Server reset handshake (+ `IsRegistered` guard, awaited load cancellation, trace level
-   back to `Off`, exit on EOF) + test: load fixture A, reset, load B; B shows nothing from A, and
-   `debugInfo` after reset + `initialize` matches a fresh process (modulo timestamps/paths).
-4. ~~SDK check~~ — done: a shared empty CWD passes every pinned fixture; the SDK stays out
-   of the key.
-5. Harness, in two stages, each with full-suite wall time and spawn count before/after,
-   locally on SDK 10 (step 1 measured on SDK 11):
-   1. split process from session; ad-hoc sessions return their process to a bare list that
-      ad-hoc boots take from;
-   2. `poolManager` manages processes: pooled fixtures as a loaded state, repurposing
-      instead of eviction, semaphore replaced by the in-pool cap, recycling.
-6. Run the suite a few times in shuffled order to catch cross-test leakage.
+Each fixture is restored once per run into a template copy (`dotnet restore` of its one
+root solution, else of every `.csproj`, in the template so its `global.json` picks the SDK).
+Every copy of the fixture gets the template's `obj/` directories with the template's path
+rewritten to the copy's (only `project.assets.json`, `*.nuget.dgspec.json` and
+`project.nuget.cache` contain it; both `/private/var/…` and `/var/…` forms are replaced on
+macOS). The server then finds the copy restored and skips its own restore.
 
-## Risks
+- Verified by hand first: a copy with a rewritten `obj/` builds with `--no-restore` past
+  package resolution (no `NETSDK` errors).
+- Not applied to `projectNotRestored` / `projectRestoredWithoutTargetingPack` (restore is
+  what their tests are about), nor to copies whose patch changed a restore input (`.csproj`,
+  `.props`, `.targets`, solution files, `global.json` — `patchFixtureWithTfm`,
+  `rentFixtureWithSdk`), compared by content before/after the patch.
+- First attempt ran `dotnet restore` in the template root only: failed for fixtures with no
+  root solution or two of them (MSB1003/MSB1011) — hence the per-project fallback.
+- Bug found on the way: templates still failed silently for 19 sessions — the test host has
+  MSBuildLocator's `MSBUILD_EXE_PATH`/`MSBuildSDKsPath`/`MSBuildExtensionsPath` set, which
+  made the CLI run the wrong SDK's MSBuild. Removed for the child, as the server already does.
+- `CSHARP_LS_TESTS_FIXTURE_RESTORE_CACHE=0` turns it off; templates are deleted at teardown.
 
-- State leaking between sessions → order-dependent failures. One process now sees many
-  fixtures over a whole run, and failures no longer kill it; mitigated by the step 3
-  fresh-process equivalence test, step 6, and the env var opt-out for debugging.
-- Memory growth from path-keyed MSBuild/Roslyn caches in processes that live the whole run;
-  bounded by the recycle limit (memory, set high — every recycle is a startup).
-- In-proc MSBuild SDK fixed per process, always the default SDK: today's suite doesn't
-  depend on it (step 4), but a new test that does would pass or fail depending on which
-  SDK is installed as default, not on its `global.json`; such a test needs its own key.
+Result with B: 133 of 150 sessions got a restored copy, `dotnet restore` processes per run
+152 → 31 (mostly template restores), first request avg 4.0 s → 2.0 s, user CPU 616 → 439 s,
+and the suite stopped being CPU-bound (~600 % of 1000 %).
+
+### Stats
+
+At teardown the pool prints (console verbosity `normal`) processes started vs sessions, peak
+alive, cap and CPU count, then counters and timings: sessions on new/reused processes,
+repurposes, kills by reason, processes started per key, fixture restore-output use, and
+timings for waiting for a process, waiting to rent, preload, `initialize` (new vs reused
+process), reset, the first request of a session, and every later request by method.
+Representative (cap 10): `initialize` 451 ms new / 4 ms reused; reset 7 ms avg.
+
+## Profiling findings
+
+- CPU per process type (ps sampler, 1 s, run before options A/B): servers 313 s, `dotnet
+  restore` 61 s (138 procs), Roslyn BuildHost 34 s (265 procs), test host 10 s. The suite
+  was CPU-bound (~780 % of 1000 %) until A/B (600 %).
+- `dotnet-trace` attached to a long-lived server for 30 s (`dotnet-sampled-thread-time` —
+  `cpu-sampling` is a `collect-linux` profile in dotnet-trace 10): ~90 % of samples blocked
+  in waits, Roslyn compilation ~1 %. A server mostly waited on its children (restore,
+  BuildHost) and on the test client, which pointed at restore/BuildHost, not at the server.
+- Process startup after reuse: `initialize` 450-500 ms on a new process vs 3-7 ms on a reused
+  one; reset 7-9 ms.
+- Keeping Roslyn's BuildHost alive across loads was considered: it is tied to each
+  `MSBuildWorkspace`, so it would need non-public API — not pursued.
+
+## Remaining / open
+
+1. Shuffled-order runs to catch leakage between sessions (not done yet); a direct test that
+   `debugInfo` after reset + `initialize` matches a fresh process (not written yet).
+2. Decide on in-process restore (B): keep behind the env switch, make it the default for
+   matching SDKs, or drop it — the tests barely need it with A.
+3. Docs: `src/JsonRpc/README.md` (framing module, reader, attach, shutdown semantics),
+   `docs/codebase-architecture.md` (test infrastructure: process pool, templates, stats,
+   env switches), CHANGELOG (restore before first load; in-process restore if kept).
+4. `--debug` out of the process key (per session via `initializationOptions`) would merge
+   key families; rare keys cost ~4 processes per run today.
+5. A pooled lease whose test failed is checked back in loaded; reset it instead.
+6. Slowest tests now: source-generator and restore tests (11-13 s), serialized by the
+   harness's global `dotnet build` lock.
+7. CI: measure on the smaller runners; the cap is 1.5× cores there too.

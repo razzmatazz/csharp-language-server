@@ -2,9 +2,10 @@
 
 ## Tests: one fluid pool of reusable server processes
 
-See `plans/test-server-process-reuse.md`: end sessions with a `$/csharp/reset` request
-instead of killing the server, and let one pool reuse live processes for ad-hoc and pooled
-fixtures alike — ~45 % faster per reused boot, ~10 startups per run instead of 204.
+See `plans/test-server-process-reuse.md` (implemented, experimental, draft PR): sessions end
+with `$/csharp/reset` and a pool reuses live processes for ad-hoc and pooled fixtures;
+fixtures are restored once per run; full suite 2:43 → 0:53 on 10 cores. Open: shuffled runs,
+in-process restore decision, docs.
 
 ---
 
