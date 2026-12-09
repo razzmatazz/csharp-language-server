@@ -31,7 +31,7 @@ let private encodeMessage (json: string) =
 /// Helper: create an anonymous pipe whose write end stays open for the lifetime of the test.
 /// Use this when the transport must not see EOF during the test (e.g. when sending multiple
 /// outbound messages).  Dispose the returned write-end stream when the test is done.
-let private makeOpenStdin () =
+let private makeOpenInput () =
     let writeEnd = new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
     let readEnd =
@@ -66,8 +66,8 @@ let private waitUntil (timeoutMs: int) (condition: unit -> bool) =
     condition ()
 
 /// Helper: count the number of complete Content-Length-framed messages in a MemoryStream.
-let private countMessages (stdout: MemoryStream) =
-    let snapshot = stdout.ToArray()
+let private countMessages (output: MemoryStream) =
+    let snapshot = output.ToArray()
     let tempStream = new MemoryStream(snapshot)
     let mutable count = 0
     let mutable keepReading = true
@@ -81,15 +81,15 @@ let private countMessages (stdout: MemoryStream) =
 
     count
 
-/// Helper: wait until exactly `n` messages have been written to stdout, then read and return them all.
-let private waitForMessages (stdout: MemoryStream) (n: int) (timeoutMs: int) =
-    waitUntil timeoutMs (fun () -> countMessages stdout >= n) |> ignore
+/// Helper: wait until exactly `n` messages have been written to output, then read and return them all.
+let private waitForMessages (output: MemoryStream) (n: int) (timeoutMs: int) =
+    waitUntil timeoutMs (fun () -> countMessages output >= n) |> ignore
     // Small extra delay to let the last write fully flush
     Thread.Sleep 100
-    stdout.Position <- 0L
+    output.Position <- 0L
 
     [ for _ in 1..n do
-          let msgBytes = readMessage stdout |> Async.RunSynchronously
+          let msgBytes = readMessage output |> Async.RunSynchronously
 
           match msgBytes with
           | None -> ()
@@ -98,12 +98,12 @@ let private waitForMessages (stdout: MemoryStream) (n: int) (timeoutMs: int) =
               yield doc.RootElement.Clone() ]
 
 /// Helper: wait for the output stream to contain a complete response (with timeout).
-let private waitForResponse (stdout: MemoryStream) (timeoutMs: int) = async {
-    waitUntil timeoutMs (fun () -> stdout.Length > 0L) |> ignore
+let private waitForResponse (output: MemoryStream) (timeoutMs: int) = async {
+    waitUntil timeoutMs (fun () -> output.Length > 0L) |> ignore
     // Give a bit more time for the full response to be written
     do! Async.Sleep 100
-    stdout.Position <- 0L
-    let! msgBytes = readMessage stdout
+    output.Position <- 0L
+    let! msgBytes = readMessage output
 
     match msgBytes with
     | None -> return None
@@ -126,18 +126,18 @@ let testBasicMethodInvocationReturnsResponse () =
 
     let requestHandlings = Map.ofList [ "test/echo", handler ]
 
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    let stdout = new MemoryStream()
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, Map.empty)
 
     let requestBytes = encodeMessage request
     writeEnd.Write(requestBytes, 0, requestBytes.Length)
     writeEnd.Flush()
 
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
     Assert.That(responseOpt.IsSome, Is.True, "Expected a response but got None")
 
@@ -166,13 +166,13 @@ let testWriteFailureStopsTransportAndFailsPendingOutboundCall () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new FailingWriteStream()
+    use output = new FailingWriteStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/write-failure" (JsonSerializer.SerializeToElement({| |}))
@@ -188,7 +188,7 @@ let testWriteFailureStopsTransportAndFailsPendingOutboundCall () =
     | Error err ->
         Assert.That(err.GetProperty("code").GetInt32(), Is.EqualTo(-32099))
         Assert.That(err.GetProperty("message").GetString(), Is.EqualTo("Transport shut down"))
-    | Ok _ -> Assert.Fail("Expected a transport error after the stdout write failed")
+    | Ok _ -> Assert.Fail("Expected a transport error after the output write failed")
 
     let stats = getJsonRpcStats server |> Async.RunSynchronously
     Assert.That(stats.Phase, Is.EqualTo("Stopped"))
@@ -211,13 +211,13 @@ let testHandlerReturningEmptyResultProducesResponse () =
 
     let requestHandlings = Map.ofList [ "test/silent", handler ]
 
-    let stdin = makeInputStream [ request ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ request ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, Map.empty)
 
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
     Assert.That(responseOpt.IsSome, Is.True, "Expected a response")
     Assert.That(responseOpt.Value.GetProperty("id").GetInt32(), Is.EqualTo(2))
 
@@ -232,13 +232,13 @@ let testUnregisteredMethodReturnsMethodNotFoundError () =
         )
 
     // No handlers registered for "test/unknown"
-    let stdin = makeInputStream [ request ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ request ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
     Assert.That(responseOpt.IsSome, Is.True, "Expected an error response")
 
@@ -278,13 +278,13 @@ let testMultipleRequestsAreHandledSequentially () =
                ``params`` = {| |} |}
         )
 
-    let stdin = makeInputStream [ request1; request2 ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ request1; request2 ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, Map.empty)
 
-    let responses = waitForMessages stdout 2 5000
+    let responses = waitForMessages output 2 5000
 
     Assert.That(responses.Length, Is.EqualTo(2), "Expected 2 responses")
 
@@ -308,18 +308,18 @@ let testContentLengthFramingIsCorrect () =
 
     let requestHandlings = Map.ofList [ "test/ping", handler ]
 
-    let stdin = makeInputStream [ request ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ request ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, Map.empty)
 
-    waitUntil 5000 (fun () -> stdout.Length > 0L) |> ignore
+    waitUntil 5000 (fun () -> output.Length > 0L) |> ignore
     Thread.Sleep 100
 
     // Read raw output to verify Content-Length header
-    stdout.Position <- 0L
-    let rawBytes = stdout.ToArray()
+    output.Position <- 0L
+    let rawBytes = output.ToArray()
     let rawString = Encoding.UTF8.GetString(rawBytes)
 
     Assert.That(rawString.StartsWith("Content-Length: "), Is.True, "Response should start with Content-Length header")
@@ -346,28 +346,28 @@ let testMessageWithIdButNoMethodIsTreatedAsResponseAndDroppedIfUnmatched () =
     // silently logged and dropped (no output).
     let malformed = JsonSerializer.Serialize({| jsonrpc = "2.0"; id = 99 |})
 
-    let stdin = makeInputStream [ malformed ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ malformed ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     Async.Sleep 500 |> Async.RunSynchronously
-    Assert.That(stdout.Length, Is.EqualTo(0L), "Expected no output for unmatched response")
+    Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for unmatched response")
 
 [<Test>]
 let testMessageWithNoMethodOrIdIsIgnored () =
     // A message with neither "method" nor "id" — not a valid request or notification
     let malformed = JsonSerializer.Serialize({| jsonrpc = "2.0" |})
 
-    let stdin = makeInputStream [ malformed ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ malformed ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     Async.Sleep 500 |> Async.RunSynchronously
-    Assert.That(stdout.Length, Is.EqualTo(0L), "Expected no output for message with no method or id")
+    Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for message with no method or id")
 
 // ---- Notification tests ----
 
@@ -391,18 +391,18 @@ let testNotificationIsDispatchedToHandler () =
 
     let notificationHandlings = Map.ofList [ "test/notify", handler ]
 
-    let stdin = makeInputStream [ notification ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ notification ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, notificationHandlings)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, notificationHandlings)
 
     // Wait for the notification to be processed
     waitUntil 5000 (fun () -> received.Value) |> ignore
 
     Assert.That(received.Value, Is.True, "Notification handler should have been invoked")
     Assert.That(receivedMethod.Value, Is.EqualTo("test/notify"))
-    Assert.That(stdout.Length, Is.EqualTo(0L), "Notifications should produce no output on stdout")
+    Assert.That(output.Length, Is.EqualTo(0L), "Notifications should produce no output")
 
 [<Test>]
 let testNotificationHandlerReceivesCorrectParams () =
@@ -423,11 +423,11 @@ let testNotificationHandlerReceivesCorrectParams () =
 
     let notificationHandlings = Map.ofList [ "test/log", handler ]
 
-    let stdin = makeInputStream [ notification ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ notification ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, notificationHandlings)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, notificationHandlings)
 
     waitUntil 5000 (fun () -> capturedParams.Value <> "") |> ignore
 
@@ -442,15 +442,15 @@ let testUnregisteredNotificationDoesNotCrash () =
                ``params`` = {| |} |}
         )
 
-    let stdin = makeInputStream [ notification ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ notification ]
+    let output = new MemoryStream()
 
     // No notification handlers registered
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     Async.Sleep 500 |> Async.RunSynchronously
-    Assert.That(stdout.Length, Is.EqualTo(0L), "Expected no output for unregistered notification")
+    Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for unregistered notification")
 
 [<Test>]
 let testMixedRequestsAndNotificationsWork () =
@@ -479,14 +479,14 @@ let testMixedRequestsAndNotificationsWork () =
     let notificationHandlings = Map.ofList [ "test/ping", notificationHandler ]
 
     // Send request first, then notification
-    let stdin = makeInputStream [ request; notification ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ request; notification ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, notificationHandlings)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, notificationHandlings)
 
     // Wait for the request response
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
     Assert.That(responseOpt.IsSome, Is.True, "Expected a response for the request")
     Assert.That(responseOpt.Value.GetProperty("id").GetInt32(), Is.EqualTo(1))
     Assert.That(responseOpt.Value.GetProperty("result").GetString(), Is.EqualTo("ok"))
@@ -520,11 +520,11 @@ let testNotificationWithIdIsRoutedAsRequest () =
     let requestHandlings = Map.ofList [ "test/ambiguous", requestHandler ]
     let notificationHandlings = Map.ofList [ "test/ambiguous", notificationHandler ]
 
-    let stdin = makeInputStream [ msg ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ msg ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, notificationHandlings)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, notificationHandlings)
 
     waitUntil 5000 (fun () -> requestHandlerCalled.Value) |> ignore
 
@@ -558,12 +558,12 @@ let testWriteQueueDrainsAllResponses () =
                      ``params`` = {| |} |}
               ) ]
 
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    let stdout = new MemoryStream()
+    let output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, Map.empty)
 
     // Write all requests into the pipe at once so the transport sees them back-to-back.
     for req in requests do
@@ -587,7 +587,7 @@ let testWriteQueueDrainsAllResponses () =
         Thread.Sleep 5
         midFlightStats <- getJsonRpcStats server |> Async.RunSynchronously
 
-    let responses = waitForMessages stdout requestCount 10000
+    let responses = waitForMessages output requestCount 10000
 
     Assert.That(
         responses.Length,
@@ -614,27 +614,27 @@ let testWriteQueueDrainsAllResponses () =
 
 [<Test>]
 let testSendNotificationWritesProperJsonRpcNotification () =
-    // Use an open pipe so stdin never hits EOF and the transport doesn't shut down
+    // Use an open pipe so input never hits EOF and the transport doesn't shut down
     // before the notification is enqueued.  An empty MemoryStream would EOF
     // immediately and — under a loaded test runner — the transport could enter
     // ShuttingDown before SendNotification is processed, causing a silent drop.
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    let stdout = new MemoryStream()
+    let output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     let body = JsonSerializer.SerializeToElement({| message = "hello from server" |})
 
     // sendJsonRpcNotification only completes after MessageWriteComplete fires,
-    // which is after the bytes have been flushed to stdout.  No polling needed —
+    // which is after the bytes have been flushed to output.  No polling needed —
     // we can rewind and read directly.
     sendJsonRpcNotification server "window/logMessage" body
     |> Async.RunSynchronously
 
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
-    Assert.That(responseOpt.IsSome, Is.True, "Expected a notification to be written to stdout")
+    Assert.That(responseOpt.IsSome, Is.True, "Expected a notification to be written to the output stream")
 
     let msg = responseOpt.Value
     Assert.That(msg.GetProperty("jsonrpc").GetString(), Is.EqualTo("2.0"))
@@ -644,12 +644,12 @@ let testSendNotificationWritesProperJsonRpcNotification () =
 
 [<Test>]
 let testSendMultipleNotificationsAllWritten () =
-    // Use an open pipe so stdin never hits EOF while we are sending notifications.
-    let writeEnd, stdin = makeOpenStdin ()
+    // Use an open pipe so input never hits EOF while we are sending notifications.
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    let stdout = new MemoryStream()
+    let output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     let notifCount = 5
 
@@ -658,7 +658,7 @@ let testSendMultipleNotificationsAllWritten () =
 
         sendJsonRpcNotification server "test/notif" body |> Async.RunSynchronously
 
-    let messages = waitForMessages stdout notifCount 5000
+    let messages = waitForMessages output notifCount 5000
 
     Assert.That(
         messages.Length,
@@ -672,18 +672,18 @@ let testSendMultipleNotificationsAllWritten () =
 
 [<Test>]
 let testSendRequestWritesRequestAndResolvesOnResponse () =
-    // We need stdin to stay open so the server doesn't shut down before we can
+    // We need input to stay open so the server doesn't shut down before we can
     // interact with it. Use a pipe so we can write the client's response into it.
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let body = JsonSerializer.SerializeToElement({| items = [| "a"; "b" |] |})
 
@@ -691,10 +691,10 @@ let testSendRequestWritesRequestAndResolvesOnResponse () =
     let replyTask =
         sendJsonRpcCall server "workspace/configuration" body |> Async.StartAsTask
 
-    // Wait for the outbound request to appear on stdout
-    let outboundMessages = waitForMessages stdout 1 5000
+    // Wait for the outbound request to appear on output
+    let outboundMessages = waitForMessages output 1 5000
 
-    Assert.That(outboundMessages.Length, Is.EqualTo(1), "Expected an outbound request on stdout")
+    Assert.That(outboundMessages.Length, Is.EqualTo(1), "Expected an outbound request on the output stream")
 
     let outbound = outboundMessages.[0]
     Assert.That(outbound.GetProperty("jsonrpc").GetString(), Is.EqualTo("2.0"))
@@ -710,7 +710,7 @@ let testSendRequestWritesRequestAndResolvesOnResponse () =
     Assert.That(pendingStats.PendingOutboundCallCount, Is.EqualTo(1), "One outbound call should be pending")
     Assert.That(pendingStats.TimerArmed, Is.EqualTo(false), "Timer must not be armed for an untimed call")
 
-    // Now simulate the client sending a response back through stdin
+    // Now simulate the client sending a response back through input
     let clientResponse =
         JsonSerializer.Serialize(
             {| jsonrpc = "2.0"
@@ -755,13 +755,13 @@ let testActorRemainsHealthyAfterTimeout () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     // First call — will time out because no response is sent.
     let timedOutTask =
@@ -785,11 +785,11 @@ let testActorRemainsHealthyAfterTimeout () =
     | Ok _ -> Assert.Fail("Expected Error(-32000) for first (timed-out) call")
 
     // Second call — this time we feed a real response back.
-    // Wait for the outbound request to appear on stdout first.
-    let outboundMessages = waitForMessages stdout 1 3000
+    // Wait for the outbound request to appear on output first.
+    let outboundMessages = waitForMessages output 1 3000
     Assert.That(outboundMessages.Length, Is.EqualTo(1), "Expected 1 outbound message (first call's request)")
 
-    // NOTE: the first call's outbound request is already on stdout. Send a second call
+    // NOTE: the first call's outbound request is already on output. Send a second call
     // and immediately respond to it.
     let healthyTask =
         sendJsonRpcCallWithTimeout
@@ -799,11 +799,11 @@ let testActorRemainsHealthyAfterTimeout () =
             (Some(TimeSpan.FromSeconds 5.0))
         |> Async.StartAsTask
 
-    // Wait for the second request to appear on stdout
-    waitUntil 3000 (fun () -> countMessages stdout >= 2) |> ignore
+    // Wait for the second request to appear on output
+    waitUntil 3000 (fun () -> countMessages output >= 2) |> ignore
     Thread.Sleep 50
-    stdout.Position <- 0L
-    let allOutbound = waitForMessages stdout 2 1000
+    output.Position <- 0L
+    let allOutbound = waitForMessages output 2 1000
     Assert.That(allOutbound.Length, Is.EqualTo(2), "Expected 2 outbound requests total")
 
     let secondRequestId = allOutbound.[1].GetProperty("id").GetInt32()
@@ -836,13 +836,13 @@ let testReplyBeforeDeadlineReturnsOk () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -853,7 +853,7 @@ let testReplyBeforeDeadlineReturnsOk () =
         |> Async.StartAsTask
 
     // Wait for the outbound request then reply quickly
-    let outboundMessages = waitForMessages stdout 1 3000
+    let outboundMessages = waitForMessages output 1 3000
     let outboundId = outboundMessages.[0].GetProperty("id").GetInt32()
 
     Thread.Sleep 50 // simulate a 50 ms round trip — well before the 5 s deadline
@@ -883,11 +883,11 @@ let testTwoConcurrentCallsWithNearEqualDeadlinesBothTimeout () =
     // Two calls with 200 ms / 220 ms timeouts against a peer that never replies.
     // Both should be failed with Error(-32000); the second deadline is close enough
     // that a single CheckTimeouts sweep should catch both.
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     let task1 =
         sendJsonRpcCallWithTimeout
@@ -907,7 +907,7 @@ let testTwoConcurrentCallsWithNearEqualDeadlinesBothTimeout () =
 
     // While both calls are still pending the stats must show two pending outbound calls
     // and the shared timer armed for the earlier of the two deadlines.
-    waitForMessages stdout 2 3000 |> ignore // ensure both requests hit the wire first
+    waitForMessages output 2 3000 |> ignore // ensure both requests hit the wire first
     let pendingStats = getJsonRpcStats server |> Async.RunSynchronously
     Assert.That(pendingStats.PendingOutboundCallCount, Is.EqualTo(2), "Both outbound calls should be pending")
     Assert.That(pendingStats.TimerArmed, Is.EqualTo(true), "Timer must be armed when timed calls are pending")
@@ -953,11 +953,11 @@ let testEarlierDeadlineArrivingMidArmFiresAtCorrectTime () =
     // fire at ~200 ms, not at 5 s.  We assert the 200 ms call times out within 2 s
     // (generous margin so parallel test-worker scheduling contention on CI doesn't
     // cause spurious flakes; the long call's 5 s deadline still bounds correctness).
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     // Long-deadline call — should still be pending when the short one fires
     let longTask =
@@ -1012,13 +1012,13 @@ let testShutdownDisposesTimerAndFailsPendingTimedCall () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -1029,7 +1029,7 @@ let testShutdownDisposesTimerAndFailsPendingTimedCall () =
         |> Async.StartAsTask
 
     // Wait for the outbound request so we know the call is registered
-    waitForMessages stdout 1 3000 |> ignore
+    waitForMessages output 1 3000 |> ignore
 
     // Shut down — timer should be disposed; pending call failed with -32099
     shutdownJsonRpcTransport server |> Async.RunSynchronously
@@ -1061,13 +1061,13 @@ let testLateResponseAfterTimeoutLogsRpcWarnNotRpcError () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout (Some logCallback) (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output (Some logCallback) (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -1078,7 +1078,7 @@ let testLateResponseAfterTimeoutLogsRpcWarnNotRpcError () =
         |> Async.StartAsTask
 
     // Capture the outbound id before the timeout fires
-    let outboundMessages = waitForMessages stdout 1 3000
+    let outboundMessages = waitForMessages output 1 3000
     let outboundId = outboundMessages.[0].GetProperty("id").GetInt32()
 
     // Let the 100 ms deadline fire and the call be failed
@@ -1138,11 +1138,11 @@ let testUntimedCallDoesNotTimeOut () =
     // sendJsonRpcCall (no timeout) against a peer that never replies must NOT complete
     // on its own — the infinite-wait behaviour must be preserved.
     // We bound the test itself with a short Task.Wait and assert the call is still pending.
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/untimed-hang" (JsonSerializer.SerializeToElement({| |}))
@@ -1189,13 +1189,13 @@ let testShutdownWaitsForRunningHandlerToFinish () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1242,13 +1242,13 @@ let testShutdownCancelsRunningHandlerAndThenReturns () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/inf", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/inf", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1267,17 +1267,17 @@ let testShutdownCancelsRunningHandlerAndThenReturns () =
     Assert.That(completed, Is.True, "Shutdown should return after cancelling the in-flight handler")
 
     // The response on the wire should be the -32800 cancellation error
-    let msgs = waitForMessages stdout 1 1000
+    let msgs = waitForMessages output 1 1000
     Assert.That(msgs.Length, Is.EqualTo(1), "Expected exactly one response (the cancellation error)")
     Assert.That(msgs.[0].GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32800))
 
 [<Test>]
 let testShutdownWithNoRunningHandlersReturnsImmediately () =
     // When there are no in-flight handlers, Shutdown should return without waiting.
-    let stdin = makeInputStream []
-    use stdout = new MemoryStream()
+    let input = makeInputStream []
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     let shutdownTask = shutdownJsonRpcTransport server |> Async.StartAsTask
     let completed = shutdownTask.Wait(TimeSpan.FromSeconds 5.0)
@@ -1303,13 +1303,13 @@ let testShutdownDrainsAllConcurrentHandlers () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
 
     for i in 1..count do
         writeMessageToPipe
@@ -1364,21 +1364,21 @@ let testShutdownDrainsAllConcurrentHandlers () =
 let testSendNotificationAfterShutdownIsDropped () =
     // After shutdown, sendJsonRpcNotification should return immediately without
     // writing anything to the wire.
-    let stdin = makeInputStream []
-    use stdout = new MemoryStream()
+    let input = makeInputStream []
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
 
-    let bytesBeforeSend = stdout.Length
+    let bytesBeforeSend = output.Length
 
     // This must return and must not block or raise
     sendJsonRpcNotification server "window/logMessage" (JsonSerializer.SerializeToElement({| message = "late" |}))
     |> Async.RunSynchronously
 
     Assert.That(
-        stdout.Length,
+        output.Length,
         Is.EqualTo(bytesBeforeSend),
         "No bytes should be written for a post-shutdown notification"
     )
@@ -1386,10 +1386,10 @@ let testSendNotificationAfterShutdownIsDropped () =
 [<Test>]
 let testSendCallAfterShutdownReturnsError () =
     // After shutdown, sendJsonRpcCall should return Error -32099 immediately.
-    let stdin = makeInputStream []
-    use stdout = new MemoryStream()
+    let input = makeInputStream []
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
 
@@ -1423,13 +1423,13 @@ let testSendCallDuringShutdownDrainReturnsError () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1477,21 +1477,21 @@ let testShutdownFailsPendingOutboundCall () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     // Fire an outbound call and leave it hanging (no response sent)
     let replyTask =
         sendJsonRpcCall server "test/hanging" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
-    // Wait for the request to appear on stdout so we know it was sent
-    waitForMessages stdout 1 5000 |> ignore
+    // Wait for the request to appear on output so we know it was sent
+    waitForMessages output 1 5000 |> ignore
 
     // Shut down — this should immediately fail the pending call
     shutdownJsonRpcTransport server |> Async.RunSynchronously
@@ -1512,13 +1512,13 @@ let testShutdownFailsMultiplePendingOutboundCalls () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let reply1Task =
         sendJsonRpcCall server "test/hang1" (JsonSerializer.SerializeToElement({| |}))
@@ -1529,7 +1529,7 @@ let testShutdownFailsMultiplePendingOutboundCalls () =
         |> Async.StartAsTask
 
     // Wait for both requests to be written before shutting down
-    waitForMessages stdout 2 5000 |> ignore
+    waitForMessages output 2 5000 |> ignore
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
 
@@ -1549,26 +1549,26 @@ let testShutdownFailsMultiplePendingOutboundCalls () =
 [<Test>]
 let testEofFailsPendingOutboundCall () =
     // A pending sendJsonRpcCall should also be failed when the transport detects EOF
-    // on stdin (i.e. the client disconnects) rather than an explicit Shutdown event.
+    // on input (i.e. the client disconnects) rather than an explicit Shutdown event.
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/hanging" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
     // Wait for the request to be written
-    waitForMessages stdout 1 5000 |> ignore
+    waitForMessages output 1 5000 |> ignore
 
-    // Close the write end of the pipe — this causes the server to read EOF on stdin
+    // Close the write end of the pipe — this causes the server to read EOF on input
     clientToServer.Dispose()
 
     let completed = replyTask.Wait(TimeSpan.FromSeconds(5.0))
@@ -1595,13 +1595,13 @@ let testEofCancelsRunningHandler () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1614,11 +1614,11 @@ let testEofCancelsRunningHandler () =
 
     Assert.That(handlerStarted.Wait(5000), Is.True, "Handler should have started")
 
-    // Close the write end of the pipe — triggers EOF on stdin
+    // Close the write end of the pipe — triggers EOF on input
     clientToServer.Dispose()
 
     // The handler should be cancelled and the -32800 response written
-    let msgs = waitForMessages stdout 1 5000
+    let msgs = waitForMessages output 1 5000
     Assert.That(msgs.Length, Is.EqualTo(1), "Expected exactly one response (the cancellation error)")
     Assert.That(msgs.[0].GetProperty("id").GetInt32(), Is.EqualTo(1))
     Assert.That(msgs.[0].GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32800))
@@ -1639,13 +1639,13 @@ let testEofLateCallReturnsError () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1698,13 +1698,13 @@ let testEofDrainsAllConcurrentHandlers () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
 
     for i in 1..count do
         writeMessageToPipe
@@ -1744,20 +1744,20 @@ let testAlreadyResolvedCallIsUnaffectedByShutdown () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/will-respond" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
     // Wait for the outbound request, capture its id
-    let outboundMessages = waitForMessages stdout 1 5000
+    let outboundMessages = waitForMessages output 1 5000
     let outboundId = outboundMessages.[0].GetProperty("id").GetInt32()
 
     // Send a successful response back — call is now resolved
@@ -1790,12 +1790,12 @@ let testAlreadyResolvedCallIsUnaffectedByShutdown () =
 
 [<Test>]
 let testSendRequestAssignsIncrementingIds () =
-    // Use an open pipe so stdin never hits EOF while we are checking outbound IDs.
-    let writeEnd, stdin = makeOpenStdin ()
+    // Use an open pipe so input never hits EOF while we are checking outbound IDs.
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    let stdout = new MemoryStream()
+    let output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     // Fire two requests (we won't resolve them — just check the outbound IDs)
     let _reply1 =
@@ -1806,7 +1806,7 @@ let testSendRequestAssignsIncrementingIds () =
         sendJsonRpcCall server "test/req2" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
-    let requests = waitForMessages stdout 2 5000
+    let requests = waitForMessages output 2 5000
 
     writeEnd.Dispose()
 
@@ -1830,35 +1830,35 @@ let testInboundResponseForUnknownIdIsHandledGracefully () =
                result = "orphan" |}
         )
 
-    let stdin = makeInputStream [ unknownResponse ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ unknownResponse ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     // Should not crash and should produce no output
     Async.Sleep 500 |> Async.RunSynchronously
-    Assert.That(stdout.Length, Is.EqualTo(0L), "Expected no output for response with unknown id")
+    Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for response with unknown id")
 
 [<Test>]
 let testSendCallReturnsErrorOnMethodNotFound () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/unknown" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
     // Wait for the outbound request
-    let outboundMessages = waitForMessages stdout 1 5000
+    let outboundMessages = waitForMessages output 1 5000
     let outboundId = outboundMessages.[0].GetProperty("id").GetInt32()
 
     // Simulate client responding with MethodNotFound error
@@ -1897,19 +1897,19 @@ let testSendCallReturnsErrorWithData () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/failing" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
-    let outboundMessages = waitForMessages stdout 1 5000
+    let outboundMessages = waitForMessages output 1 5000
     let outboundId = outboundMessages.[0].GetProperty("id").GetInt32()
 
     // Simulate client responding with an error that includes data
@@ -1948,13 +1948,13 @@ let testSendCallSuccessAndErrorForDifferentRequests () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let reply1Task =
         sendJsonRpcCall server "test/ok" (JsonSerializer.SerializeToElement({| |}))
@@ -1964,7 +1964,7 @@ let testSendCallSuccessAndErrorForDifferentRequests () =
         sendJsonRpcCall server "test/fail" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
-    let outboundMessages = waitForMessages stdout 2 5000
+    let outboundMessages = waitForMessages output 2 5000
     Assert.That(outboundMessages.Length, Is.EqualTo(2), "Expected 2 outbound requests")
 
     let id1 = outboundMessages.[0].GetProperty("id").GetInt32()
@@ -2025,12 +2025,12 @@ let testMixedInboundRequestsAndOutboundNotifications () =
 
     let requestHandlings = Map.ofList [ "test/handle", handler ]
 
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    let stdout = new MemoryStream()
+    let output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport stdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> requestHandlings, Map.empty)
 
     // Write the inbound request into the open pipe
     let requestBytes = encodeMessage inboundRequest
@@ -2044,9 +2044,9 @@ let testMixedInboundRequestsAndOutboundNotifications () =
     |> Async.RunSynchronously
 
     // Wait for both messages to be written (response + notification)
-    let allMsgs = waitForMessages stdout 2 5000
+    let allMsgs = waitForMessages output 2 5000
 
-    Assert.That(allMsgs.Length, Is.EqualTo(2), "Expected 2 messages on stdout (1 response + 1 notification)")
+    Assert.That(allMsgs.Length, Is.EqualTo(2), "Expected 2 messages on the output stream (1 response + 1 notification)")
 
     let responses = allMsgs |> List.filter (fun m -> m.TryGetProperty("result") |> fst)
 
@@ -2082,13 +2082,13 @@ let testCancelRequestCancelsRunningHandler () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> requestHandlings, Map.empty)
 
     // Send the slow request
     let request =
@@ -2115,7 +2115,7 @@ let testCancelRequestCancelsRunningHandler () =
     writeMessageToPipe clientToServer cancelNotification
 
     // Wait for the cancellation error response
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
     Assert.That(responseOpt.IsSome, Is.True, "Expected a cancellation error response")
 
@@ -2143,13 +2143,13 @@ let testCancelRequestForUnknownIdIsIgnored () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let cancelNotification =
         JsonSerializer.Serialize(
@@ -2161,7 +2161,7 @@ let testCancelRequestForUnknownIdIsIgnored () =
     writeMessageToPipe clientToServer cancelNotification
 
     Async.Sleep 500 |> Async.RunSynchronously
-    Assert.That(stdout.Length, Is.EqualTo(0L), "Expected no output for cancel of unknown request id")
+    Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for cancel of unknown request id")
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
 
@@ -2175,13 +2175,13 @@ let testCancelRequestForAlreadyCompletedRequestIsIgnored () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> requestHandlings, Map.empty)
 
     // Send the request
     let request =
@@ -2195,7 +2195,7 @@ let testCancelRequestForAlreadyCompletedRequestIsIgnored () =
     writeMessageToPipe clientToServer request
 
     // Wait for the response
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
     Assert.That(responseOpt.IsSome, Is.True, "Expected a response")
     Assert.That(responseOpt.Value.GetProperty("id").GetInt32(), Is.EqualTo(42))
     Assert.That(responseOpt.Value.GetProperty("result").GetString(), Is.EqualTo("done"))
@@ -2214,8 +2214,8 @@ let testCancelRequestForAlreadyCompletedRequestIsIgnored () =
     Async.Sleep 500 |> Async.RunSynchronously
 
     // Should still only have the one original response
-    stdout.Position <- 0L
-    let allMessages = waitForMessages stdout 1 1000
+    output.Position <- 0L
+    let allMessages = waitForMessages output 1 1000
 
     Assert.That(
         allMessages.Length,
@@ -2251,13 +2251,13 @@ let testHandlerObservesCancellationToken () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> requestHandlings, Map.empty)
 
     // Send the request
     let request =
@@ -2283,7 +2283,7 @@ let testHandlerObservesCancellationToken () =
     writeMessageToPipe clientToServer cancelNotification
 
     // Wait for the cancellation error response
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
     Assert.That(responseOpt.IsSome, Is.True, "Expected a cancellation error response")
     Assert.That(responseOpt.Value.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32800))
@@ -2312,13 +2312,13 @@ let testOtherRequestsStillWorkAfterCancellation () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> requestHandlings, Map.empty)
 
     // Send a slow request (will be cancelled)
     let slowRequest =
@@ -2344,7 +2344,7 @@ let testOtherRequestsStillWorkAfterCancellation () =
     writeMessageToPipe clientToServer cancelNotification
 
     // Wait for the cancellation response
-    let cancelResponse = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let cancelResponse = waitForResponse output 5000 |> Async.RunSynchronously
     Assert.That(cancelResponse.IsSome, Is.True, "Expected cancellation response")
     Assert.That(cancelResponse.Value.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32800))
 
@@ -2357,15 +2357,15 @@ let testOtherRequestsStillWorkAfterCancellation () =
                ``params`` = {| |} |}
         )
 
-    // Reset stdout position tracking — need to read from current position
-    let stdoutBefore = stdout.Length
+    // Reset output position tracking — need to read from current position
+    let outputBefore = output.Length
     writeMessageToPipe clientToServer fastRequest
 
     // Wait for the second response
-    waitUntil 5000 (fun () -> countMessages stdout >= 2) |> ignore
+    waitUntil 5000 (fun () -> countMessages output >= 2) |> ignore
     Thread.Sleep 100
 
-    let allMessages = waitForMessages stdout 2 1000
+    let allMessages = waitForMessages output 2 1000
 
     // Find the fast response (id=2)
     let fastResponse =
@@ -2391,13 +2391,13 @@ let testRequestWithMissingJsonRpcFieldReturnsInvalidRequest () =
         )
     // Deliberately no "jsonrpc" field
 
-    let stdin = makeInputStream [ request ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ request ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
     Assert.That(responseOpt.IsSome, Is.True, "Expected an error response for missing jsonrpc field")
 
@@ -2421,13 +2421,13 @@ let testRequestWithWrongJsonRpcVersionReturnsInvalidRequest () =
                ``params`` = {| |} |}
         )
 
-    let stdin = makeInputStream [ request ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ request ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
-    let responseOpt = waitForResponse stdout 5000 |> Async.RunSynchronously
+    let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
     Assert.That(responseOpt.IsSome, Is.True, "Expected an error response for wrong jsonrpc version")
 
@@ -2456,15 +2456,15 @@ let testNotificationWithMissingJsonRpcFieldIsSilentlyDropped () =
 
     let handler _ctx = async { handlerCalled.Value <- true }
 
-    let stdin = makeInputStream [ notification ]
-    let stdout = new MemoryStream()
+    let input = makeInputStream [ notification ]
+    let output = new MemoryStream()
 
     let _server =
-        startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.ofList [ "test/notify", handler ])
+        startJsonRpcTransport input output None (fun _ -> Map.empty, Map.ofList [ "test/notify", handler ])
 
     Async.Sleep 500 |> Async.RunSynchronously
 
-    Assert.That(stdout.Length, Is.EqualTo(0L), "Dropped notification must produce no output")
+    Assert.That(output.Length, Is.EqualTo(0L), "Dropped notification must produce no output")
     Assert.That(handlerCalled.Value, Is.False, "Handler must not be called for invalid notification")
 
 // ---- Per-call timeout tests ----
@@ -2473,11 +2473,11 @@ let testNotificationWithMissingJsonRpcFieldIsSilentlyDropped () =
 let testSingleCallTimeoutWithNoResponseReturnsError () =
     // A call made with a 200 ms timeout against a peer that never replies must
     // return Error(-32000, "Call timed out") well before the 5 s wall-clock guard.
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     let sw = System.Diagnostics.Stopwatch.StartNew()
 
@@ -2519,11 +2519,11 @@ let testSingleCallTimeoutWithNoResponseReturnsError () =
 let testGetRpcStatsIdleTransportIsActiveWithEmptyCounters () =
     // A freshly started transport with no messages in flight must report Active phase
     // and zero counts across all counters.
-    let writeEnd, stdin = makeOpenStdin ()
+    let writeEnd, input = makeOpenInput ()
     use writeEnd = writeEnd
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
-    let server = startJsonRpcTransport stdin stdout None (fun _ -> Map.empty, Map.empty)
+    let server = startJsonRpcTransport input output None (fun _ -> Map.empty, Map.empty)
 
     let stats = getJsonRpcStats server |> Async.RunSynchronously
 
@@ -2560,13 +2560,13 @@ let testGetRpcStatsRunningHandlerIsVisible () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -2584,10 +2584,10 @@ let testGetRpcStatsRunningHandlerIsVisible () =
     Assert.That(duringStats.RunningInboundRequestCount, Is.EqualTo(1), "Exactly one handler should be running")
     Assert.That(duringStats.PendingOutboundCallCount, Is.EqualTo(0))
 
-    // Unblock the handler, then wait for its response to appear in stdout before
+    // Unblock the handler, then wait for its response to appear in output before
     // checking the counters — this ensures HandlerCompleted has been processed.
     handlerMayFinish.Set()
-    let gotResponse = waitForMessages stdout 1 5000
+    let gotResponse = waitForMessages output 1 5000
     Assert.That(gotResponse.Length, Is.EqualTo(1), "Handler should have produced a response")
     Thread.Sleep 50 // let the actor process HandlerCompleted
 
@@ -2608,13 +2608,13 @@ let testGetRpcStatsTimedCallArmsAndDisarmsTimer () =
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
-    use serverStdin =
+    use serverInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, clientToServer.ClientSafePipeHandle)
 
-    use stdout = new MemoryStream()
+    use output = new MemoryStream()
 
     let server =
-        startJsonRpcTransport serverStdin stdout None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInput output None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -2625,7 +2625,7 @@ let testGetRpcStatsTimedCallArmsAndDisarmsTimer () =
         |> Async.StartAsTask
 
     // Wait for the outbound request so the call is registered in PendingOutboundCalls.
-    let outbound = waitForMessages stdout 1 3000
+    let outbound = waitForMessages output 1 3000
     Assert.That(outbound.Length, Is.EqualTo(1))
 
     let pendingStats = getJsonRpcStats server |> Async.RunSynchronously

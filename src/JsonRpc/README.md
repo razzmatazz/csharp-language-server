@@ -1,6 +1,6 @@
 # JsonRpc
 
-An F# implementation of a [JSON-RPC 2.0](https://www.jsonrpc.org/specification) transport layer over stdio for use with the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/). It is symmetric by design and can be used on **either end** of an LSP connection — as the language server receiving requests from an editor, or as the client (e.g. in tests or a driver process) sending requests to a server.
+An F# implementation of a [JSON-RPC 2.0](https://www.jsonrpc.org/specification) transport layer over a pair of streams for use with the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/). It is symmetric by design and can be used on **either end** of an LSP connection — as the language server receiving requests from an editor, or as the client (e.g. in tests or a driver process) sending requests to a server. The transport works over any input/output `Stream` pair, so stdio, a socket or a named pipe can carry it.
 
 > **JSON-RPC version:** This implementation is **JSON-RPC 2.0 only**. JSON-RPC 1.0 messages (which lack the `jsonrpc` field and use `"id": null` for notifications) are not supported. This is intentional — LSP mandates JSON-RPC 2.0 exclusively.
 
@@ -12,7 +12,7 @@ Messages are framed using HTTP-style `Content-Length` headers, as required by LS
 
 Outbound messages are serialised through an internal write queue: if a write is already in progress when a new message is enqueued, the message waits rather than racing. This means delivery order matches enqueue order.
 
-If a transient error occurs while reading from stdin (e.g. a stream exception or malformed JSON), the transport logs a `RpcError` entry and retries the next read. A read error does not shut down the transport — EOF is the canonical signal for that.
+If a transient error occurs while reading from the input stream (e.g. a stream exception or malformed JSON), the transport logs a `RpcError` entry and retries the next read. A read error does not shut down the transport — EOF is the canonical signal for that.
 
 ### Transport lifecycle
 
@@ -21,7 +21,7 @@ The transport moves through three phases, tracked by the `TransportPhase` discri
 | Phase | Meaning |
 |---|---|
 | `Active` | Normal operation — reading, writing, dispatching handlers. |
-| `ShuttingDown` | `Shutdown` received or EOF on stdin; stdin closed, handler cancellations fired, waiting for all in-flight handlers to finish. |
+| `ShuttingDown` | `Shutdown` received or EOF on input; input stream released, handler cancellations fired, waiting for all in-flight handlers to finish. |
 | `Stopped` | All handlers have drained; every `ShutdownWaiters` channel has been notified. |
 
 In `ShuttingDown` and `Stopped`, any new `sendJsonRpcNotification` or `sendJsonRpcCall` is rejected immediately — the caller is unblocked with a failure response and a `RpcWarn` log entry is emitted. This prevents callers from blocking indefinitely or leaking reply channels into `PendingOutboundCalls` after the peer has gone away.
@@ -30,7 +30,7 @@ In `ShuttingDown` and `Stopped`, any new `sendJsonRpcNotification` or `sendJsonR
 
 ```fsharp
 let transport =
-    startJsonRpcTransport stdin stdout rpcLogCallback (fun transport ->
+    startJsonRpcTransport input output rpcLogCallback (fun transport ->
         let callHandlers =
             Map.ofList [
                 "myMethod", (fun ctx -> async {
@@ -62,7 +62,7 @@ The DU cases are:
 | Case | Payload | When emitted |
 |---|---|---|
 | `RpcRead` | `string` — raw JSON text of the inbound message | Every successfully parsed inbound message |
-| `RpcWrite` | `string` — raw JSON text of the outbound message | Every message written to stdout |
+| `RpcWrite` | `string` — raw JSON text of the outbound message | Every message written to the output stream |
 | `RpcError` | `string` — human-readable description | Protocol violations, handler exceptions, unknown response IDs |
 | `RpcWarn` | `string` — human-readable description | Late responses after timeout, dropped post-shutdown sends |
 | `RpcDebug` | `string` — human-readable description | Verbose diagnostic events |
@@ -160,11 +160,11 @@ The params argument is `JsonElement`. Returns `Async<Result<JsonElement, JsonEle
 
 ## Shutdown sequence
 
-Both an explicit `shutdownJsonRpcTransport` call and EOF on stdin trigger the same shutdown sequence:
+Both an explicit `shutdownJsonRpcTransport` call and EOF on input trigger the same shutdown sequence:
 
 1. All pending outbound calls are failed immediately with error `-32099`.
 2. A `CancelRequest` event is posted for every entry in `RunningInboundRequests`, which cancels each handler's `CancellationTokenSource`.
-3. `StdIn` is cleared and the phase moves to `ShuttingDown`.
+3. `Input` is cleared and the phase moves to `ShuttingDown`.
 4. As each handler posts `HandlerCancelled`, `HandlerCompleted`, or `HandlerFailed` back to the actor, it is removed from `RunningInboundRequests`.
 5. Once the map is empty, all parked waiter channels are notified and the phase moves to `Stopped`.
 
@@ -182,7 +182,7 @@ do! shutdownJsonRpcTransport transport
 
 The call **does not return until all in-flight inbound handlers have finished** — it parks a reply channel that is fired at step 5 above.
 
-### EOF on stdin
+### EOF on input
 
 When the transport reads EOF (e.g. the peer process exits or the pipe is closed), the same sequence runs automatically. The only difference is that there is no caller reply channel — use `awaitJsonRpcTransportShutdown` if you need to wait for the drain to complete after EOF.
 
@@ -192,7 +192,7 @@ When the transport reads EOF (e.g. the peer process exits or the pipe is closed)
 do! awaitJsonRpcTransportShutdown transport
 ```
 
-Parks a waiter that is notified when the transport reaches the `Stopped` phase — i.e. after the shutdown sequence (triggered by either an explicit `shutdownJsonRpcTransport` call or EOF on stdin) has drained all in-flight handlers. Use this as the main wait at the end of your server's entry point.
+Parks a waiter that is notified when the transport reaches the `Stopped` phase — i.e. after the shutdown sequence (triggered by either an explicit `shutdownJsonRpcTransport` call or EOF on input) has drained all in-flight handlers. Use this as the main wait at the end of your server's entry point.
 
 ## Inspecting runtime state (`getJsonRpcStats`)
 
@@ -215,7 +215,7 @@ This is intended for diagnostics and debug dumps rather than operational control
 
 ## Testing
 
-Because the transport accepts arbitrary `Stream` values, it can be exercised in unit tests without spawning a process. Pass a pair of in-memory streams (e.g. `System.IO.Pipelines` or linked `MemoryStream`s) in place of stdin/stdout:
+Because the transport accepts arbitrary `Stream` values, it can be exercised in unit tests without spawning a process. Pass a pair of in-memory streams (e.g. `System.IO.Pipelines` or linked `MemoryStream`s) in place of a real input/output pair:
 
 ```fsharp
 let clientToServer = new System.IO.MemoryStream()
@@ -235,7 +235,7 @@ Write well-formed `Content-Length`-framed JSON into the input stream and read re
 | Code    | Meaning             | When sent                                                                                         |
 |---------|---------------------|---------------------------------------------------------------------------------------------------|
 | -32600  | Invalid Request     | Inbound message with a missing or non-`"2.0"` `jsonrpc` field (request-shaped, i.e. has `id`)    |
-| -32099  | Transport shut down | Pending `sendJsonRpcCall` on shutdown or stdin EOF; late `sendJsonRpcCall` in `ShuttingDown`/`Stopped` |
+| -32099  | Transport shut down | Pending `sendJsonRpcCall` on shutdown or input EOF; late `sendJsonRpcCall` in `ShuttingDown`/`Stopped` |
 | -32601  | Method not found    | Inbound request for an unregistered method                                                        |
 | -32603  | Internal error      | Inbound handler threw an unhandled exception                                                      |
-| -32800  | Request cancelled   | Inbound handler was cancelled via `$/cancelRequest`, transport shutdown, or EOF on stdin           |
+| -32800  | Request cancelled   | Inbound handler was cancelled via `$/cancelRequest`, transport shutdown, or EOF on input           |
