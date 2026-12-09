@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>csharp-ls-perf</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Json.fs" />
+    <Compile Include="LspClient.fs" />
+    <Compile Include="Scenarios.fs" />
+    <Compile Include="ProcStats.fs" />
+    <Compile Include="Bench.fs" />
+    <Compile Include="Compare.fs" />
+    <Compile Include="Profile.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Argu" />
+  </ItemGroup>
+
+</Project>
