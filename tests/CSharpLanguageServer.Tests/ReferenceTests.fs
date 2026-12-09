@@ -418,6 +418,9 @@ class Use {
         client.Request("textDocument/references", referenceParams)
 
     let referencedLines =
-        locations |> Option.defaultValue [||] |> Array.map _.Range.Start.Line |> Array.sort
+        locations
+        |> Option.defaultValue [||]
+        |> Array.map _.Range.Start.Line
+        |> Array.sort
 
     Assert.That(referencedLines, Is.EqualTo(box [| 4u; 6u |]))

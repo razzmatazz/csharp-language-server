@@ -41,7 +41,8 @@ let private sourceGeneratorVersionsRefresh: (Solution -> Solution) option =
         let solutionType = typeof<Solution>
 
         let getVersionMI =
-            solutionType.GetMethod("GetSourceGeneratorExecutionVersion", flags) |> Option.ofObj
+            solutionType.GetMethod("GetSourceGeneratorExecutionVersion", flags)
+            |> Option.ofObj
 
         let updateMI =
             solutionType.GetMethod("UpdateSpecificSourceGeneratorExecutionVersions", flags)
@@ -51,7 +52,10 @@ let private sourceGeneratorVersionsRefresh: (Solution -> Solution) option =
         | Some getVersionMI, Some updateMI ->
             let versionType = getVersionMI.ReturnType
             let mapType = updateMI.GetParameters().[0].ParameterType
-            let incrementMinorMI = versionType.GetMethod("IncrementMinorVersion") |> nonNull "IncrementMinorVersion"
+
+            let incrementMinorMI =
+                versionType.GetMethod("IncrementMinorVersion")
+                |> nonNull "IncrementMinorVersion"
 
             let createBuilderMI =
                 typeof<ImmutableSortedDictionary>.GetMethods()
@@ -61,14 +65,23 @@ let private sourceGeneratorVersionsRefresh: (Solution -> Solution) option =
             Some(fun (solution: Solution) ->
                 let builder = createBuilderMI.Invoke(null, [||]) |> nonNull "CreateBuilder"
                 let builderType = builder.GetType()
-                let addMI = builderType.GetMethod("Add", [| typeof<ProjectId>; versionType |]) |> nonNull "Builder.Add"
-                let toImmutableMI = builderType.GetMethod("ToImmutable") |> nonNull "Builder.ToImmutable"
+
+                let addMI =
+                    builderType.GetMethod("Add", [| typeof<ProjectId>; versionType |])
+                    |> nonNull "Builder.Add"
+
+                let toImmutableMI =
+                    builderType.GetMethod("ToImmutable") |> nonNull "Builder.ToImmutable"
 
                 for projectId in solution.ProjectIds do
                     let version = getVersionMI.Invoke(solution, [| projectId |])
-                    addMI.Invoke(builder, [| projectId; incrementMinorMI.Invoke(version, [||]) |]) |> ignore
 
-                let map = Activator.CreateInstance(mapType, [| toImmutableMI.Invoke(builder, [||]) |])
+                    addMI.Invoke(builder, [| projectId; incrementMinorMI.Invoke(version, [||]) |])
+                    |> ignore
+
+                let map =
+                    Activator.CreateInstance(mapType, [| toImmutableMI.Invoke(builder, [||]) |])
+
                 updateMI.Invoke(solution, [| map |]) |> unbox<Solution>)
         | _ -> None
     with _ ->
@@ -84,7 +97,11 @@ let solutionWithSourceGeneratorsRerun (solution: Solution) : Solution =
 /// The internal SymbolFinder.FindReferencesAsync overload that takes FindReferencesSearchOptions,
 /// with the options Roslyn's own Find References feature uses for a starting symbol.
 let private findReferencesWithFeatureOptions
-    : (ISymbol -> Solution -> IImmutableSet<Document> -> CancellationToken -> Task<ImmutableArray<FindSymbols.ReferencedSymbol>>) option =
+    : (ISymbol
+          -> Solution
+          -> IImmutableSet<Document>
+          -> CancellationToken
+          -> Task<ImmutableArray<FindSymbols.ReferencedSymbol>>) option =
     try
         let workspacesAssembly = typeof<Solution>.Assembly
 
@@ -97,18 +114,19 @@ let private findReferencesWithFeatureOptions
             |> nonNull "GetFeatureOptionsForStartingSymbol"
 
         let findReferences =
-            typeof<FindSymbols.SymbolFinder>.GetMethod(
-                "FindReferencesAsync",
-                BindingFlags.NonPublic ||| BindingFlags.Static,
-                null,
-                [| typeof<ISymbol>
-                   typeof<Solution>
-                   typeof<FindSymbols.IFindReferencesProgress>
-                   typeof<IImmutableSet<Document>>
-                   optionsType
-                   typeof<CancellationToken> |],
-                null
-            )
+            typeof<FindSymbols.SymbolFinder>
+                .GetMethod(
+                    "FindReferencesAsync",
+                    BindingFlags.NonPublic ||| BindingFlags.Static,
+                    null,
+                    [| typeof<ISymbol>
+                       typeof<Solution>
+                       typeof<FindSymbols.IFindReferencesProgress>
+                       typeof<IImmutableSet<Document>>
+                       optionsType
+                       typeof<CancellationToken> |],
+                    null
+                )
             |> nonNull "SymbolFinder.FindReferencesAsync(..., FindReferencesSearchOptions, ...)"
 
         Some(fun (symbol: ISymbol) (solution: Solution) (documents: IImmutableSet<Document>) (ct: CancellationToken) ->
@@ -141,7 +159,10 @@ let solutionFindReferences
         | Some find ->
             let! refs = find symbol solution documents ct |> Async.AwaitTask
             return refs :> FindSymbols.ReferencedSymbol seq
-        | None -> return! FindSymbols.SymbolFinder.FindReferencesAsync(symbol, solution, documents, ct) |> Async.AwaitTask
+        | None ->
+            return!
+                FindSymbols.SymbolFinder.FindReferencesAsync(symbol, solution, documents, ct)
+                |> Async.AwaitTask
     }
 
 let initializeMSBuild () : unit =
