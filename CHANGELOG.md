@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+* Faster file open, typing and find references in large solutions: opening or closing a document with unchanged text no longer forks the solution, source generators rerun when a document is saved instead of on every edit, and references and highlights cascade like Roslyn's own Find References
+  - By @chinwobble in https://github.com/razzmatazz/csharp-language-server/pull/455
+* A performance harness in `perf/` drives a build over stdio against a real solution and compares two builds (A/B)
+  - By @chinwobble in https://github.com/razzmatazz/csharp-language-server/pull/455
 * Workspace diagnostics polls are held until the solution changes, instead of VS Code re-polling every 2 seconds
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
 * Workspace diagnostics no longer drop a whole project's report when it has a diagnostic with no location (e.g. CS5001)
