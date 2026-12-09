@@ -15,7 +15,7 @@ open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Diagnostics
 open CSharpLanguageServer.Runtime
-open CSharpLanguageServer.Runtime.JsonRpc
+open JsonRpc
 
 type CLIArguments =
     | [<AltCommandLine("-v")>] Version

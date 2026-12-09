@@ -18,7 +18,7 @@ cd "$repo_root"
 # rather than `mapfile`/`readarray` (bash 4+ only) since macOS ships bash 3.2 by default.
 #
 # Excludes src/Ionide.LanguageServerProtocol, matching .github/workflows/test.yaml's
-# "Run Fantomas check" steps, which only check `tests` and `src/CSharpLanguageServer` --
+# "Run Fantomas check" steps, which only check `tests` and our own `src/` projects --
 # that directory is a vendored LSP protocol library, not held to this project's style.
 files=()
 while IFS= read -r file; do

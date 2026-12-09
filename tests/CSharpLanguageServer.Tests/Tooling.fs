@@ -16,7 +16,7 @@ open NUnit.Framework
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.Server
 
-open CSharpLanguageServer.Runtime.JsonRpc
+open JsonRpc
 open CSharpLanguageServer.Runtime.DebugInfo
 open CSharpLanguageServer.Types
 open CSharpLanguageServer.Util
