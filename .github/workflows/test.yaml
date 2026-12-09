@@ -115,6 +115,9 @@ jobs:
       - name: Run Fantomas check src/CSharpLanguageServer
         run: dotnet fantomas --check src/CSharpLanguageServer
 
+      - name: Run Fantomas check src/JsonRpc
+        run: dotnet fantomas --check src/JsonRpc
+
       - name: Check dotnet pack works for Release config
         run: |
           dotnet build -c Release

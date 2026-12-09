@@ -8,7 +8,7 @@ open CSharpLanguageServer.Types
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Runtime.RequestScheduling
-open CSharpLanguageServer.Runtime.JsonRpc
+open JsonRpc
 
 let private logger = Logging.getLoggerByName "Runtime.DebugInfo"
 

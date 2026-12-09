@@ -182,9 +182,9 @@ correct equality semantics) everywhere it is called with `Type` arguments:
 
 **Upstream repo:** https://github.com/ionide/Ionide.LanguageServerProtocol
 
-## Upstream `JsonRpc.fs` + `docs/jsonrpc.md`
+## Upstream `src/JsonRpc`
 
-The `JsonRpc.fs` transport implementation and its companion documentation (`docs/jsonrpc.md`) are
+The `JsonRpc.fs` transport implementation and its companion documentation (`src/JsonRpc/README.md`) are
 general-purpose and not specific to `csharp-ls`. They should be extracted and contributed upstream
 — either to `Ionide.LanguageServerProtocol` or as a standalone NuGet package — so that other F#
 LSP server authors can benefit from the symmetric JSON-RPC 2.0 transport without duplicating it.

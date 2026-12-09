@@ -50,7 +50,7 @@ Steps:
 3. Check the open enums. `LanguageKind` must still accept any string, because clients
    send `razor`, `aspnetcorerazor` and others. The `null` in `activeParameter` must
    round-trip as JSON `null` and stay distinct from an omitted field. Both go through
-   the STJ converters (see `docs/jsonrpc.md`).
+   the STJ converters (see `src/JsonRpc/README.md`).
 4. Run the full suite. No behaviour change is expected from this step.
 
 **Done.** What came up:

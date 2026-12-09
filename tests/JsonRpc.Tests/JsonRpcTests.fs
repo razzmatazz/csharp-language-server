@@ -1,4 +1,4 @@
-module CSharpLanguageServer.Tests.JsonRpcTests
+module JsonRpc.Tests.JsonRpcTests
 
 open System
 open System.IO
@@ -8,10 +8,9 @@ open System.Threading
 
 open NUnit.Framework
 
-open CSharpLanguageServer.Runtime.JsonRpc
+open JsonRpc
 
-/// Local copy of CSharpLanguageServer.Util.nonNull — kept independent of the server's
-/// internals so this test file's null-safety plumbing doesn't depend on production code.
+/// Unwraps a nullable reference, failing the test with `name` when it is null.
 /// NOTE: uses the `'T | null` union annotation rather than the classic `'T when 'T: null`
 /// constraint, since only the former actually clears the nullability of the return type
 /// under F#'s nullness checker (the constraint form still infers 'T as nullable downstream).

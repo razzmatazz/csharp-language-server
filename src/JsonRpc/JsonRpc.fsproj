@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Description>JSON-RPC 2.0 transport for the Language Server Protocol</Description>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+    <MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);FS3261;FS3262;FS3264;FS0043</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="JsonRpc.fs" />
+  </ItemGroup>
+
+</Project>

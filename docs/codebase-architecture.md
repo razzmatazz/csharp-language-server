@@ -18,6 +18,10 @@ csharp-language-server/
 ├── nuget.config
 ├── docs/
 │
+├── src/JsonRpc/                     # ── JSON-RPC 2.0 transport library (no server deps) ──
+│   ├── JsonRpc.fs                   # Custom JSON-RPC 2.0 over stdin/stdout (MailboxProcessor)
+│   └── README.md                    # Transport API documentation
+│
 ├── src/CSharpLanguageServer/        # ── Main server project ──
 │   ├── CSharpLanguageServer.fsproj  # Target: net11.0, OutputType: Exe, PackAsTool: csharp-ls
 │   ├── Program.fs                   # [<EntryPoint>] — CLI parsing, server bootstrap
@@ -34,8 +38,7 @@ csharp-language-server/
 │   │   ├── Workspace.fs             # Workspace-level change handlers
 │   │   └── WorkspaceFolder.fs       # Multi-root workspace folder management
 │   │
-│   ├── Runtime/                     # ── JSON-RPC transport & scheduling ──
-│   │   ├── JsonRpc.fs               # Custom JSON-RPC 2.0 over stdin/stdout (MailboxProcessor)
+│   ├── Runtime/                     # ── Request scheduling & server state ──
 │   │   ├── RequestScheduling.fs     # RequestContext, RequestMode, RequestQueue + concurrent request scheduling (ReadOnly/ReadWrite/ReadOnlyBg)
 │   │   ├── PushDiagnostics.fs       # Push-diagnostics state machine (PushDiagnosticsState + handlers)
 │   │   └── ServerStateLoop.fs       # Main state machine + ServerEvent DU (MailboxProcessor<ServerEvent>)
@@ -51,6 +54,8 @@ csharp-language-server/
 │   └── Handlers/                    # ── LSP method handlers (one per feature, 35 files) ──
 │       ├── LifeCycle.fs             # initialize, initialized, shutdown
 │       └── (...)
+│
+├── tests/JsonRpc.Tests/               # ── Transport unit tests (reference only the JsonRpc project) ──
 │
 └── tests/CSharpLanguageServer.Tests/  # ── Test project ──
     ├── CSharpLanguageServer.Tests.fsproj  # NUnit, net11.0, references main project
@@ -100,9 +105,9 @@ Program.fs  →  Server.startCore (Lsp/Server.fs)
                 └─ JsonRpcTransport reads/writes JSON-RPC over stdin/stdout
 ```
 
-### 3.2 JSON-RPC Transport (`Runtime/JsonRpc.fs`)
+### 3.2 JSON-RPC Transport (`src/JsonRpc/JsonRpc.fs`)
 
-See [jsonrpc.md](jsonrpc.md) for full API documentation.
+See [src/JsonRpc/README.md](../src/JsonRpc/README.md) for full API documentation.
 
 A hand-rolled JSON-RPC 2.0 transport implemented as an **F# `MailboxProcessor<JsonRpcTransportEvent>`**:
 
@@ -622,7 +627,7 @@ let testSomething () =
 
 | Category | File | How it works |
 |----------|------|-------------|
-| JSON-RPC transport unit tests | `JsonRpcTests.fs` | Calls `startJsonRpcTransport` with in-memory streams (no process) — see [jsonrpc.md](jsonrpc.md) |
+| JSON-RPC transport unit tests | `tests/JsonRpc.Tests/JsonRpcTests.fs` | Calls `startJsonRpcTransport` with in-memory streams (no process) — see [src/JsonRpc/README.md](../src/JsonRpc/README.md) |
 | Progress reporter unit tests | `ProgressReporterTests.fs` | Uses a `TrackingLspClientStub` mock |
 | CLI diagnose command tests | `DiagnoseCommandTests.fs` | Spawns process with `--diagnose` flag |
 | Request scheduling unit tests | `RequestSchedulingTests.fs` | Tests `RequestQueue` directly with no server process |

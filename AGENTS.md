@@ -79,7 +79,7 @@ the manual `Build` workflow to produce the `.nupkg` artifact.
 |-------|------|
 | Features & customization | [docs/features.md](docs/features.md) |
 | Troubleshooting / `--diagnose` | [docs/troubleshooting.md](docs/troubleshooting.md) |
-| JSON-RPC transport internals | [docs/jsonrpc.md](docs/jsonrpc.md) |
+| JSON-RPC transport internals | [src/JsonRpc/README.md](src/JsonRpc/README.md) |
 | Contributing / build / test / code style & commits | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Architecture deep-dive | [docs/codebase-architecture.md](docs/codebase-architecture.md) |
 | Releasing a new version | [docs/releasing.md](docs/releasing.md) |
