@@ -6,50 +6,42 @@
 /// mutate documents, many of them can safely take turns using a small number of shared,
 /// already-loaded server instances instead of each paying for their own.
 ///
-/// Ownership: this module owns `activeClientsSemaphore`, the sole gate on how many
-/// `LspTestClient` server processes may be alive (booting, leased out, or idle-pooled) at
-/// once. `bootClientAsync` below is the *only* place in the whole test assembly that
-/// constructs an `LspTestClient` (see its `releaseSlot` callback, which is how `Dispose`
-/// -- in `Tooling.fs` -- reports a slot free again without `Tooling.fs` needing to know
-/// what a "slot" is). Crucially, *every* boot goes through this same admission path --
-/// including plain, single-use, ad-hoc activations (`activateFixture`/`activateFixtureExt`,
-/// used e.g. by tests that mutate documents and so can never be pooled). Previously those
-/// bypassed the pool entirely and raced it for semaphore permits with zero visibility into
-/// each other; since pooled instances are designed to sit alive+idle for arbitrarily long
-/// stretches, that let the pool alone starve every ad-hoc caller permanently once it had
-/// claimed enough distinct fixtures to exhaust the semaphore (a real deadlock: nothing
-/// would ever `Release()` again until the whole assembly's teardown, which itself can't
-/// run until the stuck ad-hoc test finishes). Funnelling both paths through the same actor
-/// closes that gap: it can see every idle instance across every fixture at once and evict
-/// one on demand to make room, something a stuck caller blocked on a raw `SemaphoreSlim`
-/// never could.
+/// Ownership: this module owns every server process the tests run LSP sessions on
+/// (`ServerProcess`, `Tooling.fs`), and with them the cap on how many may be alive at once
+/// (`maxProcesses`). A process outlives the sessions it serves: an `LspTestClient` attaches
+/// to one, and its `Dispose` ends the session with `$/csharp/reset` and hands the process
+/// back (`ProcessReleased`) instead of killing it. So the goal is to start as few processes
+/// as possible: every boot — pooled or ad-hoc (`activateFixture`/`activateFixtureExt`, used
+/// by tests that mutate documents and so can never be pooled) — asks for a process
+/// (`ProcessWaiter`), served in this order (`drainProcessWaiters`):
+///   1. a bare (reset, unused) process with the same key (same args/env);
+///   2. start a new process, if below the cap (keys other than the default profile's may go
+///      `maxExtraProcessesForOtherKeys` over it);
+///   3. at the cap: repurpose an idle pooled instance with the same key: its session is
+///      reset, and the process it frees serves the waiter — a loaded solution is lost, so
+///      only once no new process can be started;
+///   4. at the cap: kill a bare process of another key (or repurpose an idle instance of
+///      another key, then kill its process), then start one;
+///   5. else wait for a release.
+/// Funnelling both paths through the same actor means it can see every idle instance and
+/// every bare process at once, so a waiter can never be starved by instances that just sit
+/// idle.
 ///
-/// Idle instances are freed (semaphore permit released) two ways:
-///   - Reactively, right before any new boot is committed to (`evictIfSaturated`, called
-///     from `drainWaiters`'s boot branch and from `AdHocBoot`) if the semaphore currently
-///     has zero free permits: an idle instance of the least-rented fixture is evicted
-///     to guarantee the upcoming boot won't wait forever. Also checked once more, from the
-///     other direction, right when an instance would otherwise become newly idle
-///     (`CheckIn`) -- closes the gap for a caller *already* blocked inside
-///     `activeClientsSemaphore.WaitAsync` at that exact moment, which the boot-time check
-///     above can't reach after the fact.
-///   - Proactively, on a TTL: a `System.Threading.Timer` (`PoolState.SweepTimer`) posts
-///     `EvictExpiredIdle` every `idleSweepInterval`, disposing any instance that's been
-///     idle longer than `idleTtl` regardless of contention, so long idle stretches don't
-///     just hold processes/memory open for nothing. The timer's whole lifecycle --
-///     creation and disposal -- is itself owned by `poolManager`'s own state machine, via
-///     the `Initialize` (posted once, right after the actor starts) and `Shutdown`
-///     (posted once, from `disposeAll`, at the very end of the assembly's test run)
-///     messages, rather than a freestanding loop/resource outside the actor.
+/// Processes are killed only when a reset fails (or the process exited), when one has
+/// grown past `recycleWorkingSet`, after sitting bare for `bareTtl`, to make room for
+/// another key at the cap, and at the end of the run. Idle pooled instances are reset back
+/// to bare after `idleTtl`, on a timer (`EvictExpiredIdle`) whose lifecycle `poolManager`
+/// owns via `Initialize`/`Shutdown`. Setting `CSHARP_LS_TESTS_PROCESS_REUSE=0` turns reuse
+/// off (every released process is killed), for debugging a suspected leak between sessions.
 ///
 /// Implementation note: pool bookkeeping (idle instances + their idle-since timestamp,
-/// pending waiters, per-fixture created counts, and now the sweep timer handle -- all of
+/// pending waiters, per-fixture created counts, bare processes, boots waiting for a
+/// process, and the sweep timer handle -- all of
 /// it, see `PoolState`) lives as plain immutable state inside a `MailboxProcessor` actor,
 /// `poolManager`. Because it processes messages strictly one at a time, no `SemaphoreSlim`,
 /// `Interlocked`, or explicit locks are needed for that bookkeeping. Booting itself is
 /// *not* awaited inline inside `poolManager`'s message loop (that would block every other
-/// fixture's `Rent`/`CheckIn` for as long as the boot takes, e.g. while waiting on a scarce
-/// semaphore permit) -- instead `startPooledBoot`/`AdHocBoot` fire the boot as a plain
+/// fixture's `Rent`/`CheckIn` for as long as the boot takes) -- instead `startPooledBoot`/`AdHocBoot` fire the boot as a plain
 /// `Async.StartWithContinuations` and let `poolManager` continue servicing other messages;
 /// the boot reports its own outcome back via a `BootCompleted`/`AdHocBootCompleted`
 /// message once it finishes, whenever that ends up being. There's deliberately no separate
@@ -70,10 +62,9 @@
 ///     typos are still caught for free by `LoadSolution`'s existing "no such test data dir"
 ///     check the first time an instance for that name is booted.
 ///   - Ad-hoc (`activateFixture`/`activateFixtureExt`) instances are never added to any
-///     fixture's `Idle` list — they're leased exactly once, to exactly one caller, and torn
-///     down for good (never checked back in) by that caller's own `Dispose`, same as before
-///     this module took over booting them. Only their *admission* (getting a semaphore
-///     permit, possibly evicting an idle pooled instance to get one) goes through the pool.
+///     fixture's `Idle` list — they're leased exactly once, to exactly one caller, and their
+///     session ends for good (never checked back in) with that caller's own `Dispose`. Only
+///     their process (getting one, and handing it back) goes through the pool.
 module CSharpLanguageServer.Tests.Fixtures
 
 // `drainWaiters`/`processMessage`/`poolManager`/`startPooledBoot` below are a mutually
@@ -181,43 +172,59 @@ let private readOnlyRequestMethods =
           "textDocument/rangesFormatting" ]
 
 /// Deliberately generous: idle pooled instances cost memory/handles but essentially no
-/// CPU (they're just sitting there between leases), and `activeClientsSemaphore` is the
-/// actual, hard ceiling on how many instances (pooled *and* ad-hoc, across *every*
-/// fixture combined) can be alive at once regardless of what this returns -- so setting
-/// this above `Environment.ProcessorCount` doesn't let one fixture actually monopolize
-/// more concurrent processes than the semaphore allows, it just stops this per-fixture
-/// count from ever being the *binding* constraint on its own. And if one fixture's pool
-/// does grow large enough to pressure the semaphore, `evictIfSaturated`/the TTL sweep (see
-/// the module doc comment's "Idle instances are freed" section) reclaim capacity from it
-/// on demand — unlike when this was first written, permanently oversized pools are no
-/// longer a starvation/deadlock risk, just a bit of avoidable eviction churn.
+/// CPU (they're just sitting there between leases), and `maxProcesses` is the actual, hard
+/// ceiling on how many server processes (pooled *and* ad-hoc, across *every* fixture
+/// combined) can be alive at once regardless of what this returns -- so setting this above
+/// `Environment.ProcessorCount` doesn't let one fixture actually monopolize more processes
+/// than that, it just stops this per-fixture count from ever being the *binding* constraint
+/// on its own. And if one fixture's pool does grow large, other boots repurpose its idle
+/// instances on demand (see the module doc comment).
 let private maxPoolSize () = 2 * Environment.ProcessorCount
 
-let private isHealthy (client: LspTestClient) =
-    match client.GetState().ServerProcess with
-    | Some p ->
-        try
-            not p.HasExited
-        with _ ->
-            false
-    | None -> false
+/// How many instances of one fixture may boot at once. A boot is cheap now — a reused
+/// process and a ~2s solution load — so a burst of rents needn't wait on boots one by one.
+let private maxConcurrentBootsPerFixture = 3
+
+let private isHealthy (client: LspTestClient) = not client.ServerProcess.HasExited
 
 /// How long a pooled instance may sit idle before the periodic sweep (`EvictExpiredIdle`)
-/// disposes it, releasing its `activeClientsSemaphore` permit. Reactive eviction
-/// (`evictIfSaturated`/the `CheckIn` check) already rules out outright deadlock regardless
-/// of this value; the TTL exists to free processes/memory sooner during long idle
-/// stretches, not just once something else is actively contending for a permit.
+/// resets it, freeing its process (bare) for any other boot.
 let private idleTtl = TimeSpan.FromMinutes 2.0
+
+/// How long a bare process may sit unused before the sweep kills it.
+let private bareTtl = TimeSpan.FromMinutes 2.0
+
 let private idleSweepInterval = TimeSpan.FromSeconds 30.0
 
-/// The sole admission gate for every `LspTestClient` this assembly ever constructs — both
-/// pooled boots (`startPooledBoot`) and ad-hoc ones (`activateFixtureExt`, via `AdHocBoot`)
-/// go through `bootClientAsync` below, which is the only place that calls `new LspTestClient`.
-let private activeClientsSemaphore =
-    // Analyzers are disabled by default in tests (see buildConfigurationResponse), so the
-    // per-test CPU cost is low enough to run one server per logical core safely.
-    let concurrency = Environment.ProcessorCount
-    new SemaphoreSlim(concurrency, concurrency)
+/// How many server processes may be alive at once — busy, idle-pooled or bare. NUnit runs
+/// one test per logical core at a time; the extra half lets idle pooled instances stay
+/// loaded instead of being repurposed for every other boot (measured on 10 cores: 1.0× 62s,
+/// 1.4× 53s, 2.0× 56s). `CSHARP_LS_TESTS_MAX_PROCESSES` overrides it.
+let private maxProcesses =
+    match Int32.TryParse(Environment.GetEnvironmentVariable "CSHARP_LS_TESTS_MAX_PROCESSES") with
+    | true, n -> n
+    | _ -> Environment.ProcessorCount * 3 / 2
+
+/// A process whose working set grew past this is killed instead of reused.
+let private recycleWorkingSet = 4L * 1024L * 1024L * 1024L
+
+/// The part of a process key that differs from the default profile's, for stats.
+let private shortKey (key: string) =
+    let marker = "--allow-reset"
+
+    match key.Substring(key.IndexOf marker + marker.Length).Trim() with
+    | "" -> "(default)"
+    | rest -> rest
+
+/// How far over `maxProcesses` boots of a key other than the default profile's may go, so
+/// that a few rare-key sessions (locale, extra args/env) don't displace default-key processes.
+let private maxExtraProcessesForOtherKeys = 2
+
+let private defaultProcessKey =
+    lazy (snd (makeServerProcessStartInfo defaultClientProfile))
+
+let private processReuseEnabled =
+    Environment.GetEnvironmentVariable "CSHARP_LS_TESTS_PROCESS_REUSE" <> "0"
 
 /// Reply payload for a boot: either a fresh client, or the exception that occurred while
 /// trying to boot one (so a boot failure surfaces on the caller's thread instead of
@@ -230,118 +237,256 @@ type private RentReply = Result<LspTestClient, exn>
 let private fixtureVariants =
     System.Collections.Concurrent.ConcurrentDictionary<string, string * LspClientProfile * (string -> unit)>()
 
-/// Acquires a permit, then constructs and loads a fresh `LspTestClient` — the only place
-/// in this assembly that does either. On failure (including a `LoadSolution` failure after
-/// the client was already constructed) the client's own `Dispose` releases the permit via
-/// `releaseSlot`, so callers never need to release it themselves.
+/// Constructs and loads an `LspTestClient` on `serverProcess` — the only place in this
+/// assembly that does either. With `preload`, also has the server load the solution before
+/// returning, so a pooled instance is handed out loaded: otherwise its first lessee would
+/// hold the lease through the ~2-5s load while every other test renting the fixture waits.
+/// On failure (including a `LoadSolution` failure after the client was already constructed)
+/// the client's own `Dispose` resets the process and hands it back via `releaseProcess`, so
+/// callers never need to.
 let private bootClientAsync
+    (preload: bool)
+    (serverProcess: ServerProcess)
+    (releaseProcess: bool -> unit)
     (fixtureName: string)
     (clientProfile: LspClientProfile)
     (patchFixtureDir: string -> unit)
     (initializeParamsUpdate: InitializeParams -> InitializeParams)
     : Async<RentReply> =
     async {
-        do! activeClientsSemaphore.WaitAsync() |> Async.AwaitTask
+        // started from `poolManager`'s thread: leave it before anything blocks
+        do! Async.SwitchToThreadPool()
 
-        let client =
-            new LspTestClient(clientProfile, (fun () -> activeClientsSemaphore.Release() |> ignore))
+        let client = new LspTestClient(clientProfile, serverProcess, releaseProcess)
 
         try
             client.LoadSolution(fixtureName, patchFixtureDir, initializeParamsUpdate)
+
+            if preload then
+                // workspace/symbol loads every workspace folder before searching it
+                let preloadParams: WorkspaceSymbolParams =
+                    { Query = "PoolPreloadMatchesNothing"
+                      WorkDoneToken = None
+                      PartialResultToken = None }
+
+                TestRunStats.time "pool: preload a pooled instance's solution" (fun () ->
+                    client.Request<WorkspaceSymbolParams, LSPAny option>("workspace/symbol", preloadParams)
+                    |> ignore)
+
+                client.ResetAccumulatedState()
+
             return Ok client
         with ex ->
             (client :> IDisposable).Dispose()
             return Error ex
     }
 
-/// Tears a client down off the calling thread — used for eviction, where we want to free
-/// the semaphore permit for someone else without making `poolManager`'s single-threaded
-/// message loop wait on the teardown IPC (server stop request, process kill, etc.).
+/// Ends a client's session off the calling thread — used for repurposing and the idle TTL,
+/// where we don't want `poolManager`'s single-threaded message loop to wait on the reset.
+/// The freed process comes back via `ProcessReleased`.
 let private disposeInBackground (client: LspTestClient) =
     Async.Start(async { (client :> IDisposable).Dispose() })
+
+let private killInBackground (serverProcess: ServerProcess) =
+    Async.Start(async { serverProcess.Kill() })
 
 /// Per-fixture-name pool state. `CreatedCount` tracks how many live instances exist (idle
 /// + currently leased, *including* ones a boot has been reserved for but hasn't finished
 /// yet) so we never kick off more than `maxPoolSize ()` concurrent boots for this fixture.
 /// `Idle` instances carry the `DateTime` they became idle at, used both by TTL eviction and
-/// to pick which of a fixture's instances to evict under pressure (`evictLeastPopularIdle`).
-/// `RentCount` counts every `Rent` of this fixture so far: under pressure, idle instances
-/// of the least-rented fixtures go first, so the popular ones stay warm.
+/// to pick which of a fixture's instances to repurpose (`tryRepurposeIdle`).
+/// `RentCount` counts every `Rent` of this fixture so far: idle instances of the
+/// least-rented fixtures are repurposed first, so the popular ones stay warm.
 /// `Waiters` holds reply channels for `Rent` calls that arrived while the pool had no idle
 /// instance and no room to grow — satisfied in order as instances become available.
-/// `Booting` is set while a boot for this fixture is in flight: at most one boots at a
-/// time, so a burst of `Rent` calls queues for a warm instance (each lease of which is
+/// `Booting` counts this fixture's boots in flight: at most `maxConcurrentBootsPerFixture`,
+/// so a burst of `Rent` calls mostly queues for a warm instance (each lease of which is
 /// typically milliseconds long) instead of booting one server per waiter, all competing
-/// for CPU with each other — the pool only grows while waiters outlast each boot.
+/// for CPU with each other — the pool only grows while waiters outlast the boots.
 type private FixturePoolState =
     { Idle: (LspTestClient * DateTime) list
       Waiters: AsyncReplyChannel<RentReply> list
       CreatedCount: int
-      Booting: bool
+      Booting: int
       RentCount: int }
 
 let private emptyFixturePoolState =
     { Idle = []
       Waiters = []
       CreatedCount = 0
-      Booting = false
+      Booting = 0
       RentCount = 0 }
 
-/// Evicts a single idle instance across *every* fixture's pool (not just one particular
-/// fixture): the oldest idle one of the least-rented fixture that has any (see `RentCount`)
-/// — frees exactly one `activeClientsSemaphore` permit, eventually (`disposeInBackground`
-/// doesn't block on it). No-op if nothing is currently idle anywhere.
-let private evictLeastPopularIdle (state: Map<string, FixturePoolState>) : Map<string, FixturePoolState> =
+/// A boot waiting for a server process: `Key`/`StartInfo` from `makeServerProcessStartInfo`.
+/// `Give` starts the boot on the process (off `poolManager`'s thread); `Fail` reports a
+/// process that couldn't be started.
+[<NoComparison; NoEquality>]
+type private ProcessWaiter =
+    { Key: string
+      StartInfo: Diagnostics.ProcessStartInfo
+      Enqueued: Diagnostics.Stopwatch
+      Give: ServerProcess -> unit
+      Fail: exn -> unit }
+
+/// All state `poolManager` owns: the per-fixture pools, bare processes (with the time they
+/// became bare), the number of live processes, boots waiting for one, processes being freed
+/// from idle instances for those waiters (by process id), and the idle-TTL sweep timer's
+/// handle. `SweepTimer` is `None` until `Initialize` runs (right after the actor starts)
+/// and disposed/cleared again by `Shutdown` (at assembly teardown, via `disposeAll`).
+type private PoolState =
+    {
+        Fixtures: Map<string, FixturePoolState>
+        Bare: (ServerProcess * DateTime) list
+        ProcessCount: int
+        ProcessWaiters: ProcessWaiter list
+        Repurposing: Set<int>
+        /// Processes started and sessions started on them so far, reported at teardown.
+        StartedCount: int
+        SessionCount: int
+        PeakProcessCount: int
+        SweepTimer: Timer option
+    }
+
+let private emptyPoolState =
+    { Fixtures = Map.empty
+      Bare = []
+      ProcessCount = 0
+      ProcessWaiters = []
+      Repurposing = Set.empty
+      StartedCount = 0
+      SessionCount = 0
+      PeakProcessCount = 0
+      SweepTimer = None }
+
+/// Repurposes one idle instance whose process matches `keyFilter` — the oldest idle one of
+/// the least-rented fixture that has any (see `RentCount`): its session is reset in the
+/// background, and its process comes back bare via `ProcessReleased`. None if there is no
+/// such instance.
+let private tryRepurposeIdle (keyFilter: string -> bool) (state: PoolState) : PoolState option =
     let leastPopular =
-        state
+        state.Fixtures
         |> Map.toSeq
         |> Seq.collect (fun (name, fps) ->
             fps.Idle
+            |> Seq.filter (fun (client, _) -> keyFilter client.ServerProcess.Key)
             |> Seq.map (fun (client, since) -> name, client, (fps.RentCount, since)))
         |> Seq.sortBy (fun (_, _, key) -> key)
         |> Seq.tryHead
 
     match leastPopular with
-    | None -> state
+    | None -> None
     | Some(fixtureName, client, _) ->
         disposeInBackground client
 
-        state
-        |> Map.change
-            fixtureName
-            (Option.map (fun fps ->
-                { fps with
-                    Idle = fps.Idle |> List.filter (fun (c, _) -> not (obj.ReferenceEquals(c, client)))
-                    CreatedCount = fps.CreatedCount - 1 }))
+        Some
+            { state with
+                Repurposing = state.Repurposing |> Set.add client.ServerProcess.Id
+                Fixtures =
+                    state.Fixtures
+                    |> Map.change
+                        fixtureName
+                        (Option.map (fun fps ->
+                            { fps with
+                                Idle = fps.Idle |> List.filter (fun (c, _) -> not (obj.ReferenceEquals(c, client)))
+                                CreatedCount = fps.CreatedCount - 1 })) }
 
-/// Evicts one idle instance (any fixture) iff `activeClientsSemaphore` currently has zero
-/// free permits — called right before committing to any new boot, pooled or ad-hoc, so
-/// that boot's `WaitAsync` is guaranteed not to wait forever on a semaphore that's fully
-/// (and, absent this, permanently) claimed by other idle pooled instances.
-let private evictIfSaturated (state: Map<string, FixturePoolState>) : Map<string, FixturePoolState> =
-    if activeClientsSemaphore.CurrentCount = 0 then
-        evictLeastPopularIdle state
-    else
-        state
+/// Serves waiting boots with processes, in the order described in the module doc comment.
+/// FIFO: the first waiter that can't be served yet holds up the rest.
+let rec private drainProcessWaiters (state: PoolState) : PoolState =
+    match state.ProcessWaiters with
+    | [] -> state
+    | waiter :: restWaiters ->
+        let sameKey (proc: ServerProcess) = proc.Key = waiter.Key
+        // repurposings already in flight will serve the waiters ahead of them
+        let mayRepurpose = state.Repurposing.Count < state.ProcessWaiters.Length
 
-/// All state `poolManager` owns: the per-fixture pools plus the idle-TTL sweep timer's
-/// handle. `SweepTimer` is `None` until `Initialize` runs (right after the actor starts)
-/// and disposed/cleared again by `Shutdown` (at assembly teardown, via `disposeAll`) --
-/// see the module doc comment.
-type private PoolState =
-    { Fixtures: Map<string, FixturePoolState>
-      SweepTimer: Timer option }
+        let give (proc: ServerProcess) (how: string) =
+            TestRunStats.recordMs "pool: wait for a process" waiter.Enqueued.Elapsed.TotalMilliseconds
+            TestRunStats.increment ("pool: session on " + how)
+            waiter.Give proc
 
-let private emptyPoolState =
-    { Fixtures = Map.empty
-      SweepTimer = None }
+        match state.Bare |> List.tryFind (fst >> sameKey) with
+        | Some(proc, _) ->
+            give proc "a reused (bare) process"
+
+            drainProcessWaiters
+                { state with
+                    Bare = state.Bare |> List.filter (fun (p, _) -> not (obj.ReferenceEquals(p, proc)))
+                    ProcessWaiters = restWaiters
+                    SessionCount = state.SessionCount + 1 }
+        | None ->
+            // rare keys may go a little over the cap rather than displace default-key processes
+            let cap =
+                if waiter.Key = defaultProcessKey.Value then
+                    maxProcesses
+                else
+                    maxProcesses + maxExtraProcessesForOtherKeys
+
+            if state.ProcessCount < cap then
+                let state =
+                    { state with
+                        ProcessWaiters = restWaiters }
+
+                match
+                    (try
+                        Ok(ServerProcess(waiter.Key, waiter.StartInfo))
+                     with ex ->
+                         Error ex)
+                with
+                | Ok proc ->
+                    TestRunStats.increment ("pool: process started, key: " + shortKey waiter.Key)
+                    give proc "a new process"
+
+                    drainProcessWaiters
+                        { state with
+                            ProcessCount = state.ProcessCount + 1
+                            PeakProcessCount = max state.PeakProcessCount (state.ProcessCount + 1)
+                            StartedCount = state.StartedCount + 1
+                            SessionCount = state.SessionCount + 1 }
+                | Error ex ->
+                    waiter.Fail ex
+                    drainProcessWaiters state
+            else
+                let repurposed =
+                    if mayRepurpose then
+                        tryRepurposeIdle ((=) waiter.Key) state
+                    else
+                        None
+
+                match repurposed with
+                | Some state ->
+                    TestRunStats.increment "pool: repurposed an idle instance (same key, at the cap)"
+                    state
+                | None ->
+                    // at the cap, nothing of this key to reuse: make room by killing a bare
+                    // process of another key, or by freeing one from an idle instance first
+                    match state.Bare |> List.sortBy snd |> List.tryHead with
+                    | Some(proc, _) ->
+                        TestRunStats.increment "pool: process killed (bare, other key, at the cap)"
+                        killInBackground proc
+
+                        drainProcessWaiters
+                            { state with
+                                Bare = state.Bare |> List.filter (fun (p, _) -> not (obj.ReferenceEquals(p, proc)))
+                                ProcessCount = state.ProcessCount - 1 }
+                    | None ->
+                        let repurposed =
+                            if mayRepurpose then
+                                tryRepurposeIdle (fun _ -> true) state
+                            else
+                                None
+
+                        match repurposed with
+                        | Some state ->
+                            TestRunStats.increment "pool: repurposed an idle instance (other key, at the cap)"
+                            state
+                        | None -> state
 
 /// Every message `poolManager` handles. Ad-hoc boots (`AdHocBoot`/`AdHocBootCompleted`)
 /// are deliberately not `Rent`/`CheckIn`: a booted ad-hoc instance is never tracked in any
-/// `FixturePoolState` — it's leased exactly once and torn down for good by its caller, so
-/// there's nothing to check back in and no per-fixture bookkeeping needed for it, only the
-/// shared admission gate (`bootClientAsync`, possibly preceded by `evictIfSaturated`).
-/// `Initialize`/`Shutdown` own the sweep timer's setup/teardown (see `PoolState`).
+/// `FixturePoolState` — it's leased exactly once and its session ends with its caller's
+/// `Dispose`, so there's nothing to check back in, only a process to hand back
+/// (`ProcessReleased`). `Initialize`/`Shutdown` own the sweep timer's setup/teardown.
 [<NoComparison; NoEquality>]
 type private PoolMessage =
     | Initialize
@@ -355,23 +500,21 @@ type private PoolMessage =
         initializeParamsUpdate: (InitializeParams -> InitializeParams) *
         AsyncReplyChannel<RentReply>
     | AdHocBootCompleted of AsyncReplyChannel<RentReply> * RentReply
+    | ProcessReleased of ServerProcess * reusable: bool
     | EvictExpiredIdle
     | Shutdown of AsyncReplyChannel<unit>
 
 /// After any change that might free up capacity or add an idle instance, satisfies as
 /// many pending waiters as possible from `Idle`. If none are idle, no boot for this fixture
-/// is already in flight (`Booting`), and there's still room to grow (`CreatedCount <
+/// has too many boots in flight already (`Booting`), and there's still room to grow (`CreatedCount <
 /// maxPoolSize ()`), reserves the slot immediately (so a burst of concurrent `Rent` calls
-/// can't over-request boots), evicts an idle instance elsewhere if
-/// the semaphore looks saturated, and fires the actual boot off as a background `Async`
-/// that reports back via `BootCompleted` whenever it finishes — this function itself never
-/// blocks, regardless of how long that boot ends up taking.
-let rec private drainWaiters
-    (fixtureName: string)
-    (state: Map<string, FixturePoolState>)
-    : Map<string, FixturePoolState> =
+/// can't over-request boots) and asks for a process to boot on (`requestProcess`) — this
+/// function itself never blocks, regardless of how long that boot ends up taking.
+let rec private drainWaiters (fixtureName: string) (state: PoolState) : PoolState =
     let fps =
-        state |> Map.tryFind fixtureName |> Option.defaultValue emptyFixturePoolState
+        state.Fixtures
+        |> Map.tryFind fixtureName
+        |> Option.defaultValue emptyFixturePoolState
 
     match fps.Waiters, fps.Idle with
     | rc :: restWaiters, (client, _since) :: restIdle ->
@@ -379,28 +522,27 @@ let rec private drainWaiters
 
         drainWaiters
             fixtureName
-            (state
-             |> Map.add
-                 fixtureName
-                 { fps with
-                     Waiters = restWaiters
-                     Idle = restIdle })
-    | rc :: restWaiters, [] when not fps.Booting && fps.CreatedCount < maxPoolSize () ->
-        // Evict here, right before committing to the boot -- not any earlier -- so it can
-        // never cannibalize an idle instance this very fixture could otherwise have handed
-        // straight to `rc` in the branch above.
-        let state = evictIfSaturated state
-        startPooledBoot fixtureName rc
+            { state with
+                Fixtures =
+                    state.Fixtures
+                    |> Map.add
+                        fixtureName
+                        { fps with
+                            Waiters = restWaiters
+                            Idle = restIdle } }
+    | rc :: restWaiters, [] when fps.Booting < maxConcurrentBootsPerFixture && fps.CreatedCount < maxPoolSize () ->
+        let state =
+            { state with
+                Fixtures =
+                    state.Fixtures
+                    |> Map.add
+                        fixtureName
+                        { fps with
+                            Waiters = restWaiters
+                            CreatedCount = fps.CreatedCount + 1
+                            Booting = fps.Booting + 1 } }
 
-        drainWaiters
-            fixtureName
-            (state
-             |> Map.add
-                 fixtureName
-                 { fps with
-                     Waiters = restWaiters
-                     CreatedCount = fps.CreatedCount + 1
-                     Booting = true })
+        drainWaiters fixtureName (startPooledBoot fixtureName rc state)
     | _ -> state
 
 and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
@@ -420,16 +562,16 @@ and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
             |> Map.tryFind fixtureName
             |> Option.defaultValue emptyFixturePoolState
 
-        { state with
-            Fixtures =
-                drainWaiters
-                    fixtureName
-                    (state.Fixtures
-                     |> Map.add
-                         fixtureName
-                         { fps with
-                             Waiters = fps.Waiters @ [ rc ]
-                             RentCount = fps.RentCount + 1 }) }
+        drainWaiters
+            fixtureName
+            { state with
+                Fixtures =
+                    state.Fixtures
+                    |> Map.add
+                        fixtureName
+                        { fps with
+                            Waiters = fps.Waiters @ [ rc ]
+                            RentCount = fps.RentCount + 1 } }
 
     | CheckIn(fixtureName, client) ->
         let fps =
@@ -449,25 +591,12 @@ and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
                 { fps with
                     CreatedCount = fps.CreatedCount - 1 }
 
-        let fixtures = state.Fixtures |> Map.add fixtureName fps
-
-        // Fully saturated right now: don't let every idle instance sit holding a permit
-        // nobody else can get at -- free one immediately instead, the least popular (which
-        // may well be this very instance, or one of a less-rented fixture's). A caller
-        // already blocked inside `WaitAsync` at this exact moment isn't reachable by
-        // `evictIfSaturated` (which only runs when *starting* a new boot) or by the TTL
-        // sweep (which only runs periodically) -- this closes that specific gap. Not while
-        // this fixture has waiters of its own, though: handing them this warm instance (via
-        // `drainWaiters` below) beats discarding it and booting a fresh one, and the permit
-        // still comes free on the check-in that finds the queue empty.
-        let fixtures =
-            if activeClientsSemaphore.CurrentCount = 0 && List.isEmpty fps.Waiters then
-                evictLeastPopularIdle fixtures
-            else
-                fixtures
-
+        // this fixture's own waiters get the instance first; only then may a boot waiting
+        // for a process repurpose it
         { state with
-            Fixtures = drainWaiters fixtureName fixtures }
+            Fixtures = state.Fixtures |> Map.add fixtureName fps }
+        |> drainWaiters fixtureName
+        |> drainProcessWaiters
 
     | BootCompleted(fixtureName, rc, result) ->
         rc.Reply(result)
@@ -483,35 +612,84 @@ and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
         // trigger the next one.
         let fps =
             match result with
-            | Ok _ -> { fps with Booting = false }
+            | Ok _ -> { fps with Booting = fps.Booting - 1 }
             | Error _ ->
                 { fps with
-                    Booting = false
+                    Booting = fps.Booting - 1
                     CreatedCount = fps.CreatedCount - 1 }
 
-        { state with
-            Fixtures = drainWaiters fixtureName (state.Fixtures |> Map.add fixtureName fps) }
+        drainWaiters
+            fixtureName
+            { state with
+                Fixtures = state.Fixtures |> Map.add fixtureName fps }
 
     | AdHocBoot(fixtureName, clientProfile, patchFixtureDir, initializeParamsUpdate, rc) ->
-        let fixtures = evictIfSaturated state.Fixtures
-
-        Async.StartWithContinuations(
-            bootClientAsync fixtureName clientProfile patchFixtureDir initializeParamsUpdate,
-            (fun result -> poolManager.Post(AdHocBootCompleted(rc, result))),
-            (fun ex -> poolManager.Post(AdHocBootCompleted(rc, Error ex))),
-            (fun _ -> ())
-        )
-
-        { state with Fixtures = fixtures }
+        requestProcess
+            clientProfile
+            (fun proc ->
+                Async.StartWithContinuations(
+                    bootClientAsync
+                        false
+                        proc
+                        (releaseProcess proc)
+                        fixtureName
+                        clientProfile
+                        patchFixtureDir
+                        initializeParamsUpdate,
+                    (fun result -> poolManager.Post(AdHocBootCompleted(rc, result))),
+                    (fun ex -> poolManager.Post(AdHocBootCompleted(rc, Error ex))),
+                    (fun _ -> ())
+                ))
+            (fun ex -> poolManager.Post(AdHocBootCompleted(rc, Error ex)))
+            state
 
     | AdHocBootCompleted(rc, result) ->
         rc.Reply(result)
         state
 
+    | ProcessReleased(proc, reusable) ->
+        let state =
+            { state with
+                Repurposing = state.Repurposing |> Set.remove proc.Id }
+
+        let killReason =
+            if not processReuseEnabled then
+                Some "reuse disabled"
+            elif not reusable || proc.HasExited then
+                Some "reset failed or exited"
+            elif proc.WorkingSet >= recycleWorkingSet then
+                Some "recycled, working set"
+            else
+                None
+
+        match killReason with
+        | Some reason -> TestRunStats.increment ("pool: process killed (" + reason + ")")
+        | None -> ()
+
+        if killReason.IsNone then
+            { state with
+                Bare = (proc, DateTime.UtcNow) :: state.Bare }
+            |> drainProcessWaiters
+        else
+            killInBackground proc
+
+            { state with
+                ProcessCount = state.ProcessCount - 1 }
+            |> drainProcessWaiters
+
     | EvictExpiredIdle ->
         let now = DateTime.UtcNow
 
+        let expiredBare, freshBare =
+            state.Bare |> List.partition (fun (_, since) -> now - since > bareTtl)
+
+        for proc, _ in expiredBare do
+            TestRunStats.increment "pool: process killed (bare TTL)"
+            killInBackground proc
+
         { state with
+            Bare = freshBare
+            ProcessCount = state.ProcessCount - expiredBare.Length
             Fixtures =
                 state.Fixtures
                 |> Map.map (fun _ fps ->
@@ -519,6 +697,7 @@ and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
                         fps.Idle |> List.partition (fun (_, since) -> now - since > idleTtl)
 
                     for client, _ in expired do
+                        TestRunStats.increment "pool: idle instance reset (idle TTL)"
                         disposeInBackground client
 
                     { fps with
@@ -528,12 +707,54 @@ and private processMessage (state: PoolState) (msg: PoolMessage) : PoolState =
     | Shutdown rc ->
         state.SweepTimer |> Option.iter (fun t -> t.Dispose())
 
+        TestContext.Progress.WriteLine(
+            "Fixtures: {0} server processes started for {1} sessions, peak {2} alive at once; cap {3}, {4} CPUs (process reuse {5})\n{6}",
+            state.StartedCount,
+            state.SessionCount,
+            state.PeakProcessCount,
+            maxProcesses,
+            Environment.ProcessorCount,
+            (if processReuseEnabled then "on" else "off"),
+            TestRunStats.report ()
+        )
+
+        for proc, _ in state.Bare do
+            proc.Kill()
+
+        // kill first, so the resets in `Dispose` fail fast instead of tearing sessions down
         for KeyValue(_, fps) in state.Fixtures do
             for client, _ in fps.Idle do
+                client.ServerProcess.Kill()
                 (client :> IDisposable).Dispose()
+
+        deleteRestoredFixtureTemplates ()
 
         rc.Reply(())
         emptyPoolState
+
+/// Queues a boot for a server process able to serve `clientProfile`; `give` is called with
+/// it (on `poolManager`'s thread — it must only start the boot), or `fail` if none could
+/// be started.
+and private requestProcess
+    (clientProfile: LspClientProfile)
+    (give: ServerProcess -> unit)
+    (fail: exn -> unit)
+    (state: PoolState)
+    : PoolState =
+    let startInfo, key = makeServerProcessStartInfo clientProfile
+
+    { state with
+        ProcessWaiters =
+            state.ProcessWaiters
+            @ [ { Key = key
+                  StartInfo = startInfo
+                  Enqueued = Diagnostics.Stopwatch.StartNew()
+                  Give = give
+                  Fail = fail } ] }
+    |> drainProcessWaiters
+
+and private releaseProcess (proc: ServerProcess) (reusable: bool) =
+    poolManager.Post(ProcessReleased(proc, reusable))
 
 and private poolManager: MailboxProcessor<PoolMessage> =
     let mp =
@@ -556,6 +777,7 @@ and private poolManager: MailboxProcessor<PoolMessage> =
                         | Shutdown rc -> rc.Reply(())
                         | Initialize
                         | CheckIn _
+                        | ProcessReleased _
                         | EvictExpiredIdle -> ()
 
                         state
@@ -570,24 +792,30 @@ and private poolManager: MailboxProcessor<PoolMessage> =
     mp.Post Initialize
     mp
 
-/// Fires a pooled boot for `fixtureName` off `poolManager`'s thread and reports the
-/// outcome back via `BootCompleted` once it finishes (success or failure), whenever that
-/// ends up being — see the module doc comment for why this must never block the caller.
-/// Explicit type annotation: `drainWaiters` (defined above, in the same `let rec ... and
-/// ...` group) calls this before the compiler has otherwise inferred its type from its own
-/// definition here — without the annotation that lookup is of indeterminate type (FS0072).
-and private startPooledBoot (fixtureName: string) (rc: AsyncReplyChannel<RentReply>) : unit =
+/// Asks for a process for a pooled boot of `fixtureName`, then boots on it off
+/// `poolManager`'s thread and reports the outcome back via `BootCompleted` once it
+/// finishes (success or failure), whenever that ends up being — see the module doc
+/// comment for why this must never block the caller. Explicit type annotation:
+/// `drainWaiters` (defined above, in the same `let rec ... and ...` group) calls this
+/// before the compiler has otherwise inferred its type from its own definition here —
+/// without the annotation that lookup is of indeterminate type (FS0072).
+and private startPooledBoot (fixtureName: string) (rc: AsyncReplyChannel<RentReply>) (state: PoolState) : PoolState =
     let fixtureToBoot, clientProfile, patchFixtureDir =
         match fixtureVariants.TryGetValue fixtureName with
         | true, variant -> variant
         | false, _ -> fixtureName, defaultClientProfile, emptyFixturePatch
 
-    Async.StartWithContinuations(
-        bootClientAsync fixtureToBoot clientProfile patchFixtureDir id,
-        (fun result -> poolManager.Post(BootCompleted(fixtureName, rc, result))),
-        (fun ex -> poolManager.Post(BootCompleted(fixtureName, rc, Error ex))),
-        (fun _ -> ())
-    )
+    requestProcess
+        clientProfile
+        (fun proc ->
+            Async.StartWithContinuations(
+                bootClientAsync true proc (releaseProcess proc) fixtureToBoot clientProfile patchFixtureDir id,
+                (fun result -> poolManager.Post(BootCompleted(fixtureName, rc, result))),
+                (fun ex -> poolManager.Post(BootCompleted(fixtureName, rc, Error ex))),
+                (fun _ -> ())
+            ))
+        (fun ex -> poolManager.Post(BootCompleted(fixtureName, rc, Error ex)))
+        state
 
 let private checkIn fixtureName (client: LspTestClient) =
     poolManager.Post(CheckIn(fixtureName, client))
@@ -595,10 +823,9 @@ let private checkIn fixtureName (client: LspTestClient) =
 /// Full control: custom profile, fixture dir patch callback, InitializeParams transform.
 /// Routed through `poolManager` (`AdHocBoot`) exactly like a pooled boot is — see the
 /// module doc comment for why ad-hoc, single-use activations need to share the pool's
-/// admission control (and its eviction machinery) rather than racing it independently for
-/// `activeClientsSemaphore` permits. The returned instance is never added to any fixture's
-/// `Idle` list; disposing it (a plain `LspTestClient.Dispose`, not routed back through the
-/// pool) tears it down and releases its slot for good — it's a "spoiled", single-use lease.
+/// processes rather than racing it independently for them. The returned instance is never
+/// added to any fixture's `Idle` list; disposing it ends its session for good — it's a
+/// "spoiled", single-use lease — and hands its process back to the pool for reuse.
 let activateFixtureExt
     fixtureName
     clientProfile
@@ -722,7 +949,11 @@ type PooledLspTestClient internal (fixtureName: string, client: LspTestClient) =
 /// returned `PooledLspTestClient` instead (see module doc comment), not by curating
 /// fixture names here.
 let rentFixture (fixtureName: string) : PooledLspTestClient =
-    match poolManager.PostAndReply(fun rc -> Rent(fixtureName, rc)) with
+    let rented =
+        TestRunStats.time "pool: wait to rent a pooled instance" (fun () ->
+            poolManager.PostAndReply(fun rc -> Rent(fixtureName, rc)))
+
+    match rented with
     | Ok client -> new PooledLspTestClient(fixtureName, client)
     | Error ex -> raise ex
 

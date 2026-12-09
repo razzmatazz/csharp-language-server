@@ -57,6 +57,9 @@ type ServerEvent =
     | WorkspaceFolderUpdates of string * LspWorkspaceFolderUpdateFn list
     | WorkspaceReloadRequested of TimeSpan
     | ProcessSolutionAwaiters
+    /// Ends the session for `$/csharp/reset`: tears it down as `ClientShutdown` does, waits
+    /// for a solution load still running to stop, replies, and stops this event loop.
+    | SessionReset of AsyncReplyChannel<unit>
 
 type ServerState =
     { Config: CSharpConfiguration
@@ -603,18 +606,51 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
         return
             { state with
                 Workspace = updatedWorkspace }
+
+    | SessionReset _ -> return failwith "SessionReset is handled by serverEventLoop itself"
+}
+
+/// How long `SessionReset` waits for a cancelled solution load to stop.
+let private loadStopTimeout = TimeSpan.FromSeconds 30.0
+
+let resetSession (state: ServerState) = async {
+    Logging.setLspTraceClient None
+    Logging.setLspTraceLevel TraceValue.Off
+
+    state.PeriodicTickTimer |> Option.iter _.Dispose()
+
+    let loadingTask = state.Workspace.LoadingTask
+    workspaceTeardown state.Workspace |> ignore
+
+    match loadingTask with
+    | Some task ->
+        let stopped =
+            try
+                task.Wait(loadStopTimeout)
+            with _ ->
+                true // cancelled or failed: stopped either way
+
+        if not stopped then
+            logger.LogWarning("resetSession: solution load still running after {timeout}", loadStopTimeout)
+    | None -> ()
 }
 
 let serverEventLoop initialState (inbox: MailboxProcessor<ServerEvent>) =
     let rec loop state = async {
         let! msg = inbox.Receive()
 
-        try
-            let! newState = msg |> processServerEvent state inbox.Post inbox
-            return! loop newState
-        with ex ->
-            logger.LogError(ex, "serverEventLoop: crashed with {exception}", string ex)
-            raise ex
+        match msg with
+        | SessionReset rc ->
+            do! resetSession state
+            rc.Reply()
+
+        | _ ->
+            try
+                let! newState = msg |> processServerEvent state inbox.Post inbox
+                return! loop newState
+            with ex ->
+                logger.LogError(ex, "serverEventLoop: crashed with {exception}", string ex)
+                raise ex
     }
 
     loop initialState

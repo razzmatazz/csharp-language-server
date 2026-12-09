@@ -165,7 +165,10 @@ let solutionFindReferences
                 |> Async.AwaitTask
     }
 
-let initializeMSBuild () : unit =
+/// MSBuildPath of the SDK registered with MSBuildLocator in this process, once registered.
+let mutable private registeredMSBuildPath: string option = None
+
+let private registerMSBuildInstance () : unit =
     let vsInstanceQueryOpt = VisualStudioInstanceQueryOptions.Default
     let vsInstanceList = MSBuildLocator.QueryVisualStudioInstances(vsInstanceQueryOpt)
 
@@ -206,6 +209,13 @@ let initializeMSBuild () : unit =
     )
 
     MSBuildLocator.RegisterInstance(vsInstance)
+    registeredMSBuildPath <- Some vsInstance.MSBuildPath
+
+/// Registers an MSBuild instance with MSBuildLocator; a no-op once one is registered, as it
+/// can be only once per process (a reused server process runs `initialize` once per session).
+let initializeMSBuild () : unit =
+    if not MSBuildLocator.IsRegistered then
+        registerMSBuildInstance ()
 
 /// Tells whether a project of this solution survives its `.slnf` filter, answering
 /// true for every project when the solution is not a filter.
@@ -777,7 +787,81 @@ let solutionProjectsNeedingRestore (solution: Solution) : string list =
 
 /// Runs `dotnet restore` on a solution or project file, in its own directory so that the SDK
 /// is picked the same way as for the design-time build (global.json is honored).
-let private runDotnetRestore (restoreTarget: string) : Async<bool> = async {
+/// Experimental: restore in this process, with the MSBuild registered here, when the target
+/// resolves to that same SDK. `CSHARP_LS_INPROC_RESTORE=0` turns it off.
+let private inProcessRestoreEnabled =
+    Environment.GetEnvironmentVariable "CSHARP_LS_INPROC_RESTORE" <> "0"
+
+/// Whether `dir` resolves (by its global.json, like the CLI would) to the SDK whose MSBuild
+/// this process registered. Resolved in-process by MSBuildLocator, through hostfxr.
+let private dirUsesRegisteredSdk (dir: string) : bool =
+    match registeredMSBuildPath with
+    | None -> false
+    | Some registeredPath ->
+        let options = VisualStudioInstanceQueryOptions.Default
+        options.WorkingDirectory <- dir
+
+        MSBuildLocator.QueryVisualStudioInstances(options)
+        |> Seq.tryHead
+        |> Option.exists (fun instance -> instance.MSBuildPath = registeredPath)
+
+/// The build manager is process-wide: one in-process restore at a time.
+let private inProcessRestoreLock = obj ()
+
+/// Runs the `Restore` target of `restoreTarget` with this process's MSBuild, the way
+/// `dotnet restore` does: a build of its own with the restore-only global properties.
+/// Returns whether it succeeded, and the errors it logged.
+let private restoreInProcess (restoreTarget: string) : bool * string list =
+    let globalProperties =
+        dict
+            [ "MSBuildRestoreSessionId", Guid.NewGuid().ToString("D")
+              "MSBuildIsRestoring", "true"
+              "ExcludeRestorePackageImports", "true" ]
+
+    let errors = System.Collections.Concurrent.ConcurrentQueue<string>()
+
+    let errorLogger =
+        { new Microsoft.Build.Framework.ILogger with
+            member _.Verbosity
+                with get () = Microsoft.Build.Framework.LoggerVerbosity.Quiet
+                and set _ = ()
+
+            member _.Parameters
+                with get () = null
+                and set _ = ()
+
+            member _.Initialize(eventSource) =
+                eventSource.add_ErrorRaised (fun _ e -> errors.Enqueue(sprintf "%s: %s" e.Code e.Message))
+
+            member _.Shutdown() = () }
+
+    lock inProcessRestoreLock (fun () ->
+        use projectCollection =
+            new Microsoft.Build.Evaluation.ProjectCollection(globalProperties)
+
+        let parameters = Microsoft.Build.Execution.BuildParameters(projectCollection)
+        parameters.Loggers <- [ errorLogger ]
+        parameters.EnableNodeReuse <- false
+        parameters.MaxNodeCount <- 1
+
+        let request =
+            Microsoft.Build.Execution.BuildRequestData(
+                restoreTarget,
+                globalProperties,
+                null,
+                [| "Restore" |],
+                null,
+                Microsoft.Build.Execution.BuildRequestDataFlags.ClearCachesAfterBuild
+                ||| Microsoft.Build.Execution.BuildRequestDataFlags.SkipNonexistentTargets
+                ||| Microsoft.Build.Execution.BuildRequestDataFlags.IgnoreMissingEmptyAndInvalidImports
+            )
+
+        let result =
+            Microsoft.Build.Execution.BuildManager.DefaultBuildManager.Build(parameters, request)
+
+        result.OverallResult = Microsoft.Build.Execution.BuildResultCode.Success, List.ofSeq errors)
+
+let private runDotnetRestoreCli (restoreTarget: string) : Async<bool> = async {
     let psi = ProcessStartInfo("dotnet")
     psi.ArgumentList.Add "restore"
     psi.ArgumentList.Add restoreTarget
@@ -820,6 +904,45 @@ let private runDotnetRestore (restoreTarget: string) : Async<bool> = async {
     return proc.ExitCode = 0
 }
 
+/// Restores `restoreTarget`: in this process when it uses the SDK registered here (see
+/// `inProcessRestoreEnabled`), else — or if that fails — with `dotnet restore`.
+let private runDotnetRestore (restoreTarget: string) : Async<bool> = async {
+    let restoreDir =
+        Path.GetDirectoryName restoreTarget
+        |> nonNull "Path.GetDirectoryName(restoreTarget)"
+
+    let inProcessResult =
+        if inProcessRestoreEnabled && dirUsesRegisteredSdk restoreDir then
+            let stopwatch = Stopwatch.StartNew()
+
+            let succeeded, errors =
+                try
+                    restoreInProcess restoreTarget
+                with ex ->
+                    false, [ string ex ]
+
+            if succeeded then
+                logger.LogInformation(
+                    "in-process restore \"{target}\" succeeded in {ms}ms",
+                    restoreTarget,
+                    stopwatch.ElapsedMilliseconds
+                )
+            else
+                logger.LogWarning(
+                    "in-process restore \"{target}\" failed, falling back to dotnet restore:\n{errors}",
+                    restoreTarget,
+                    String.Join("\n", errors)
+                )
+
+            Some succeeded
+        else
+            None
+
+    match inProcessResult with
+    | Some true -> return true
+    | _ -> return! runDotnetRestoreCli restoreTarget
+}
+
 let private showProjectsStillNeedingRestore (lspClient: ILspClient) (projectFilenames: string list) =
     lspClient.WindowShowMessage
         { Type = MessageType.Warning
@@ -858,8 +981,53 @@ let private solutionLoadSolutionWithPathOrOnDirOnce
         return! solutionFindAndLoadOnDir progressReporter lspClient dir
       }
 
+/// The solution file a load of `dir` (or of `solutionPathMaybe`) would pick, found the same
+/// way as `solutionFindAndLoadOnDir` does, without loading anything. None when there is no
+/// single preferred one (the load then falls back to project files).
+let private tryResolveSolutionPath (solutionPathMaybe: string option) (dir: string) : string option =
+    match solutionPathMaybe with
+    | Some solutionPath ->
+        match Path.IsPathRooted solutionPath with
+        | true -> Some solutionPath
+        | false -> Some(Path.Combine(dir, solutionPath))
+    | None ->
+        let fileNotOnNodeModules (filename: string) =
+            filename.Split Path.DirectorySeparatorChar |> Seq.contains "node_modules" |> not
+
+        [ "*.sln"; "*.slnx" ]
+        |> List.collect (fun p -> Directory.GetFiles(dir, p, SearchOption.AllDirectories) |> List.ofArray)
+        |> List.filter fileNotOnNodeModules
+        |> selectPreferredSolution
+
+/// Whether the solution was never restored — a fresh clone: a C# project in it has no `obj`
+/// directory at all. Checked before the first load, so restoring first spares loading it
+/// twice; without evaluating anything, so projects with their intermediate output elsewhere
+/// (`UseArtifactsOutput`, with an `artifacts` directory next to the solution) never count.
+let private solutionNeverRestored (solutionPath: string) : bool =
+    let solutionDir =
+        Path.GetDirectoryName solutionPath
+        |> nonNull "Path.GetDirectoryName(solutionPath)"
+
+    if Directory.Exists(Path.Combine(solutionDir, "artifacts")) then
+        false
+    else
+        try
+            SolutionFile.Parse(solutionPath).ProjectsInOrder
+            |> Seq.map _.AbsolutePath
+            |> Seq.filter (fun projectPath -> projectPath.EndsWith(".csproj") && File.Exists projectPath)
+            |> Seq.exists (fun projectPath ->
+                let projectDir =
+                    Path.GetDirectoryName projectPath
+                    |> nonNull "Path.GetDirectoryName(projectPath)"
+
+                not (Directory.Exists(Path.Combine(projectDir, "obj"))))
+        with _ ->
+            false
+
 /// Loads the solution and, like Roslyn's own language server, restores the projects that
-/// turn out to need it (`solutionProjectsNeedingRestore`) and loads the solution again.
+/// turn out to need it (`solutionProjectsNeedingRestore`) and loads the solution again. A
+/// solution that was never restored (`solutionNeverRestored`) is restored before the first
+/// load instead.
 let solutionLoadSolutionWithPathOrOnDir
     (lspClient: ILspClient)
     (progressReporter: ProgressReporter)
@@ -870,6 +1038,14 @@ let solutionLoadSolutionWithPathOrOnDir
         solutionLoadSolutionWithPathOrOnDirOnce lspClient progressReporter solutionPathMaybe dir
 
     async {
+        match tryResolveSolutionPath solutionPathMaybe dir with
+        | Some solutionPath ->
+            if solutionNeverRestored solutionPath then
+                do! progressReporter.Report(false, "restoring packages")
+                let! _ = runDotnetRestore solutionPath
+                ()
+        | None -> ()
+
         match! load () with
         | Some(workspace, solution) as loaded ->
             match solutionProjectsNeedingRestore solution with

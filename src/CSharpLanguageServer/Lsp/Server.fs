@@ -2,6 +2,7 @@ module CSharpLanguageServer.Lsp.Server
 
 open System
 open System.Diagnostics
+open System.Globalization
 open System.Threading.Tasks
 
 open Ionide.LanguageServerProtocol.Server
@@ -244,30 +245,78 @@ let configureRpcTransport
 
     callHandlers, notificationHandlers
 
+/// Sent as a bare frame once a `$/csharp/reset` has torn the session down; everything the
+/// server wrote for that session precedes it.
+let resetDoneNotification =
+    JsonSerializer.SerializeToElement(
+        {| jsonrpc = "2.0"
+           ``method`` = "$/csharp/resetDone" |}
+    )
+
+/// Runs sessions on stdin/stdout until the input ends. With `allowReset`, a client can end a
+/// session with a `$/csharp/reset` notification instead: the transport is detached, the
+/// session torn down, `$/csharp/resetDone` written, and a new session — new transport, new
+/// state — attached to the same stdin/stdout, as bare as a freshly started process.
 let startCore
     (config: CSharpConfiguration)
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (startupWarnings: string list)
+    (allowReset: bool)
     =
     use input = Console.OpenStandardInput()
     use output = Console.OpenStandardOutput()
+    let reader = JsonRpcFraming.JsonRpcFrameReader(input)
 
-    let stateActor =
-        MailboxProcessor.Start(
-            serverEventLoop
-                { ServerState.Empty with
-                    Config = config
-                    Workspace = LspWorkspace.Empty }
-        )
+    // a session may change these (`locale` in workspace/configuration); each starts afresh
+    let initialCulture = CultureInfo.DefaultThreadCurrentCulture
+    let initialUICulture = CultureInfo.DefaultThreadCurrentUICulture
 
-    let rpcTransport =
-        startJsonRpcTransport input output rpcLogCallback (fun rpcTransport ->
-            let lspClient =
-                new CSharpLspClient(sendJsonRpcNotification rpcTransport, sendJsonRpcCall rpcTransport)
+    let rec runSession () =
+        CultureInfo.DefaultThreadCurrentCulture <- initialCulture
+        CultureInfo.DefaultThreadCurrentUICulture <- initialUICulture
 
-            stateActor.Post(ServerStarted(lspClient, fun () -> getJsonRpcStats rpcTransport))
-            configureRpcTransport config startupWarnings stateActor rpcTransport)
+        let stateActor =
+            MailboxProcessor.Start(
+                serverEventLoop
+                    { ServerState.Empty with
+                        Config = config
+                        Workspace = LspWorkspace.Empty }
+            )
 
-    rpcTransport.PostAndAsyncReply(AwaitShutdown) |> Async.RunSynchronously
+        let resetRequested = TaskCompletionSource()
 
-    0 // OK
+        let rpcTransport =
+            attachJsonRpcTransport reader output rpcLogCallback (fun rpcTransport ->
+                let lspClient =
+                    new CSharpLspClient(sendJsonRpcNotification rpcTransport, sendJsonRpcCall rpcTransport)
+
+                stateActor.Post(ServerStarted(lspClient, fun () -> getJsonRpcStats rpcTransport))
+
+                let callHandlers, notificationHandlers =
+                    configureRpcTransport config startupWarnings stateActor rpcTransport
+
+                // bypasses the state actor, so it works in any phase, even after `shutdown`
+                let handleReset _ = async { resetRequested.TrySetResult() |> ignore }
+
+                let notificationHandlers =
+                    if allowReset then
+                        notificationHandlers |> Map.add "$/csharp/reset" handleReset
+                    else
+                        notificationHandlers
+
+                callHandlers, notificationHandlers)
+
+        let stopped = awaitJsonRpcTransportShutdown rpcTransport |> Async.StartAsTask
+
+        Task.WaitAny(stopped, resetRequested.Task) |> ignore
+
+        if resetRequested.Task.IsCompleted then
+            logger.LogInformation("startCore: $/csharp/reset received, starting a new session")
+            shutdownJsonRpcTransport rpcTransport |> Async.RunSynchronously
+            stateActor.PostAndReply(SessionReset)
+            JsonRpcFraming.writeFrame output resetDoneNotification |> Async.RunSynchronously
+            runSession ()
+        else
+            0 // OK
+
+    runSession ()

@@ -11,6 +11,8 @@ open System.Text.Json
 open System.Text.Json.Nodes
 open System.Threading
 
+open JsonRpcFraming
+
 type JsonRpcLogEntry =
     | RpcRead of JsonElement
     | RpcWrite of JsonElement
@@ -60,9 +62,12 @@ type PendingCall =
 
 type JsonRpcTransportState =
     {
-        Input: Stream option
+        /// Kept until the transport has stopped, so a frame pulled while shutting down can be
+        /// pushed back for whoever attaches to the reader next.
+        Input: JsonRpcFrameReader option
         Output: Stream option
-        PendingRead: Async<unit> option
+        /// A pull on Input is pending, or its frame has been delivered but not yet processed.
+        ReadPending: bool
         PendingWrite: Async<unit> option
         WriteQueue: OutboundMessage list
         CallHandlers: JsonRpcCallHandlerMap
@@ -92,7 +97,7 @@ type JsonRpcTransportState =
 let emptyTransportState =
     { Input = None
       Output = None
-      PendingRead = None
+      ReadPending = false
       PendingWrite = None
       WriteQueue = []
       CallHandlers = Map.empty
@@ -115,9 +120,9 @@ type HandlerOutcome =
     | HandlerCancelled
 
 type JsonRpcTransportEvent =
-    | Start of Stream * Stream * Map<string, JsonRpcCallHandler> * Map<string, JsonRpcNotificationHandler>
+    | Start of JsonRpcFrameReader * Stream * Map<string, JsonRpcCallHandler> * Map<string, JsonRpcNotificationHandler>
     | Shutdown of AsyncReplyChannel<unit>
-    | InboundMessage of Result<JsonDocument option, Exception> // JsonDocument should be disposed by the handler
+    | InboundFrame of JsonRpcFrameReadResult
     | MessageWriteComplete of success: bool * message: OutboundMessage
     | SendNotification of methodName: string * methodParams: JsonElement * AsyncReplyChannel<unit>
     | SendCall of
@@ -135,135 +140,13 @@ let nullJE =
     use nullDoc = JsonDocument.Parse("null")
     nullDoc.RootElement.Clone()
 
-let readBytes (stream: Stream) (buffer: byte[]) (count: int) = async {
-    let rec loop pos remaining = async {
-        if remaining = 0 then
-            return pos
-        else
-            let! bytesRead = stream.ReadAsync(buffer, pos, remaining) |> Async.AwaitTask
-
-            if bytesRead = 0 then
-                return pos // EOF
-            else
-                return! loop (pos + bytesRead) (remaining - bytesRead)
-    }
-
-    return! loop 0 count
-}
-
-/// Read a \r\n-terminated line as raw bytes from stream
-let readLine (stream: Stream) = async {
-    let buf = Array.zeroCreate 1
-
-    let rec loop (acc: byte list) = async {
-        let! bytesRead = readBytes stream buf 1
-
-        if bytesRead = 0 then
-            if acc.IsEmpty then
-                return None // EOF before any data
-            else
-                return Some(acc |> List.rev |> Array.ofList)
-        else
-            let b = buf.[0]
-
-            match b with
-            | 0xAuy (* \n *) ->
-                // strip trailing \r if present
-                let bytes =
-                    match acc with
-                    | 0xDuy :: rest -> rest |> List.rev |> Array.ofList
-                    | _ -> acc |> List.rev |> Array.ofList
-
-                return Some bytes
-            | c -> return! loop (c :: acc)
-    }
-
-    return! loop []
-}
-
-/// Read headers until a blank line. Returns None on EOF, or Some map of header name → value.
-/// Header names are lowercased per HTTP semantics (header fields are case-insensitive).
-let readHeaders (stream: Stream) = async {
-    let rec loop (headers: Map<string, string>) = async {
-        let! lineOpt = readLine stream
-
-        match lineOpt with
-        | None -> return None
-        | Some [||] -> return Some headers
-        | Some bytes ->
-            let line = Encoding.ASCII.GetString(bytes)
-            let parts = line.Split(": ", 2, StringSplitOptions.None)
-
-            let headers =
-                if parts.Length = 2 then
-                    headers |> Map.add (parts.[0].ToLowerInvariant()) parts.[1]
-                else
-                    headers
-
-            return! loop headers
-    }
-
-    return! loop Map.empty
-}
-
-let readMessage (stream: Stream) = async {
-    let! headers = readHeaders stream
-
-    let contentLength =
-        headers
-        |> Option.bind (Map.tryFind "content-length")
-        |> Option.bind (fun s ->
-            match Int32.TryParse(s) with
-            | true, n -> Some n
-            | _ -> None)
-
-    match contentLength with
-    | None
-    | Some 0 -> return None
-    | Some contentLength ->
-        let buffer = Array.zeroCreate contentLength
-        let! bytesRead = readBytes stream buffer contentLength
-
-        if bytesRead < contentLength then
-            return None // EOF mid-message
-        else
-            return Some buffer
-}
-
-let startInboundMessageRead log postEvent (input: Stream) =
-    let readOp = async {
-        try
-            let! msg = readMessage input
-
-            let doc =
-                msg |> Option.map (fun msg -> JsonDocument.Parse(ReadOnlyMemory<byte>(msg)))
-
-            doc |> Option.iter (fun doc -> log (RpcRead doc.RootElement))
-
-            postEvent (InboundMessage(Ok doc))
-        with ex ->
-            postEvent (InboundMessage(Error ex))
-    }
-
-    Async.Start readOp
-    readOp
+/// Pull the next frame from the reader; it arrives as an InboundFrame event.
+let startInboundRead postEvent (input: JsonRpcFrameReader) =
+    input.BeginPull(fun frame -> postEvent (InboundFrame frame))
 
 let writeMessage log postEvent (output: Stream) msg = async {
     try
-        let jsonBuffer = ArrayBufferWriter<byte>()
-
-        do
-            use jsonWriter = new Utf8JsonWriter(jsonBuffer)
-            msg.Payload.WriteTo(jsonWriter)
-            jsonWriter.Flush()
-
-        let jsonRpcHeader =
-            sprintf "Content-Length: %d\r\n\r\n" jsonBuffer.WrittenCount
-            |> Encoding.ASCII.GetBytes
-
-        do! output.WriteAsync(jsonRpcHeader, 0, jsonRpcHeader.Length) |> Async.AwaitTask
-        do! output.WriteAsync(jsonBuffer.WrittenMemory) |> _.AsTask() |> Async.AwaitTask
-        do! output.FlushAsync() |> Async.AwaitTask
+        do! writeFrame output msg.Payload.RootElement
 
         log (RpcWrite msg.Payload.RootElement)
         postEvent (MessageWriteComplete(true, msg))
@@ -638,6 +521,13 @@ let beginShutdown postEvent (shutdownWaiter: AsyncReplyChannel<unit> option) sta
     failPendingOutboundCalls state
     state.Timer |> Option.iter _.Dispose()
 
+    // withdraw the pending pull; if its frame was already delivered, the InboundFrame
+    // arm pushes it back once it gets there
+    let readPending =
+        match state.Input with
+        | Some input when state.ReadPending -> not (input.CancelPull())
+        | _ -> false
+
     for KeyValue(ordinal, ctx) in state.RunningInboundHandlers do
         ctx.CancellationTokenSource
         |> Option.iter (fun cts ->
@@ -652,18 +542,25 @@ let beginShutdown postEvent (shutdownWaiter: AsyncReplyChannel<unit> option) sta
         | None -> state.ShutdownWaiters
 
     { state with
-        Input = None
-        PendingRead = None
+        ReadPending = readPending
         PendingOutboundCalls = Map.empty
         Timer = None
         Phase = ShuttingDown
         ShutdownWaiters = shutdownWaiters }
 
-/// If we are draining after a Shutdown and the last handler just finished, fire all
-/// ShutdownWaiters (including the original Shutdown reply channel) and move to Stopped.
+/// If we are draining after a Shutdown and the last handler, the pull in flight and the last
+/// write have all finished, fire all ShutdownWaiters (including the original Shutdown reply
+/// channel) and move to Stopped. Everything queued for writing is on the output by then, and
+/// the reader is positioned at the next unconsumed frame.
 let tryFireShutdownWaiters state =
+    let drained =
+        state.RunningInboundHandlers.IsEmpty
+        && not state.ReadPending
+        && state.PendingWrite.IsNone
+        && state.WriteQueue.IsEmpty
+
     match state.Phase with
-    | ShuttingDown when state.RunningInboundHandlers.IsEmpty ->
+    | ShuttingDown when drained ->
         state.ShutdownWaiters |> List.iter _.Reply()
 
         { state with
@@ -676,14 +573,14 @@ let processEvent postEvent ev state =
 
     match ev with
     | Start(input, output, callHandlers, notificationHandlers) ->
-        let readOp = input |> startInboundMessageRead log postEvent
+        startInboundRead postEvent input
 
         { state with
             Input = Some input
             Output = Some output
             CallHandlers = callHandlers
             NotificationHandlers = notificationHandlers
-            PendingRead = Some readOp }
+            ReadPending = true }
 
     | MessageWriteComplete(success, msg) ->
         msg.Payload.Dispose()
@@ -697,7 +594,7 @@ let processEvent postEvent ev state =
                 { state with
                     PendingWrite = Some writeOp
                     WriteQueue = rest }
-            | _ -> { state with PendingWrite = None }
+            | _ -> { state with PendingWrite = None } |> tryFireShutdownWaiters
         else
             for queuedMsg in state.WriteQueue do
                 queuedMsg.Payload.Dispose()
@@ -710,31 +607,50 @@ let processEvent postEvent ev state =
             |> beginShutdown postEvent None
             |> tryFireShutdownWaiters
 
-    | InboundMessage result ->
-        match result with
-        | Ok payload ->
-            match payload with
-            | Some payload ->
-                let newState = state |> handleInboundMessagePayload postEvent payload
+    | InboundFrame frame ->
+        let state = { state with ReadPending = false }
 
-                let pendingRead =
-                    newState.Input |> Option.map (startInboundMessageRead log postEvent)
+        match state.Phase with
+        | ShuttingDown
+        | Stopped ->
+            // pulled just as the shutdown began: leave it for the next consumer of the reader
+            state.Input |> Option.iter (fun input -> input.PushBack frame)
+            state |> tryFireShutdownWaiters
 
-                { newState with
-                    PendingRead = pendingRead }
+        | Active ->
+            let startNextRead state =
+                match state.Input with
+                | Some input ->
+                    startInboundRead postEvent input
+                    { state with ReadPending = true }
+                | None -> state
 
-            | None ->
+            match frame with
+            | Frame body ->
+                let payload =
+                    try
+                        Ok(JsonDocument.Parse(ReadOnlyMemory<byte>(body)))
+                    with ex ->
+                        Error ex
+
+                match payload with
+                | Ok payload ->
+                    log (RpcRead payload.RootElement)
+                    state |> handleInboundMessagePayload postEvent payload |> startNextRead
+                | Error ex ->
+                    log (RpcError(sprintf "InboundFrame: invalid JSON (skipping): %s" (string ex)))
+                    state |> startNextRead
+
+            | MalformedFrame reason ->
+                log (RpcError(sprintf "InboundFrame: malformed frame (skipping): %s" reason))
+                state |> startNextRead
+
+            | EndOfStream ->
                 // EOF on input — full shutdown: fail pending outbound calls, cancel all
                 // running inbound handlers, move to ShuttingDown, then drain.
                 // Unlike explicit Shutdown there is no reply channel to push, but any
                 // existing AwaitShutdown waiters will be fired once the map empties.
                 state |> beginShutdown postEvent None |> tryFireShutdownWaiters
-
-        | Error ex ->
-            log (RpcError(sprintf "InboundMessage: read error (retrying): %s" (string ex)))
-            let pendingRead = state.Input |> Option.map (startInboundMessageRead log postEvent)
-
-            { state with PendingRead = pendingRead }
 
     | Shutdown rc ->
         // Fail pending calls, cancel all running handlers, move to ShuttingDown.
@@ -968,8 +884,12 @@ let eventLoop (initialState: JsonRpcTransportState) (inbox: MailboxProcessor<Jso
 
     loop initialState
 
-let startJsonRpcTransport
-    (input: Stream)
+/// Start a transport that pulls its input from `input`, a reader that can outlive it: once
+/// the transport has stopped (`shutdownJsonRpcTransport`, which also flushes everything
+/// queued for `output`), the reader is positioned at the next unconsumed frame, and a new
+/// transport can be attached to the same reader and output.
+let attachJsonRpcTransport
+    (input: JsonRpcFrameReader)
     (output: Stream)
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (configure: MailboxProcessor<JsonRpcTransportEvent> -> JsonRpcCallHandlerMap * JsonRpcNotificationHandlerMap)
@@ -983,6 +903,15 @@ let startJsonRpcTransport
     let callHandlers, notificationHandlers = configure transport
     transport.Post(Start(input, output, callHandlers, notificationHandlers))
     transport
+
+/// Start a transport over a pair of streams, with a private frame reader on `input`.
+let startJsonRpcTransport
+    (input: Stream)
+    (output: Stream)
+    (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
+    (configure: MailboxProcessor<JsonRpcTransportEvent> -> JsonRpcCallHandlerMap * JsonRpcNotificationHandlerMap)
+    =
+    attachJsonRpcTransport (new JsonRpcFrameReader(input)) output rpcLogCallback configure
 
 let sendJsonRpcNotification
     (server: MailboxProcessor<JsonRpcTransportEvent>)
