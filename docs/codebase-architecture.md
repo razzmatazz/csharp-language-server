@@ -19,7 +19,7 @@ csharp-language-server/
 ├── docs/
 │
 ├── src/JsonRpc/                     # ── JSON-RPC 2.0 transport library (no server deps) ──
-│   ├── JsonRpc.fs                   # Custom JSON-RPC 2.0 over stdin/stdout (MailboxProcessor)
+│   ├── JsonRpc.fs                   # Custom JSON-RPC 2.0 over an input/output stream pair (MailboxProcessor)
 │   └── README.md                    # Transport API documentation
 │
 ├── src/CSharpLanguageServer/        # ── Main server project ──

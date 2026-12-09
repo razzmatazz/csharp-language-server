@@ -60,8 +60,8 @@ type PendingCall =
 
 type JsonRpcTransportState =
     {
-        StdIn: Stream option
-        StdOut: Stream option
+        Input: Stream option
+        Output: Stream option
         PendingRead: Async<unit> option
         PendingWrite: Async<unit> option
         WriteQueue: OutboundMessage list
@@ -90,8 +90,8 @@ type JsonRpcTransportState =
     }
 
 let emptyTransportState =
-    { StdIn = None
-      StdOut = None
+    { Input = None
+      Output = None
       PendingRead = None
       PendingWrite = None
       WriteQueue = []
@@ -230,10 +230,10 @@ let readMessage (stream: Stream) = async {
             return Some buffer
 }
 
-let startInboundMessageRead log postEvent (stdin: Stream) =
+let startInboundMessageRead log postEvent (input: Stream) =
     let readOp = async {
         try
-            let! msg = readMessage stdin
+            let! msg = readMessage input
 
             let doc =
                 msg |> Option.map (fun msg -> JsonDocument.Parse(ReadOnlyMemory<byte>(msg)))
@@ -248,7 +248,7 @@ let startInboundMessageRead log postEvent (stdin: Stream) =
     Async.Start readOp
     readOp
 
-let writeMessage log postEvent (stdout: Stream) msg = async {
+let writeMessage log postEvent (output: Stream) msg = async {
     try
         let jsonBuffer = ArrayBufferWriter<byte>()
 
@@ -261,9 +261,9 @@ let writeMessage log postEvent (stdout: Stream) msg = async {
             sprintf "Content-Length: %d\r\n\r\n" jsonBuffer.WrittenCount
             |> Encoding.ASCII.GetBytes
 
-        do! stdout.WriteAsync(jsonRpcHeader, 0, jsonRpcHeader.Length) |> Async.AwaitTask
-        do! stdout.WriteAsync(jsonBuffer.WrittenMemory) |> _.AsTask() |> Async.AwaitTask
-        do! stdout.FlushAsync() |> Async.AwaitTask
+        do! output.WriteAsync(jsonRpcHeader, 0, jsonRpcHeader.Length) |> Async.AwaitTask
+        do! output.WriteAsync(jsonBuffer.WrittenMemory) |> _.AsTask() |> Async.AwaitTask
+        do! output.FlushAsync() |> Async.AwaitTask
 
         log (RpcWrite msg.Payload.RootElement)
         postEvent (MessageWriteComplete(true, msg))
@@ -272,8 +272,8 @@ let writeMessage log postEvent (stdout: Stream) msg = async {
         postEvent (MessageWriteComplete(false, msg))
 }
 
-let startMessageWrite log postEvent (stdout: Stream) msg =
-    let writeOp = writeMessage log postEvent stdout msg
+let startMessageWrite log postEvent (output: Stream) msg =
+    let writeOp = writeMessage log postEvent output msg
     Async.Start writeOp
     writeOp
 
@@ -282,9 +282,9 @@ let startMessageWrite log postEvent (stdout: Stream) msg =
 let enqueueOutboundMessage postEvent (msg: OutboundMessage) state =
     let log = state.RpcLogEntryCallback |> Option.defaultValue ignore
 
-    match state.PendingWrite, state.StdOut with
-    | None, Some stdout ->
-        let writeOp = startMessageWrite log postEvent stdout msg
+    match state.PendingWrite, state.Output with
+    | None, Some output ->
+        let writeOp = startMessageWrite log postEvent output msg
 
         { state with
             PendingWrite = Some writeOp }
@@ -652,7 +652,7 @@ let beginShutdown postEvent (shutdownWaiter: AsyncReplyChannel<unit> option) sta
         | None -> state.ShutdownWaiters
 
     { state with
-        StdIn = None
+        Input = None
         PendingRead = None
         PendingOutboundCalls = Map.empty
         Timer = None
@@ -675,12 +675,12 @@ let processEvent postEvent ev state =
     let log = state.RpcLogEntryCallback |> Option.defaultValue ignore
 
     match ev with
-    | Start(stdin, stdout, callHandlers, notificationHandlers) ->
-        let readOp = stdin |> startInboundMessageRead log postEvent
+    | Start(input, output, callHandlers, notificationHandlers) ->
+        let readOp = input |> startInboundMessageRead log postEvent
 
         { state with
-            StdIn = Some stdin
-            StdOut = Some stdout
+            Input = Some input
+            Output = Some output
             CallHandlers = callHandlers
             NotificationHandlers = notificationHandlers
             PendingRead = Some readOp }
@@ -690,9 +690,9 @@ let processEvent postEvent ev state =
         msg.CompletionRC |> Option.iter _.Reply()
 
         if success then
-            match state.WriteQueue, state.StdOut with
-            | nextMsg :: rest, Some stdout ->
-                let writeOp = startMessageWrite log postEvent stdout nextMsg
+            match state.WriteQueue, state.Output with
+            | nextMsg :: rest, Some output ->
+                let writeOp = startMessageWrite log postEvent output nextMsg
 
                 { state with
                     PendingWrite = Some writeOp
@@ -704,7 +704,7 @@ let processEvent postEvent ev state =
                 queuedMsg.CompletionRC |> Option.iter _.Reply()
 
             { state with
-                StdOut = None
+                Output = None
                 PendingWrite = None
                 WriteQueue = [] }
             |> beginShutdown postEvent None
@@ -718,13 +718,13 @@ let processEvent postEvent ev state =
                 let newState = state |> handleInboundMessagePayload postEvent payload
 
                 let pendingRead =
-                    newState.StdIn |> Option.map (startInboundMessageRead log postEvent)
+                    newState.Input |> Option.map (startInboundMessageRead log postEvent)
 
                 { newState with
                     PendingRead = pendingRead }
 
             | None ->
-                // EOF on stdin — full shutdown: fail pending outbound calls, cancel all
+                // EOF on input — full shutdown: fail pending outbound calls, cancel all
                 // running inbound handlers, move to ShuttingDown, then drain.
                 // Unlike explicit Shutdown there is no reply channel to push, but any
                 // existing AwaitShutdown waiters will be fired once the map empties.
@@ -732,7 +732,7 @@ let processEvent postEvent ev state =
 
         | Error ex ->
             log (RpcError(sprintf "InboundMessage: read error (retrying): %s" (string ex)))
-            let pendingRead = state.StdIn |> Option.map (startInboundMessageRead log postEvent)
+            let pendingRead = state.Input |> Option.map (startInboundMessageRead log postEvent)
 
             { state with PendingRead = pendingRead }
 
@@ -969,8 +969,8 @@ let eventLoop (initialState: JsonRpcTransportState) (inbox: MailboxProcessor<Jso
     loop initialState
 
 let startJsonRpcTransport
-    (stdin: Stream)
-    (stdout: Stream)
+    (input: Stream)
+    (output: Stream)
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (configure: MailboxProcessor<JsonRpcTransportEvent> -> JsonRpcCallHandlerMap * JsonRpcNotificationHandlerMap)
     =
@@ -981,7 +981,7 @@ let startJsonRpcTransport
 
     let transport = MailboxProcessor.Start(eventLoop initialState)
     let callHandlers, notificationHandlers = configure transport
-    transport.Post(Start(stdin, stdout, callHandlers, notificationHandlers))
+    transport.Post(Start(input, output, callHandlers, notificationHandlers))
     transport
 
 let sendJsonRpcNotification
