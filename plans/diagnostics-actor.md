@@ -30,10 +30,8 @@ filters, and runs no analyzers on `.cshtml`.
    loses that event's state update.
 5. **Polling instead of events.** The 250 ms push tick and the 500 ms held-poll check both
    wait for "workspace changed", which the loop already knows when it happens.
-6. **Push likely stops after a reload.** `workspaceFolderTeardown` empties `OpenDocs`, and
-   `workspaceFolderDocTouched` ignores documents it doesn't know, so documents open before the
-   reload get no pushes until they're reopened. (The first load is fine: `didOpen` waits for
-   it.)
+6. **Push stops after a reload**, because the reload forgets open documents. Not a diagnostics
+   problem: moved to `document-versions.md` problem 2 / step 3a.
 7. **Doc drift:** `docs/codebase-architecture.md` says `concurrentAnalysis = false` and
    doesn't mention the cache.
 
@@ -58,8 +56,7 @@ substep is written with it.
   cancelled job leaves nothing a test client can see apart from timing.
 - 0.5 **Done.** Turn the `.Value`s in `processPendingPushDiagnostics` into matches
   (fixes 4).
-- 0.6 Keep open documents across a reload (fixes 6; done as `document-versions.md` step 3).
-  Test first: an open document is still pushed after a workspace reload.
+- 0.6 Moved: `document-versions.md` step 3a.
 - 0.7 Fix `docs/codebase-architecture.md`: `concurrentAnalysis = true`, the
   `AnalyzerDiagnosticsCache`, no `ct` argument (fixes 7).
 

@@ -28,9 +28,10 @@ correct, and so are the `null` version for documents that aren't open and
    incremental `didChange` then lands on the wrong text, until the document is closed. The same
    happens with a `git checkout` while a buffer has unsaved edits. `.cshtml` has the same path.
 2. **A reload drops open documents.** `workspaceFolderTeardown` empties `OpenDocs`, and the new
-   solution is read from disk. Unsaved edits are lost, the next incremental `didChange` lands on
-   the disk text, versions are gone (so edits go out unversioned), and push diagnostics stop
-   (`diagnostics-actor.md` problem 6).
+   solution is read from disk. `workspaceFolderDocTouched` ignores documents it doesn't know, so
+   until a document is reopened: push diagnostics stop for it, edits for it go out unversioned,
+   and its unsaved edits are lost, so the next incremental `didChange` lands on the disk text.
+   (The first load is fine: `didOpen` waits for it.)
 3. **URI lookups miss.** `OpenDocs` keys are the client's URI as sent; lookups build one with
    `Uri(path).ToString()`, which unescapes it (`my%20proj` → `my proj`) and uppercases the
    drive letter. For paths with spaces or non-ASCII characters, and on Windows (`c%3A` vs
@@ -52,12 +53,15 @@ correct, and so are the `null` version for documents that aren't open and
 2. **Open documents win over disk.** Skip watched-file `Changed` for open documents; `didClose`
    already re-reads the file from disk. `Deleted` for an open document is also ignored until it
    is closed.
-3. **Open documents survive a reload.** Keep each open document's `SourceText` in `OpenDocs`
-   (it is already in the solution, so this costs no extra memory), keep `OpenDocs` across
-   teardown, and apply the stored texts once the new solution loads.
+3. **Open documents survive a reload.**
+   - 3a. Keep `OpenDocs` across teardown, and set `PushDiagnosticsBacklogUpdatePending` once the
+     new solution loads, so every open document is pushed again. Fixes pushes and versions.
+   - 3b. Replay unsaved text: keep each open document's `SourceText` in `OpenDocs` (it is
+     already in the solution, so this costs no extra memory) and apply the stored texts once
+     the new solution loads.
 4. **Versions on diagnostics.** Push and workspace reports take the version from `OpenDocs`, read
-   from the same snapshot the diagnostics were computed on. Fold into
-   `diagnostics-actor.md` step 0.
+   from the same snapshot the diagnostics were computed on. Push is done
+   (`diagnostics-actor.md` 0.3); workspace reports remain.
 5. **Smaller things:** record the version even when the solution doesn't know the document; emit
    `CreateFile` + edit when the client supports `resourceOperations`, otherwise leave the
    action out.
@@ -67,7 +71,7 @@ correct, and so are the `null` version for documents that aren't open and
 - 1: rename and code action on a file under a path with a space return the open version.
 - 2: open, edit (unsaved), send a watched-file `Changed` for it, edit again: the server's text
   matches the client's (check via hover or diagnostics at the edited spot).
-- 3: open, edit (unsaved), trigger a reload, edit again: the text still matches, and push
-  diagnostics resume.
+- 3a: open, wait for a push, trigger a reload, edit: a push arrives for the new version.
+- 3b: open, edit (unsaved), trigger a reload, edit again: the text still matches.
 - 4: a pushed or workspace-pulled report for an open document carries its version.
 - 5: a "move type to file" code action yields `CreateFile` then an edit.
