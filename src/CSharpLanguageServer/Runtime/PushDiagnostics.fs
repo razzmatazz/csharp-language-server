@@ -120,31 +120,39 @@ let processPendingPushDiagnostics
 
                 | Some wf, Some doc ->
                     let resolveDocumentDiagnostics = async {
-                        let! ct = Async.CancellationToken
-                        let! semanticModelMaybe = doc.GetSemanticModelAsync(ct) |> Async.AwaitTask
+                        // Always post a resolution: it is what clears CurrentDocTask, and
+                        // without it no document would be pushed again.
+                        try
+                            let! ct = Async.CancellationToken
+                            let! semanticModelMaybe = doc.GetSemanticModelAsync(ct) |> Async.AwaitTask
 
-                        match semanticModelMaybe |> Option.ofObj with
-                        | None -> Error(Exception("could not GetSemanticModelAsync")) |> postResolution
+                            match semanticModelMaybe |> Option.ofObj with
+                            | None -> Error(Exception("could not GetSemanticModelAsync")) |> postResolution
 
-                        | Some semanticModel ->
-                            let analyzersEnabled = config.analyzersEnabled |> Option.defaultValue false
+                            | Some semanticModel ->
+                                let analyzersEnabled = config.analyzersEnabled |> Option.defaultValue false
 
-                            let! allDiags =
-                                if analyzersEnabled then
-                                    getDocumentDiagnosticsWithAnalyzers wf.AnalyzerDiagnostics doc.Project semanticModel
-                                else
-                                    async {
-                                        let diags = semanticModel.GetDiagnostics(cancellationToken = ct)
-                                        return diags |> List.ofSeq
-                                    }
+                                let! allDiags =
+                                    if analyzersEnabled then
+                                        getDocumentDiagnosticsWithAnalyzers
+                                            wf.AnalyzerDiagnostics
+                                            doc.Project
+                                            semanticModel
+                                    else
+                                        async {
+                                            let diags = semanticModel.GetDiagnostics(cancellationToken = ct)
+                                            return diags |> List.ofSeq
+                                        }
 
-                            let diagnostics =
-                                allDiags
-                                |> Seq.map (Diagnostic.fromRoslynDiagnostic wfPathToUri)
-                                |> Seq.map fst
-                                |> Array.ofSeq
+                                let diagnostics =
+                                    allDiags
+                                    |> Seq.map (Diagnostic.fromRoslynDiagnostic wfPathToUri)
+                                    |> Seq.map fst
+                                    |> Array.ofSeq
 
-                            Ok(docUri, None, diagnostics) |> postResolution
+                                Ok(docUri, None, diagnostics) |> postResolution
+                        with ex ->
+                            Error ex |> postResolution
                     }
 
                     let! childAsync = Async.StartChild resolveDocumentDiagnostics

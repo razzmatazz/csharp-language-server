@@ -44,8 +44,10 @@ substep is written with it.
 
 ### 0. Quick fixes in place
 
-- 0.1 Wrap the push job in `try/with` that always posts a resolution, `Error` included
-  (fixes 1). Test: a push job that throws doesn't stop later pushes.
+- 0.1 **Done.** Wrap the push job in `try/with` that always posts a resolution, `Error`
+  included (fixes 1). Cancellation isn't caught by `try/with`: 0.4 handles it. Test still
+  missing: a job can't be made to throw through LSP, so it needs a debug setting that injects
+  a failure (like `debug.holdWorkspaceDiagnosticPolls`).
 - 0.2 Move the Razor branch into the `StartChild` job (fixes 2).
 - 0.3 Send the open document's version from `OpenDocs`, read from the same snapshot the job
   ran on (fixes 3). Test: a push carries the document version.
