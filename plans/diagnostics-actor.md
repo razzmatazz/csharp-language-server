@@ -1,8 +1,14 @@
 # Diagnostics actor
 
-## Today
+## Status
 
-Diagnostics go out two ways that share only `Roslyn/Analyzers.fs` (and its
+Done: step 0 (except 0.6, moved to `document-versions.md` 3a, and the 0.8 follow-up), step 1
+(held polls released by events), step 2 (`Roslyn/Diagnostics.fs`), step 3 (push in its own
+loop, `Runtime/DiagnosticsLoop.fs`). Next: step 4, pulls through the same loop. Then step 5.
+
+## Starting point
+
+Diagnostics went out two ways that shared only `Roslyn/Analyzers.fs` (and its
 `AnalyzerDiagnosticsCache`, one analyzer run per solution snapshot and project):
 
 - **Pull** (`Handlers/Diagnostic.fs`): `textDocument/diagnostic` per document;
@@ -135,21 +141,30 @@ save, or `analyzersEnabled` is toggled (problem 9).
   New (failed before): `testPushDiagnosticsAreResentWhenAnalyzersAreEnabled` and
   `testPushDiagnosticsAreResentWhenAnotherFileChangesOnDisk`. Problem 9 fixed.
 
-### 4. Pulls go through the actor
+### 4. Pulls go through the loop
+
+`Runtime/DiagnosticsLoop.fs` does push only. Pulls still compute inside their requests:
+`textDocument/diagnostic` as a `ReadOnly` request, the `workspace/diagnostic` sweep as a
+`ReadOnlyBackground` one, held open by step 1's awaiters in the server loop. Nothing coordinates
+them: a document pull runs alongside a sweep, and overlapping polls each sweep separately.
+A client uses either push or pull, never both, so the loop serves one kind per client.
 
 - 4.1 `DocumentPull (uri, snapshot, reply)`: the request sends its own snapshot, so ordering
   after a `didChange` stays what the request scheduler guarantees.
 - 4.2 `WorkspacePoll (knownIds, snapshot, stream, reply)`: the sweep runs as a job, streaming
   reports through `stream`.
-- 4.3 A held poll becomes a parked reply, released by `WorkspaceChanged`; drop step 1's
-  awaiters if nothing else uses them.
-- 4.4 Two job lanes: interactive (document pull, push for the active document) and
-  background (workspace sweep, one project at a time). Interactive jobs never wait behind
-  the sweep.
+- 4.3 A held poll becomes a reply parked in the loop, released by `InputsChanged` when its
+  snapshot is no longer current (`workspaceSnapshotIsCurrent`, from step 1).
+  `RequestContext.AwaitWorkspaceChange` posts to the loop instead; step 1's `ChangeAwaiters`,
+  `AwaitWorkspaceChange` event and `workspaceChangeAwaitersProcessed` go.
+- 4.4 Two job lanes: interactive (document pull; for push clients, the most recently touched
+  document) and background (workspace sweep, one project at a time). Interactive jobs never
+  wait behind the sweep.
 - 4.5 Drop work on a superseded solution.
 - 4.6 `Cancel requestId` drops a parked reply or a job; reload and shutdown answer everything.
 - 4.7 Cache the last result per document and per project version, shared by push, document
-  pull and workspace pull.
+  pull and workspace pull. (Analyzer runs are already shared via `AnalyzerDiagnosticsCache`;
+  this caches the final per-file results.)
 - Tests: a pull after `didChange` sees the change; cancelling a held poll answers it; a
   document pull is answered while a background sweep runs.
 

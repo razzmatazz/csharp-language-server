@@ -50,9 +50,9 @@ only once the solution changes, and stream only changed reports.
 
 ## Diagnostics actor
 
-See `plans/diagnostics-actor.md`: fix push stalling for good after a failed job, wake held
-`workspace/diagnostic` polls from the server loop, share one per-document computation between
-push and pull, then move push and pulls into a diagnostics actor with content-based resultIds.
+See `plans/diagnostics-actor.md`. Done: push fixes, held polls woken by events, one shared
+diagnostics computation, push in its own loop. Next: pulls through the same loop, then
+content-based resultIds.
 
 ---
 
