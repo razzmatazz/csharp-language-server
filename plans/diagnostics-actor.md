@@ -57,7 +57,7 @@ substep is written with it.
 - 0.5 **Done.** Turn the `.Value`s in `processPendingPushDiagnostics` into matches
   (fixes 4).
 - 0.6 Moved: `document-versions.md` step 3a.
-- 0.7 Fix `docs/codebase-architecture.md`: `concurrentAnalysis = true`, the
+- 0.7 **Done.** Fix `docs/codebase-architecture.md`: `concurrentAnalysis = true`, the
   `AnalyzerDiagnosticsCache`, no `ct` argument (fixes 7).
 
 ### 1. Event-driven wake-up for held polls
