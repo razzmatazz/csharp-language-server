@@ -114,6 +114,10 @@ let processPendingPushDiagnostics
                     { state with
                         DocumentBacklog = newBacklog }
             | Some wf ->
+                // read from the same snapshot the diagnostics are computed on, so the
+                // client can tell when they are for an older text
+                let version = workspaceFolderDocumentVersion docUri wf
+
                 let resolveDiagnostics =
                     match workspaceFolderDocument AnyDocument docUri wf with
                     | Some doc -> documentDiagnostics config wf doc |> Async.map Some
@@ -122,7 +126,7 @@ let processPendingPushDiagnostics
                 let resolveAndPost = async {
                     try
                         match! resolveDiagnostics with
-                        | Some diagnostics -> Ok(docUri, None, diagnostics) |> postResolution
+                        | Some diagnostics -> Ok(docUri, version, diagnostics) |> postResolution
                         | None ->
                             Error(Exception(sprintf "could not find document for \"%s\"" docUri))
                             |> postResolution

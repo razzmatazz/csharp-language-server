@@ -70,7 +70,7 @@ let testPushDiagnosticsWork () =
     Assert.That(diag0.IsSome, Is.True)
 
     let version0, diagnosticList0 = diag0.Value
-    Assert.That(version0, Is.EqualTo(None))
+    Assert.That(version0, Is.EqualTo(Some 1))
     Assert.That(diagnosticList0.Length, Is.EqualTo(3))
 
     let diagnostic0 = diagnosticList0.[0]
@@ -108,7 +108,7 @@ let testPushDiagnosticsWork () =
     let state = client.GetState()
     let version1, diagnosticList1 = state.PushDiagnostics |> Map.find classFile.Uri
 
-    Assert.That(version1, Is.EqualTo(None))
+    Assert.That(version1, Is.EqualTo(Some 2))
 
     Assert.That(diagnosticList1.Length, Is.EqualTo(0))
 
