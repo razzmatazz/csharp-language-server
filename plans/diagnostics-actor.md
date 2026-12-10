@@ -48,8 +48,9 @@ substep is written with it.
   included (fixes 1). Cancellation isn't caught by `try/with`: 0.4 handles it. Test still
   missing: a job can't be made to throw through LSP, so it needs a debug setting that injects
   a failure (like `debug.holdWorkspaceDiagnosticPolls`).
-- 0.2 Move the Razor branch into the `StartChild` job (fixes 2): `razorDocumentDiagnostics` is
-  still awaited inside `processPendingPushDiagnostics`.
+- 0.2 **Done.** Move the Razor branch into the `StartChild` job (fixes 2): push's per-document
+  work is now `documentDiagnostics` and `razorDocumentDiagnostics` in `PushDiagnostics.fs`,
+  and `processPendingPushDiagnostics` only pops the backlog and starts the job.
 - 0.3 Send the open document's version from `OpenDocs`, read from the same snapshot the job
   ran on (fixes 3). Test: a push carries the document version.
 - 0.4 Cancel the job when its document changes: keep a `CancellationTokenSource` next to

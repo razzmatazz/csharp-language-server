@@ -12,6 +12,7 @@ open CSharpLanguageServer.Roslyn.Solution
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Types
+open CSharpLanguageServer.Util
 
 let private logger = Logging.getLoggerByName "Runtime.PushDiagnostics"
 
@@ -113,35 +114,28 @@ let processPendingPushDiagnostics
                     { state with
                         DocumentBacklog = newBacklog }
             | Some wf ->
-                match workspaceFolderDocument AnyDocument docUri wf with
-                | Some doc ->
-                    let resolveAndPost = async {
-                        try
-                            let! diagnostics = documentDiagnostics config wf doc
-                            Ok(docUri, None, diagnostics) |> postResolution
-                        with ex ->
-                            Error ex |> postResolution
-                    }
+                let resolveDiagnostics =
+                    match workspaceFolderDocument AnyDocument docUri wf with
+                    | Some doc -> documentDiagnostics config wf doc |> Async.map Some
+                    | None -> razorDocumentDiagnostics wf docUri
 
-                    let! childAsync = Async.StartChild resolveAndPost
+                let resolveAndPost = async {
+                    try
+                        match! resolveDiagnostics with
+                        | Some diagnostics -> Ok(docUri, None, diagnostics) |> postResolution
+                        | None ->
+                            Error(Exception(sprintf "could not find document for \"%s\"" docUri))
+                            |> postResolution
+                    with ex ->
+                        Error ex |> postResolution
+                }
 
-                    return
-                        { state with
-                            DocumentBacklog = newBacklog
-                            CurrentDocTask = Some(docUri, childAsync) }
+                let! childAsync = Async.StartChild resolveAndPost
 
-                | None ->
-                    match! razorDocumentDiagnostics wf docUri with
-                    | Some diagnostics -> Ok(docUri, None, diagnostics) |> postResolution
-                    | None ->
-                        logger.LogDebug(
-                            "handleProcessPending: could not find document w/ uri \"{docUri}\"",
-                            string docUri
-                        )
-
-                    return
-                        { state with
-                            DocumentBacklog = newBacklog }
+                return
+                    { state with
+                        DocumentBacklog = newBacklog
+                        CurrentDocTask = Some(docUri, childAsync) }
 
         | _ ->
             // pull diagnostics are used instead, busy with another document, or the backlog is empty
