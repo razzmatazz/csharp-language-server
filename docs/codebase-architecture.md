@@ -40,7 +40,7 @@ csharp-language-server/
 │   │
 │   ├── Runtime/                     # ── Request scheduling & server state ──
 │   │   ├── RequestScheduling.fs     # RequestContext, RequestMode, RequestQueue + concurrent request scheduling (ReadOnly/ReadWrite/ReadOnlyBg)
-│   │   ├── PushDiagnostics.fs       # Push-diagnostics state machine (PushDiagnosticsState + handlers)
+│   │   ├── DiagnosticsLoop.fs       # Push diagnostics loop (MailboxProcessor)
 │   │   └── ServerStateLoop.fs       # Main state machine + ServerEvent DU (MailboxProcessor<ServerEvent>)
 │   │
 │   ├── Roslyn/                      # ── Roslyn/Microsoft.CodeAnalysis integration ──
@@ -178,17 +178,19 @@ Diagnostics reach the client in one of two ways. A client that advertises
 `TextDocument.Diagnostic` pulls them; otherwise the server pushes them. Pull requests are
 answered either way.
 
-#### Push (`Runtime/PushDiagnostics.fs`)
+#### Push (`Runtime/DiagnosticsLoop.fs`)
 
-A queue of open documents, most recently touched first, worked by one background job at a
-time. `ServerStateLoop` drives it:
+A `MailboxProcessor` of its own, started by the server loop when the client connects. It keeps
+a queue of open documents, most recently touched first, worked by one background job at a time:
 
-- Opening, closing or editing a document flags its folder; after the next workspace update the
-  backlog is rebuilt from all open documents. A running job whose document has since changed
-  or closed is cancelled.
-- A 250 ms timer tick, and each finished job, start the next document. The job computes its
-  diagnostics (`.cs`, or a `.cshtml` via the Razor generator's output) off the server loop,
-  and they are published with the document version they were computed for.
+- After every server event, `serverEventLoop` sends it `InputsChanged` (workspace, config,
+  client capabilities, client) if any of them changed. A folder whose solution or open
+  documents changed — an edit, a file changed on disk, a generator rerun, a reload — queues
+  all its open documents; a config change queues all. A running job whose own document
+  changed or closed is cancelled.
+- The next job starts as soon as the previous one reports back. It computes the diagnostics
+  (`.cs`, or a `.cshtml` via the Razor generator's output) off the loop, and they are
+  published with the document version they were computed for.
 - A job always reports back exactly once, even if it throws or is cancelled: that report is
   what frees the queue for the next document.
 

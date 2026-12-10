@@ -186,24 +186,6 @@ let workspaceFolderUpdated (updatedWf: LspWorkspaceFolder) (workspace: LspWorksp
     { workspace with
         Folders = updatedFolders }
 
-let workspacePDBacklogUpdatePendingReset (ws: LspWorkspace) : LspWorkspace * bool =
-    let havePDBacklogUpdatePending =
-        ws.Folders |> Seq.tryFind _.PushDiagnosticsBacklogUpdatePending |> Option.isSome
-
-    let newWS =
-        match havePDBacklogUpdatePending with
-        | false -> ws
-        | true ->
-            let newWSFolders =
-                ws.Folders
-                |> List.map (fun wf ->
-                    { wf with
-                        PushDiagnosticsBacklogUpdatePending = false })
-
-            { ws with Folders = newWSFolders }
-
-    newWS, havePDBacklogUpdatePending
-
 type WorkspaceFolderSolutionLoadResult = (string * Guid * LspWorkspaceFolderSolution) list
 
 /// For every workspace folder whose solution is still `Uninitialized`, kick off an async

@@ -42,7 +42,7 @@
     <Compile Include="Lsp/Workspace.fs" />
     <Compile Include="Runtime/RequestScheduling.fs" />
     <Compile Include="Runtime/DebugInfo.fs" />
-    <Compile Include="Runtime/PushDiagnostics.fs" />
+    <Compile Include="Runtime/DiagnosticsLoop.fs" />
     <Compile Include="Runtime/ServerStateLoop.fs" />
     <Compile Include="Handlers/TextDocumentContent.fs" />
     <Compile Include="Handlers/CSharpMetadata.fs" />

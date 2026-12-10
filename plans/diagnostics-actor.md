@@ -108,7 +108,7 @@ substep is written with it.
   document diagnostics (pull has no analyzers on `.cshtml` either). No new tests: existing
   push, pull, Razor and analyzer tests cover both paths.
 
-### 3. Actor owns push
+### 3. Actor owns push — done
 
 Push is spread over `ServerState` (`PushDiagnosticsState`), a per-folder flag
 (`PushDiagnosticsBacklogUpdatePending`, set by doc open/close/touch), three server events, the
@@ -116,31 +116,27 @@ Push is spread over `ServerState` (`PushDiagnosticsState`), a per-folder flag
 flag, open documents are not re-pushed when a file changes on disk, source generators rerun on
 save, or `analyzersEnabled` is toggled (problem 9).
 
-- 3.1 `Runtime/PushDiagnostics.fs` becomes a `MailboxProcessor` owning the backlog, the current
-  job (uri, version, cancellation), config, client capabilities and the LSP client. It keeps its
-  name while it only does push; step 4 renames it `Runtime/DiagnosticsLoop.fs` (alongside
-  `ServerStateLoop.fs`) when pulls move in.
-- 3.2 In: `WorkspaceChanged folders` (the immutable folder records, with `OpenDocs` and
-  `Solution`), `ConfigChanged`, `ClientCapabilitiesChanged`, `ClientChanged` (the LSP client, or
-  none after shutdown), `JobDone`, `GetDebugInfo`.
-- 3.3 One hook: step 1's per-event check in `serverEventLoop` posts `WorkspaceChanged` when
-  `Workspace.Folders` is a different object than before the event. No flag to set elsewhere.
-- 3.4 Re-push rule: a folder whose `Solution` changed (edit, disk change, generator rerun,
+- 3.1 **Done.** `Runtime/PushDiagnostics.fs` became `Runtime/DiagnosticsLoop.fs` (alongside
+  `ServerStateLoop.fs`, named for step 4 already): a `MailboxProcessor` owning the backlog, the
+  current job (uri, version, cancellation), config, client capabilities and the LSP client.
+- 3.2, 3.3 **Done, simplified:** one message, `InputsChanged` (workspace, config, client
+  capabilities, LSP client), posted by step 1's per-event check in `serverEventLoop` whenever any
+  of them changed; plus `JobDone` and `QueryDebugInfo`. No per-handler forwarding, no flag.
+- 3.4 **Done.** Re-push rule: a folder whose `Solution` changed (edit, disk change, generator rerun,
   reload) queues all its open documents, most recently touched first; a config change queues
   all. The running job is cancelled only if its own document's version changed or it closed.
-- 3.5 No timer: the next job starts when the previous one reports `JobDone`, or on a change while
+- 3.5 **Done.** No timer: the next job starts when the previous one reports `JobDone`, or on a change while
   idle. Jobs compute off the actor's loop, as now.
-- 3.6 The server loop starts the actor on `ServerStarted`, keeps it in `ServerState`, stops it on
-  shutdown; `$/csharp/debugInfo` shows its backlog length and current job.
-- 3.7 Remove: `PushDiagnosticsState`, the three push events, the timer's push call, and the flag
+- 3.6 **Done.** The server loop starts the loop on `ServerStarted` and keeps it in `ServerState`;
+  after shutdown there is no client, so it stops pushing; `$/csharp/debugInfo` shows its backlog length and current job.
+- 3.7 **Done.** Removed: `PushDiagnosticsState`, the three push events, the timer's push call, and the flag
   (`WorkspaceFolder.fs`, `Workspace.fs`, `DebugInfo.fs`).
 - Tests: existing push tests stay green (`testPushDiagnosticsWork`, analyzer and Razor push).
-  New, failing today: toggling `analyzersEnabled` re-pushes an open document with analyzer
-  diagnostics without an edit; a watched-file change to another file re-pushes an open document.
+  New (failed before): `testPushDiagnosticsAreResentWhenAnalyzersAreEnabled` and
+  `testPushDiagnosticsAreResentWhenAnotherFileChangesOnDisk`. Problem 9 fixed.
 
 ### 4. Pulls go through the actor
 
-- 4.0 Rename `Runtime/PushDiagnostics.fs` to `Runtime/DiagnosticsLoop.fs`.
 - 4.1 `DocumentPull (uri, snapshot, reply)`: the request sends its own snapshot, so ordering
   after a `didChange` stays what the request scheduler guarantees.
 - 4.2 `WorkspacePoll (knownIds, snapshot, stream, reply)`: the sweep runs as a job, streaming

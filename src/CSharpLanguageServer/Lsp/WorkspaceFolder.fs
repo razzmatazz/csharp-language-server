@@ -57,8 +57,6 @@ type LspWorkspaceFolder =
         DecompiledSymbolMetadata: Map<string * string, LspWorkspaceDecompiledMetadataDocument>
 
         OpenDocs: Map<string, LspWorkspaceOpenDocInfo>
-
-        PushDiagnosticsBacklogUpdatePending: bool
     }
 
     static member Empty =
@@ -69,8 +67,7 @@ type LspWorkspaceFolder =
           Solution = Uninitialized
           AnalyzerDiagnostics = AnalyzerDiagnosticsCache()
           DecompiledSymbolMetadata = Map.empty
-          OpenDocs = Map.empty
-          PushDiagnosticsBacklogUpdatePending = false }
+          OpenDocs = Map.empty }
 
 type LspWorkspaceFolderUpdateFn = LspWorkspaceFolder -> LspWorkspaceFolder
 
@@ -876,13 +873,11 @@ let workspaceFolderDocOpened
     let openDocInfo = { Version = ver; Touched = timestamp }
 
     { wf with
-        OpenDocs = wf.OpenDocs |> Map.add uri openDocInfo
-        PushDiagnosticsBacklogUpdatePending = true }
+        OpenDocs = wf.OpenDocs |> Map.add uri openDocInfo }
 
 let workspaceFolderDocClosed (uri: string) (wf: LspWorkspaceFolder) : LspWorkspaceFolder =
     { wf with
-        OpenDocs = wf.OpenDocs |> Map.remove uri
-        PushDiagnosticsBacklogUpdatePending = true }
+        OpenDocs = wf.OpenDocs |> Map.remove uri }
 
 let workspaceFolderDocTouched (uri: string) (timestamp: DateTime) (wf: LspWorkspaceFolder) : LspWorkspaceFolder option =
     match wf.OpenDocs |> Map.tryFind uri with
@@ -892,8 +887,7 @@ let workspaceFolderDocTouched (uri: string) (timestamp: DateTime) (wf: LspWorksp
 
         Some
             { wf with
-                OpenDocs = wf.OpenDocs |> Map.add uri updated
-                PushDiagnosticsBacklogUpdatePending = true }
+                OpenDocs = wf.OpenDocs |> Map.add uri updated }
 
 let workspaceFolderSolutionLoad
     (lspClient: ILspClient)
