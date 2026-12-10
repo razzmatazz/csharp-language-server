@@ -48,12 +48,14 @@ substep is written with it.
   included (fixes 1). Cancellation isn't caught by `try/with`: 0.4 handles it. Test still
   missing: a job can't be made to throw through LSP, so it needs a debug setting that injects
   a failure (like `debug.holdWorkspaceDiagnosticPolls`).
-- 0.2 Move the Razor branch into the `StartChild` job (fixes 2).
+- 0.2 Move the Razor branch into the `StartChild` job (fixes 2): `razorDocumentDiagnostics` is
+  still awaited inside `processPendingPushDiagnostics`.
 - 0.3 Send the open document's version from `OpenDocs`, read from the same snapshot the job
   ran on (fixes 3). Test: a push carries the document version.
 - 0.4 Cancel the job when its document changes: keep a `CancellationTokenSource` next to
   `CurrentDocTask` (fixes 3).
-- 0.5 Turn the `.Value`s in `processPendingPushDiagnostics` into matches (fixes 4).
+- 0.5 **Done.** Turn the `.Value`s in `processPendingPushDiagnostics` into matches
+  (fixes 4).
 - 0.6 Keep open documents across a reload (fixes 6; done as `document-versions.md` step 3).
   Test first: an open document is still pushed after a workspace reload.
 - 0.7 Fix `docs/codebase-architecture.md`: `concurrentAnalysis = true`, the
@@ -84,7 +86,8 @@ substep is written with it.
   `.cshtml` via `workspaceFolderDocumentSemanticModel`, analyzers if enabled,
   `isUserDiagnostic`.
 - 2.5 `Diagnostic.handle` calls `documentDiagnostics`.
-- 2.6 The push job calls `documentDiagnostics`; its Razor branch goes (and with it 0.2).
+- 2.6 The push job calls `documentDiagnostics`; push's own `documentDiagnostics` and
+  `razorDocumentDiagnostics` (from 0.2) go.
   Visible change: push clients get the same `.cshtml` diagnostics as pull, analyzers included.
 - 2.7 Move the per-project part of the workspace sweep there as `projectDiagnosticsByUri`.
 - Tests: push and pull return the same diagnostics for a `.cshtml`; generated and `obj/`

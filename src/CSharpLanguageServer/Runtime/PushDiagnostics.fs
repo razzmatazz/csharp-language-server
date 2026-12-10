@@ -35,9 +35,61 @@ let pushDiagnosticsBacklogUpdate (workspace: LspWorkspace) (state: PushDiagnosti
     { state with
         DocumentBacklog = newBacklog }
 
+/// Compiler (+ analyzer, if enabled) diagnostics for a .cs document.
+let private documentDiagnostics
+    (config: CSharpConfiguration)
+    (wf: LspWorkspaceFolder)
+    (doc: Microsoft.CodeAnalysis.Document)
+    : Async<Diagnostic array> =
+    async {
+        let! ct = Async.CancellationToken
+        let! semanticModelMaybe = doc.GetSemanticModelAsync(ct) |> Async.AwaitTask
+
+        match semanticModelMaybe |> Option.ofObj with
+        | None -> return failwith "could not GetSemanticModelAsync"
+        | Some semanticModel ->
+            let analyzersEnabled = config.analyzersEnabled |> Option.defaultValue false
+
+            let! allDiags =
+                if analyzersEnabled then
+                    getDocumentDiagnosticsWithAnalyzers wf.AnalyzerDiagnostics doc.Project semanticModel
+                else
+                    async { return semanticModel.GetDiagnostics(cancellationToken = ct) |> List.ofSeq }
+
+            return
+                allDiags
+                |> Seq.map (Diagnostic.fromRoslynDiagnostic (fun path -> workspaceFolderPathToUri path wf))
+                |> Seq.map fst
+                |> Array.ofSeq
+    }
+
+/// Compiler diagnostics for a .cshtml, via the Razor generator's output; `None` if the
+/// solution isn't loaded or has no such file.
+let private razorDocumentDiagnostics (wf: LspWorkspaceFolder) (docUri: string) : Async<Diagnostic array option> = async {
+    match workspaceFolderLoadedSolution wf, workspaceFolderUriToPath docUri wf with
+    | Some solution, Some cshtmlPath ->
+        match! solutionGetRazorDocumentForPath solution cshtmlPath with
+        | None -> return None
+        | Some(_, compilation, cshtmlTree) ->
+            match compilation.GetSemanticModel cshtmlTree |> Option.ofObj with
+            | None -> return failwith "could not GetSemanticModel"
+            | Some semanticModel ->
+                let! ct = Async.CancellationToken
+
+                return
+                    semanticModel.GetDiagnostics(cancellationToken = ct)
+                    |> Seq.map (Diagnostic.fromRoslynDiagnostic (fun path -> workspaceFolderPathToUri path wf))
+                    |> Seq.filter (fun (_, uri) -> uri = docUri)
+                    |> Seq.map fst
+                    |> Array.ofSeq
+                    |> Some
+    | _ -> return None
+}
+
 /// Pops the next document from the backlog and starts a background resolution task (if not already busy).
-/// - `diagnosticPullSupported`: whether the client supports pull diagnostics (disables push when true)
-/// - `postResolution`: callback to post the resolved diagnostics result back into the event loop
+/// Push is disabled when the client supports pull diagnostics.
+/// - `postResolution`: callback to post the resolved diagnostics result back into the event loop;
+///   the task always posts exactly one, as that is what clears `CurrentDocTask`
 let processPendingPushDiagnostics
     (workspace: LspWorkspace)
     (clientCapabilities: ClientCapabilities)
@@ -45,127 +97,55 @@ let processPendingPushDiagnostics
     (postResolution: Result<(string * int option * Diagnostic array), Exception> -> unit)
     (state: PushDiagnosticsState)
     : Async<PushDiagnosticsState> =
+
+    let diagnosticPullSupported =
+        clientCapabilities.TextDocument
+        |> Option.map _.Diagnostic
+        |> Option.map _.IsSome
+        |> Option.defaultValue false
+
     async {
-        match state.CurrentDocTask with
-        | Some _ ->
-            // another document is still being processed, do nothing
-            return state
-        | None ->
-            // try to pull next doc from the backlog to process
-            let nextDocUri, newBacklog =
-                match state.DocumentBacklog with
-                | [] -> (None, [])
-                | uri :: remainder -> (Some uri, remainder)
-
-            // push diagnostics is enabled only if pull diagnostics is
-            // not reported to be supported by the client
-            let diagnosticPullSupported =
-                clientCapabilities.TextDocument
-                |> Option.map _.Diagnostic
-                |> Option.map _.IsSome
-                |> Option.defaultValue false
-
-            match diagnosticPullSupported, nextDocUri with
-            | false, Some docUri ->
-                let newState =
+        match diagnosticPullSupported, state.CurrentDocTask, state.DocumentBacklog with
+        | false, None, docUri :: newBacklog ->
+            match workspace |> workspaceFolder docUri with
+            | None ->
+                return
                     { state with
                         DocumentBacklog = newBacklog }
-
-                let wf = workspace |> workspaceFolder docUri
-
-                let docForUri = wf |> Option.bind (workspaceFolderDocument AnyDocument docUri)
-
-                let wfPathToUri uri = workspaceFolderPathToUri uri wf.Value
-
-                match wf, docForUri with
-                | Some wf, None ->
-                    let cshtmlPath = workspaceFolderUriToPath docUri wf |> _.Value
-
-                    match workspaceFolderLoadedSolution wf with
-                    | Some solution ->
-                        match! solutionGetRazorDocumentForPath solution cshtmlPath with
-                        | Some(_, compilation, cshtmlTree) ->
-                            let semanticModelMaybe = compilation.GetSemanticModel cshtmlTree |> Option.ofObj
-
-                            match semanticModelMaybe with
-                            | None -> Error(Exception "could not GetSemanticModelAsync") |> postResolution
-
-                            | Some semanticModel ->
-                                let diagnostics =
-                                    semanticModel.GetDiagnostics()
-                                    |> Seq.map (
-                                        Diagnostic.fromRoslynDiagnostic (fun path -> workspaceFolderPathToUri path wf)
-                                    )
-                                    |> Seq.filter (fun (_, uri) -> uri = docUri)
-                                    |> Seq.map fst
-                                    |> Array.ofSeq
-
-                                Ok(docUri, None, diagnostics) |> postResolution
-
-                        | None ->
-                            // could not find document for this enqueued uri
-                            logger.LogDebug(
-                                "handleProcessPending: could not find document w/ uri \"{docUri}\"",
-                                string docUri
-                            )
-                    | None ->
-                        // could not find document for this enqueued uri
-                        logger.LogDebug(
-                            "handleProcessPending: wf folder is not in Loaded state as resolved for \"{docUri}\" but is {wfState}",
-                            string docUri,
-                            string wf.Solution
-                        )
-
-                    return newState
-
-                | Some wf, Some doc ->
-                    let resolveDocumentDiagnostics = async {
-                        // Always post a resolution: it is what clears CurrentDocTask, and
-                        // without it no document would be pushed again.
+            | Some wf ->
+                match workspaceFolderDocument AnyDocument docUri wf with
+                | Some doc ->
+                    let resolveAndPost = async {
                         try
-                            let! ct = Async.CancellationToken
-                            let! semanticModelMaybe = doc.GetSemanticModelAsync(ct) |> Async.AwaitTask
-
-                            match semanticModelMaybe |> Option.ofObj with
-                            | None -> Error(Exception("could not GetSemanticModelAsync")) |> postResolution
-
-                            | Some semanticModel ->
-                                let analyzersEnabled = config.analyzersEnabled |> Option.defaultValue false
-
-                                let! allDiags =
-                                    if analyzersEnabled then
-                                        getDocumentDiagnosticsWithAnalyzers
-                                            wf.AnalyzerDiagnostics
-                                            doc.Project
-                                            semanticModel
-                                    else
-                                        async {
-                                            let diags = semanticModel.GetDiagnostics(cancellationToken = ct)
-                                            return diags |> List.ofSeq
-                                        }
-
-                                let diagnostics =
-                                    allDiags
-                                    |> Seq.map (Diagnostic.fromRoslynDiagnostic wfPathToUri)
-                                    |> Seq.map fst
-                                    |> Array.ofSeq
-
-                                Ok(docUri, None, diagnostics) |> postResolution
+                            let! diagnostics = documentDiagnostics config wf doc
+                            Ok(docUri, None, diagnostics) |> postResolution
                         with ex ->
                             Error ex |> postResolution
                     }
 
-                    let! childAsync = Async.StartChild resolveDocumentDiagnostics
+                    let! childAsync = Async.StartChild resolveAndPost
 
                     return
-                        { newState with
+                        { state with
+                            DocumentBacklog = newBacklog
                             CurrentDocTask = Some(docUri, childAsync) }
 
-                | _, _ -> return newState
+                | None ->
+                    match! razorDocumentDiagnostics wf docUri with
+                    | Some diagnostics -> Ok(docUri, None, diagnostics) |> postResolution
+                    | None ->
+                        logger.LogDebug(
+                            "handleProcessPending: could not find document w/ uri \"{docUri}\"",
+                            string docUri
+                        )
 
-            | _, _ ->
-                // backlog is empty or pull diagnostics is enabled instead -- nothing to do
-                return state
+                    return
+                        { state with
+                            DocumentBacklog = newBacklog }
+
+        | _ ->
+            // pull diagnostics are used instead, busy with another document, or the backlog is empty
+            return state
     }
 
 /// Clears the in-flight task, publishes diagnostics to the client.
