@@ -52,8 +52,10 @@ substep is written with it.
   and `processPendingPushDiagnostics` only pops the backlog and starts the job.
 - 0.3 **Done.** Send the open document's version from `OpenDocs`, read from the same snapshot the job
   ran on (fixes 3). Test: a push carries the document version.
-- 0.4 Cancel the job when its document changes: keep a `CancellationTokenSource` next to
-  `CurrentDocTask` (fixes 3).
+- 0.4 **Done.** Cancel the job when its document changes: keep a `CancellationTokenSource` next
+  to `CurrentDocTask` (fixes 3). The backlog update cancels it when the document's version moved
+  on or it closed; `Async.TryCancelled` posts the resolution for a cancelled job. No test: a
+  cancelled job leaves nothing a test client can see apart from timing.
 - 0.5 **Done.** Turn the `.Value`s in `processPendingPushDiagnostics` into matches
   (fixes 4).
 - 0.6 Keep open documents across a reload (fixes 6; done as `document-versions.md` step 3).
