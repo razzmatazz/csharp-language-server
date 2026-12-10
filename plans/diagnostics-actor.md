@@ -27,13 +27,15 @@ filters, and runs no analyzers on `.cshtml`.
 3. **Stale pushes.** Jobs aren't cancelled when their document changes, and `Version` is
    always `None`, though `OpenDocs` has it.
 4. **`.Value` on options inside the loop** (`wf.Value`, `uriToPath … _.Value`): an exception
-   loses that event's state update.
+   stops the whole server loop, since `serverEventLoop` logs and re-raises it.
 5. **Polling instead of events.** The 250 ms push tick and the 500 ms held-poll check both
    wait for "workspace changed", which the loop already knows when it happens.
 6. **Push stops after a reload**, because the reload forgets open documents. Not a diagnostics
    problem: moved to `document-versions.md` problem 2 / step 3a.
 7. **Doc drift:** `docs/codebase-architecture.md` says `concurrentAnalysis = false` and
    doesn't mention the cache.
+8. **Any exception in the server loop stops the server.** `serverEventLoop` re-raises, so one
+   failing event handler takes everything down. Not diagnostics-specific.
 
 ## Steps
 
@@ -59,6 +61,8 @@ substep is written with it.
 - 0.6 Moved: `document-versions.md` step 3a.
 - 0.7 **Done.** Fix `docs/codebase-architecture.md`: `concurrentAnalysis = true`, the
   `AnalyzerDiagnosticsCache`, no `ct` argument (fixes 7).
+- 0.8 Follow-up, outside this plan (fixes 8): decide whether `serverEventLoop` should log and
+  keep the previous state instead of re-raising, so one bad event can't stop the server.
 
 ### 1. Event-driven wake-up for held polls — done
 

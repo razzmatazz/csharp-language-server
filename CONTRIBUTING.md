@@ -60,6 +60,9 @@ This restriction does not apply to the test body itself, which runs on a dedicat
 - Every handler in `Handlers/` must export `provider`, `registration`, and `handle`, and return `Async<LspResult<'T> * LspWorkspaceUpdate>`.
 - Tag every handler with the correct `RequestMode` (`ReadOnly`, `ReadWrite`, or `ReadOnlyBackground`) when registering in `Lsp/Server.fs`.
 - Test functions use top-level `[<Test>]` let bindings inside a module — not `[<TestFixture>]` classes.
+- Suggested: prefix public functions with their module's name where feasible, so call sites read
+  as `module + verb` (`workspaceFolderDocument`, `workspaceSnapshotOf`,
+  `pushDiagnosticsBacklogUpdate`) and stay findable without qualifying the module.
 - Formatter: **Fantomas** (declared in `.config/dotnet-tools.json`). Set up with `dotnet tool restore`, then run on any F# files you modify before committing:
   ```
   dotnet fantomas <file-or-dir>
