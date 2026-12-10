@@ -47,7 +47,7 @@ csharp-language-server/
 │   │   ├── Conversions.fs           # LSP ↔ Roslyn type conversions
 │   │   ├── Document.fs              # Roslyn Document helpers
 │   │   ├── Solution.fs              # Solution loading/management
-│   │   ├── Analyzers.fs             # Shared helpers: compiler + analyzer diagnostics via CompilationWithAnalyzers
+│   │   ├── Diagnostics.fs           # Diagnostics computation shared by push and pull, incl. analyzers
 │   │   ├── Symbol.fs                # Symbol resolution
 │   │   └── WorkspaceServices.fs     # Custom workspace services
 │   │
@@ -213,11 +213,13 @@ Tests read the pushed diagnostics, with their versions, via `client.GetState().P
     does, so the client doesn't re-poll every 2 s. `debug.holdWorkspaceDiagnosticPolls = false`
     turns this off.
 
-#### Analyzers (`Roslyn/Analyzers.fs`)
+#### Computation (`Roslyn/Diagnostics.fs`)
 
-When `analyzersEnabled`, all three paths get analyzer diagnostics through
-`getDocumentDiagnosticsWithAnalyzers` / `getCompilationDiagnosticsWithAnalyzers`, which fall
-back to compiler diagnostics for projects without analyzers.
+Push and pull share one implementation: `diagnosticsForDocument` (push, document pull) and
+`diagnosticsForProjectByUri` (workspace sweep), plus `diagnosticsProjectResultId`. They take
+Roslyn values, not workspace folders. When `analyzersEnabled`, they get analyzer diagnostics
+through `diagnosticsForDocumentWithAnalyzers` / `diagnosticsForCompilationWithAnalyzers`,
+which fall back to compiler diagnostics for projects without analyzers.
 
 - **One analysis per project and solution snapshot**, shared by push and both pulls
   (`AnalyzerDiagnosticsCache`, `wf.AnalyzerDiagnostics`). An edit makes a new snapshot and so

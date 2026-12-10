@@ -7,11 +7,10 @@ open Ionide.LanguageServerProtocol.Server
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.JsonRpc
 
-open CSharpLanguageServer.Roslyn.Analyzers
-open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Types
 open CSharpLanguageServer.Util
+open CSharpLanguageServer.Roslyn.Diagnostics
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 
@@ -55,21 +54,6 @@ module Diagnostic =
 
             Some registration
 
-    let private projectResultId (analyzersEnabled: bool) (project: Microsoft.CodeAnalysis.Project) = async {
-        let! ct = Async.CancellationToken
-        let! version = project.GetDependentVersionAsync(ct) |> Async.AwaitTask
-        return sprintf "%s/%b" (string version) analyzersEnabled
-    }
-
-    let private diagnosticIsToBeListed (uri: string) (_: Diagnostic, diagnosticUri: string) =
-        if uri.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase) then
-            // A .cshtml's diagnostics come from its generated C#: only those #line maps back
-            // to the file are the user's.  The rest are in the generator's own code (e.g.
-            // CS8019 on its default usings) or in another file, like _ViewImports.cshtml.
-            diagnosticUri = uri
-        else
-            true
-
     let handle
         (context: RequestContext)
         (p: DocumentDiagnosticParams)
@@ -86,35 +70,21 @@ module Diagnostic =
             match wf with
             | None -> return emptyReport |> U2.C1 |> LspResult.success, LspWorkspaceUpdate.Empty
             | Some wf ->
-                let! semModel = workspaceFolderDocumentSemanticModel p.TextDocument.Uri wf
-
-                match semModel with
+                match! workspaceFolderDocumentSemanticModel p.TextDocument.Uri wf with
+                | None -> return emptyReport |> U2.C1 |> LspResult.success, LspWorkspaceUpdate.Empty
                 | Some semanticModel ->
-                    let! ct = Async.CancellationToken
-
-                    let wfPathToUri path = workspaceFolderPathToUri path wf
-
                     let project =
                         workspaceFolderDocument AnyDocument p.TextDocument.Uri wf
                         |> Option.map _.Project
 
-                    let analyzersEnabled = context.Config.analyzersEnabled |> Option.defaultValue false
-
-                    let! allDiags =
-                        match project, analyzersEnabled with
-                        | Some project, true ->
-                            getDocumentDiagnosticsWithAnalyzers wf.AnalyzerDiagnostics project semanticModel
-                        | _ -> async {
-                            let diags = semanticModel.GetDiagnostics(cancellationToken = ct)
-                            return diags |> List.ofSeq
-                          }
-
-                    let diagnostics =
-                        allDiags
-                        |> Seq.map (Diagnostic.fromRoslynDiagnostic wfPathToUri)
-                        |> Seq.filter (diagnosticIsToBeListed p.TextDocument.Uri)
-                        |> Seq.map fst
-                        |> Array.ofSeq
+                    let! diagnostics =
+                        diagnosticsForDocument
+                            context.Config
+                            wf.AnalyzerDiagnostics
+                            (fun path -> workspaceFolderPathToUri path wf)
+                            project
+                            semanticModel
+                            p.TextDocument.Uri
 
                     // Populate resultId so that VS Code's diagnostic client can include it in
                     // previousResultIds on the next workspace/diagnostic poll.  Without this,
@@ -123,7 +93,7 @@ module Diagnostic =
                     // to be empty on every poll and triggering a perpetual full re-scan.
                     let! resultId =
                         match project with
-                        | Some project -> projectResultId analyzersEnabled project |> Async.map Some
+                        | Some project -> diagnosticsProjectResultId context.Config project |> Async.map Some
                         | None -> async.Return None
 
                     return
@@ -133,8 +103,6 @@ module Diagnostic =
                         |> U2.C1
                         |> LspResult.success,
                         LspWorkspaceUpdate.Empty
-
-                | None -> return emptyReport |> U2.C1 |> LspResult.success, LspWorkspaceUpdate.Empty
         }
 
     /// URIs of the project's files that diagnostics can be reported against: its source
@@ -151,10 +119,7 @@ module Diagnostic =
         : AsyncSeq<WorkspaceDocumentDiagnosticReport> =
         asyncSeq {
             let generateProjectDiagnosticReports' wf uriOwners (project: Microsoft.CodeAnalysis.Project) = asyncSeq {
-                let analyzersEnabled = config.analyzersEnabled |> Option.defaultValue false
-                // Include analyzersEnabled in the resultId so that toggling the setting
-                // invalidates any cached "unchanged" result the client holds.
-                let! resultId = project |> projectResultId analyzersEnabled
+                let! resultId = project |> diagnosticsProjectResultId config
 
                 let pathToUri path = workspaceFolderPathToUri path wf
 
@@ -189,54 +154,13 @@ module Diagnostic =
 
                         yield documentReport
                 else
-                    let! ct = Async.CancellationToken
-                    let! compilation = project.GetCompilationAsync(ct) |> Async.AwaitTask
-
-                    match compilation |> Option.ofObj with
+                    match!
+                        diagnosticsForProjectByUri config wf.AnalyzerDiagnostics pathToUri isOwnedByProject project
+                    with
                     | None -> ()
-                    | Some compilation ->
-                        // Collect file paths of source-generated documents (IIncrementalGenerator
-                        // output) so we can suppress their diagnostics. Users have no control over
-                        // generated code, so surfacing those diagnostics would only cause noise.
-                        let! generatedDocs = project.GetSourceGeneratedDocumentsAsync(ct).AsTask() |> Async.AwaitTask
-
-                        let sourceGeneratedFilePaths =
-                            generatedDocs
-                            |> Seq.choose (fun (d: Microsoft.CodeAnalysis.SourceGeneratedDocument) ->
-                                d.FilePath |> Option.ofObj)
-                            |> Set.ofSeq
-
-                        // MSBuild also injects auto-generated files (AssemblyInfo.cs,
-                        // AssemblyAttributes.cs, …) that live under the project's obj/
-                        // directory as ordinary Documents.  Users cannot edit those either.
-                        let sep = string System.IO.Path.DirectorySeparatorChar
-                        let isUnderObjDir (path: string) = path.Contains(sep + "obj" + sep)
-
-                        let! allDiags =
-                            if analyzersEnabled then
-                                getCompilationDiagnosticsWithAnalyzers wf.AnalyzerDiagnostics project compilation
-                            else
-                                async { return compilation.GetDiagnostics() |> List.ofSeq }
-
-                        let diagnosticsByDocument =
-                            allDiags
-                            |> Seq.filter (fun d ->
-                                let path = d.Location.GetMappedLineSpan().Path
-
-                                // a diagnostic with no location (e.g. CS5001, no Main) has no
-                                // path and belongs to no document
-                                not (String.IsNullOrEmpty path)
-                                && not (sourceGeneratedFilePaths.Contains(path))
-                                && not (isUnderObjDir path))
-                            |> Seq.map (Diagnostic.fromRoslynDiagnostic pathToUri)
-                            |> Seq.filter (snd >> isOwnedByProject)
-                            |> Seq.groupBy snd
-                            |> Map.ofSeq
-
+                    | Some diagnosticsByDocument ->
                         // Emit full reports for every URI that has diagnostics.
-                        for KeyValue(uri, uriItems) in diagnosticsByDocument do
-                            let items = uriItems |> Seq.map fst |> Array.ofSeq
-
+                        for KeyValue(uri, items) in diagnosticsByDocument do
                             let documentReport: WorkspaceDocumentDiagnosticReport =
                                 U2.C1
                                     { Kind = "full"

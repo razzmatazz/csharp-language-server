@@ -18,7 +18,7 @@ open CSharpLanguageServer.Util
 open CSharpLanguageServer.Types
 open CSharpLanguageServer.Roslyn.Symbol
 open CSharpLanguageServer.Roslyn.Solution
-open CSharpLanguageServer.Roslyn.Analyzers
+open CSharpLanguageServer.Roslyn.Diagnostics
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Logging
 

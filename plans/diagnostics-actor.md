@@ -83,22 +83,27 @@ substep is written with it.
 - No new tests: the existing held-poll tests cover holding, release on change and
   cancellation; a latency assertion would be timing-dependent.
 
-### 2. One per-document computation
+### 2. One per-document computation — done
 
-- 2.1 New `Lsp/Diagnostics.fs` (after `Workspace.fs`, before `Runtime/`).
-- 2.2 Move `projectResultId` there.
-- 2.3 Add `isUserDiagnostic`: drops generated files, `obj/`, diagnostics with no location, and
-  `.cshtml` diagnostics outside the file's `#line` spans.
-- 2.4 Add `documentDiagnostics config wf uri : Async<Diagnostic[] option>`: `.cs` or
-  `.cshtml` via `workspaceFolderDocumentSemanticModel`, analyzers if enabled,
-  `isUserDiagnostic`.
-- 2.5 `Diagnostic.handle` calls `documentDiagnostics`.
-- 2.6 The push job calls `documentDiagnostics`; push's own `documentDiagnostics` and
-  `razorDocumentDiagnostics` (from 0.2) go.
-  Visible change: push clients get the same `.cshtml` diagnostics as pull, analyzers included.
-- 2.7 Move the per-project part of the workspace sweep there as `projectDiagnosticsByUri`.
-- Tests: push and pull return the same diagnostics for a `.cshtml`; generated and `obj/`
-  diagnostics are left out of document pull too.
+- 2.1 **Done.** `Roslyn/Analyzers.fs` became `Roslyn/Diagnostics.fs`, which now holds all of
+  the computation: analyzer cache and runs, per-document and per-project diagnostics,
+  resultIds. Its functions take Roslyn values (`Project`, `SemanticModel`, the cache, a
+  `pathToUri`), not `wf`, so it compiles before `Lsp/`; push and pull each look up the
+  semantic model and project from `wf` (~5 lines each).
+- 2.2 **Done.** `diagnosticsProjectResultId`.
+- 2.3 **Done, narrower than planned.** The generated / `obj/` / no-location filter stays
+  workspace-sweep only. Applying it to documents would hide all diagnostics of a document the
+  user opened from `obj/` or a generated file. Also, the `.cshtml` own-file check compares
+  the client's URI with one rebuilt from the path (`document-versions.md` problem 3), so
+  extending it to `.cs` would drop everything for paths with spaces.
+- 2.4 **Done.** `diagnosticsForDocument`: analyzers when enabled and the project is known
+  (not for `.cshtml`: a `.cshtml` has no `Document`, so push and pull both give compiler
+  diagnostics only, as before), `.cshtml` own-file filter.
+- 2.5, 2.6 **Done.** Document pull and the push job call it; push's own two functions are gone.
+- 2.7 **Done.** `diagnosticsForProjectByUri`: compile, analyzers, filter, group by uri.
+- No visible change, contrary to the earlier note: push and pull already computed the same
+  document diagnostics (pull has no analyzers on `.cshtml` either). No new tests: existing
+  push, pull, Razor and analyzer tests cover both paths.
 
 ### 3. Actor owns push
 

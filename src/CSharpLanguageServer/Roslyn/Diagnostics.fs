@@ -1,14 +1,20 @@
-module CSharpLanguageServer.Roslyn.Analyzers
+module CSharpLanguageServer.Roslyn.Diagnostics
 
 open System
 open System.Collections.Concurrent
 open System.Collections.Immutable
+open System.IO
 open System.Runtime.CompilerServices
 open System.Threading
 open System.Threading.Tasks
 
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.Diagnostics
+
+open CSharpLanguageServer.Roslyn.Conversions
+open CSharpLanguageServer.Types
+
+type private LspDiagnostic = Ionide.LanguageServerProtocol.Types.Diagnostic
 
 type private SolutionAnalysisCache = ConcurrentDictionary<ProjectId, Lazy<Task<ImmutableArray<Diagnostic>>>>
 
@@ -63,7 +69,7 @@ let private getSharedProjectAnalysis
 
 /// Returns compiler diagnostics + all analyzer diagnostics for an entire compilation.
 /// Falls back to compiler-only if the project has no analyzer references.
-let getCompilationDiagnosticsWithAnalyzers
+let diagnosticsForCompilationWithAnalyzers
     (cache: AnalyzerDiagnosticsCache)
     (project: Project)
     (compilation: Compilation)
@@ -87,7 +93,7 @@ let getCompilationDiagnosticsWithAnalyzers
 /// path rather than GetAnalyzerSemanticDiagnosticsAsync, because some IDE analyzers (e.g.
 /// IDE0040 "accessibility modifiers") emit diagnostics whose reported location causes them
 /// to be missed by the span-based semantic filter.
-let getDocumentDiagnosticsWithAnalyzers
+let diagnosticsForDocumentWithAnalyzers
     (cache: AnalyzerDiagnosticsCache)
     (project: Project)
     (semanticModel: SemanticModel)
@@ -110,4 +116,97 @@ let getDocumentDiagnosticsWithAnalyzers
                 path = semanticModel.SyntaxTree.FilePath
 
             return allDiags |> Seq.filter mappedPathMatchesDocFilePath |> List.ofSeq
+    }
+
+let private analyzersEnabled (config: CSharpConfiguration) =
+    config.analyzersEnabled |> Option.defaultValue false
+
+/// A project's resultId: its dependent version, plus whether analyzers ran, so that toggling
+/// `analyzersEnabled` invalidates any "unchanged" result the client holds.
+let diagnosticsProjectResultId (config: CSharpConfiguration) (project: Project) = async {
+    let! ct = Async.CancellationToken
+    let! version = project.GetDependentVersionAsync(ct) |> Async.AwaitTask
+    return sprintf "%s/%b" (string version) (analyzersEnabled config)
+}
+
+/// A document's diagnostics, with analyzers when enabled and its `project` is known (a `.cshtml`
+/// has none: compiler diagnostics of the Razor generator's output only).
+let diagnosticsForDocument
+    (config: CSharpConfiguration)
+    (cache: AnalyzerDiagnosticsCache)
+    (pathToUri: string -> string)
+    (project: Project option)
+    (semanticModel: SemanticModel)
+    (uri: string)
+    : Async<LspDiagnostic array> =
+    async {
+        let! ct = Async.CancellationToken
+
+        let! allDiags =
+            match project, analyzersEnabled config with
+            | Some project, true -> diagnosticsForDocumentWithAnalyzers cache project semanticModel
+            | _ -> async { return semanticModel.GetDiagnostics(cancellationToken = ct) |> List.ofSeq }
+
+        // A .cshtml's diagnostics come from its generated C#: only those #line maps back to the
+        // file are the user's.  The rest are in the generator's own code (e.g. CS8019 on its
+        // default usings) or in another file, like _ViewImports.cshtml.
+        let isListed (_: LspDiagnostic, diagnosticUri: string) =
+            not (uri.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase))
+            || diagnosticUri = uri
+
+        return
+            allDiags
+            |> Seq.map (Diagnostic.fromRoslynDiagnostic pathToUri)
+            |> Seq.filter isListed
+            |> Seq.map fst
+            |> Array.ofSeq
+    }
+
+/// A project's diagnostics by file uri, with analyzers when enabled, for files `isOwnedByProject`
+/// accepts. Left out: diagnostics with no location (e.g. CS5001, no Main), and those in
+/// source-generated files or under `obj/` (AssemblyInfo.cs, …), which users can't edit.
+/// `None` if the project has no compilation.
+let diagnosticsForProjectByUri
+    (config: CSharpConfiguration)
+    (cache: AnalyzerDiagnosticsCache)
+    (pathToUri: string -> string)
+    (isOwnedByProject: string -> bool)
+    (project: Project)
+    : Async<Map<string, LspDiagnostic array> option> =
+    async {
+        let! ct = Async.CancellationToken
+        let! compilation = project.GetCompilationAsync(ct) |> Async.AwaitTask
+
+        match compilation |> Option.ofObj with
+        | None -> return None
+        | Some compilation ->
+            let! generatedDocs = project.GetSourceGeneratedDocumentsAsync(ct).AsTask() |> Async.AwaitTask
+
+            let sourceGeneratedFilePaths =
+                generatedDocs |> Seq.choose (fun d -> d.FilePath |> Option.ofObj) |> Set.ofSeq
+
+            let sep = string Path.DirectorySeparatorChar
+
+            let isUserFacing (d: Diagnostic) =
+                let path = d.Location.GetMappedLineSpan().Path
+
+                not (String.IsNullOrEmpty path)
+                && not (sourceGeneratedFilePaths.Contains path)
+                && not (path.Contains(sep + "obj" + sep))
+
+            let! allDiags =
+                if analyzersEnabled config then
+                    diagnosticsForCompilationWithAnalyzers cache project compilation
+                else
+                    async { return compilation.GetDiagnostics(ct) |> List.ofSeq }
+
+            return
+                allDiags
+                |> Seq.filter isUserFacing
+                |> Seq.map (Diagnostic.fromRoslynDiagnostic pathToUri)
+                |> Seq.filter (snd >> isOwnedByProject)
+                |> Seq.groupBy snd
+                |> Seq.map (fun (uri, items) -> uri, items |> Seq.map fst |> Array.ofSeq)
+                |> Map.ofSeq
+                |> Some
     }
