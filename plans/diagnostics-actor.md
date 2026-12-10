@@ -1,85 +1,131 @@
 # Diagnostics actor
 
-## Problem
+## Today
 
-Diagnostics are computed in three places that have drifted apart:
+Diagnostics go out two ways that share only `Roslyn/Analyzers.fs` (and its
+`AnalyzerDiagnosticsCache`, one analyzer run per solution snapshot and project):
 
-- `Diagnostic.handle` (`textDocument/diagnostic`): one document, `.cs` or `.cshtml` via
-  `workspaceFolderDocumentSemanticModel`, analyzers if enabled, `.cshtml` filter, resultId.
-- `processPendingPushDiagnostics` (`Runtime/PushDiagnostics.fs`): the same per-document work,
-  copied, with its own Razor lookup, no analyzers on `.cshtml`, and without the generated-code
-  and no-location filters.
-- `getWorkspaceDiagnosticReports` (`workspace/diagnostic`): per project, with resultIds.
+- **Pull** (`Handlers/Diagnostic.fs`): `textDocument/diagnostic` per document;
+  `workspace/diagnostic` sweeps projects one at a time, with resultIds, and holds the poll in
+  `waitForWorkspaceChange`, which re-reads the folder list every 500 ms.
+- **Push** (`Runtime/PushDiagnostics.fs`), only for clients without pull support. A
+  single-worker queue spread over `ServerStateLoop`: doc open/close/touch sets a per-folder
+  flag → `PushDiagnosticsBacklogUpdate` (after every request) rebuilds the backlog → a 250 ms
+  timer tick and each finished document post `ProcessPendingDocuments` → one `StartChild` job
+  → `DocumentDiagnosticsResolution` publishes.
 
-Push is already half an actor, driven through `ServerStateLoop` by three events
-(`PushDiagnosticsBacklogUpdate`, `...ProcessPendingDocuments`, `...DocumentDiagnosticsResolution`)
-and a `PushDiagnosticsBacklogUpdatePending` flag on every workspace folder.
+The per-document work (semantic model → analyzers or compiler only → convert → filter) is
+written three times, and the copies have drifted: push skips the `.cshtml` and generated-code
+filters, and runs no analyzers on `.cshtml`.
 
-A held `workspace/diagnostic` poll (`plans/workspace-diagnostics-long-poll.md`) waits in
-`waitForWorkspaceChange` by re-reading `context.GetWorkspaceFolderList()` every 500 ms: a poll
-inside a long poll, with up to 500 ms extra latency after an edit.
+## Problems
 
-## Plan
+1. **Push can stall for good.** If the job throws or is cancelled, no resolution is posted,
+   `CurrentDocTask` stays `Some`, and nothing is pushed again.
+2. **Razor push blocks the server loop.** Its branch runs inside the event handler, not in the
+   job.
+3. **Stale pushes.** Jobs aren't cancelled when their document changes, and `Version` is
+   always `None`, though `OpenDocs` has it.
+4. **`.Value` on options inside the loop** (`wf.Value`, `uriToPath … _.Value`): an exception
+   loses that event's state update.
+5. **Polling instead of events.** The 250 ms push tick and the 500 ms held-poll check both
+   wait for "workspace changed", which the loop already knows when it happens.
+6. **Push likely stops after a reload.** `workspaceFolderTeardown` empties `OpenDocs`, and
+   `workspaceFolderDocTouched` ignores documents it doesn't know, so documents open before the
+   reload get no pushes until they're reopened. (The first load is fine: `didOpen` waits for
+   it.)
+7. **Doc drift:** `docs/codebase-architecture.md` says `concurrentAnalysis = false` and
+   doesn't mention the cache.
 
-### 1. Workspace change awaiters (no actor yet)
+## Steps
 
-Follow the existing `LspWorkspace.ReadyAwaiters` / `ProcessSolutionAwaiters` pattern:
+Each numbered step is its own PR; tests stay green after each one. A test listed under a
+substep is written with it.
 
-- `LspWorkspace.ChangeAwaiters: list<WorkspaceSnapshot * AsyncReplyChannel<unit>>`, the
-  snapshot being each folder's uri and loaded `Solution` instance.
-- `RequestContext.AwaitWorkspaceChange(folders)` posts `AwaitWorkspaceChange(snapshot, rc)`;
-  reply at once if the workspace already differs, otherwise park it.
-- `workspaceChangeAwaitersProcessed` (pure, `Lsp/Workspace.fs`) replies to awaiters whose
-  snapshot no longer matches; run it wherever the loop changes the workspace, next to the
-  `ProcessSolutionAwaiters` posts. Shutdown and folder teardown reply to all.
-- A cancelled request leaves a stale channel, replied to harmlessly on the next change.
-- `waitForWorkspaceChange` becomes `do! context.AwaitWorkspaceChange(workspaceFolders)`.
+### 0. Quick fixes in place
+
+- 0.1 Wrap the push job in `try/with` that always posts a resolution, `Error` included
+  (fixes 1). Test: a push job that throws doesn't stop later pushes.
+- 0.2 Move the Razor branch into the `StartChild` job (fixes 2).
+- 0.3 Send the open document's version from `OpenDocs`, read from the same snapshot the job
+  ran on (fixes 3). Test: a push carries the document version.
+- 0.4 Cancel the job when its document changes: keep a `CancellationTokenSource` next to
+  `CurrentDocTask` (fixes 3).
+- 0.5 Turn the `.Value`s in `processPendingPushDiagnostics` into matches (fixes 4).
+- 0.6 Keep open documents across a reload (fixes 6; done as `document-versions.md` step 3).
+  Test first: an open document is still pushed after a workspace reload.
+- 0.7 Fix `docs/codebase-architecture.md`: `concurrentAnalysis = true`, the
+  `AnalyzerDiagnosticsCache`, no `ct` argument (fixes 7).
+
+### 1. Event-driven wake-up for held polls
+
+- 1.1 Add `LspWorkspace.ChangeAwaiters: (WorkspaceSnapshot * AsyncReplyChannel<unit>) list`,
+  a snapshot being each folder's uri and `Solution` instance.
+- 1.2 Add `AwaitWorkspaceChange(snapshot, rc)` to `ServerEvent`: reply at once if the
+  workspace already differs, otherwise park it.
+- 1.3 Add a pure `workspaceChangeAwaitersProcessed` (`Lsp/Workspace.fs`) that replies to
+  awaiters whose snapshot is stale; call it wherever the loop changes the workspace, next to
+  the `ProcessSolutionAwaiters` posts.
+- 1.4 Reply to all awaiters on shutdown and teardown. A cancelled request's channel stays
+  parked until the next change, which is harmless.
+- 1.5 Add `RequestContext.AwaitWorkspaceChange folders`; `waitForWorkspaceChange` becomes a call
+  to it, and its 500 ms loop goes.
+- Tests: a held poll is answered within ~100 ms of a `didChange`, and on shutdown.
 
 ### 2. One per-document computation
 
-New `Lsp/Diagnostics.fs` (after `Workspace.fs`, before `Runtime/`):
+- 2.1 New `Lsp/Diagnostics.fs` (after `Workspace.fs`, before `Runtime/`).
+- 2.2 Move `projectResultId` there.
+- 2.3 Add `isUserDiagnostic`: drops generated files, `obj/`, diagnostics with no location, and
+  `.cshtml` diagnostics outside the file's `#line` spans.
+- 2.4 Add `documentDiagnostics config wf uri : Async<Diagnostic[] option>`: `.cs` or
+  `.cshtml` via `workspaceFolderDocumentSemanticModel`, analyzers if enabled,
+  `isUserDiagnostic`.
+- 2.5 `Diagnostic.handle` calls `documentDiagnostics`.
+- 2.6 The push job calls `documentDiagnostics`; its Razor branch goes (and with it 0.2).
+  Visible change: push clients get the same `.cshtml` diagnostics as pull, analyzers included.
+- 2.7 Move the per-project part of the workspace sweep there as `projectDiagnosticsByUri`.
+- Tests: push and pull return the same diagnostics for a `.cshtml`; generated and `obj/`
+  diagnostics are left out of document pull too.
 
-- `documentDiagnostics config wf uri : Async<Diagnostic[] option>`;
-- `projectDiagnosticsByUri config wf project` (the per-project part of workspace pull);
-- `isUserDiagnostic`: generated files, `obj/`, no location, `.cshtml` `#line` rule;
-- `projectResultId`.
+### 3. Actor owns push
 
-`Diagnostic.handle` and push both call `documentDiagnostics`; push loses its Razor branch.
-Visible change: push clients get analyzer diagnostics on `.cshtml`.
-
-### 3. `DiagnosticsActor` takes over push
-
-A `MailboxProcessor` owning the push backlog. In: `WorkspaceChanged folders` (from the
-server loop, via the step 1 hook) and `ConfigChanged`. Out: `publishDiagnostics`, open
-documents most recently touched first. Removes the three push events from `ServerStateLoop`
-and the per-folder flag.
+- 3.1 New `Runtime/DiagnosticsActor.fs`: a `MailboxProcessor` holding the backlog, the
+  current job and its cancellation source.
+- 3.2 In: `WorkspaceChanged folders`, posted from step 1's hook, carrying open documents
+  (uri, version, touched); `ConfigChanged`.
+- 3.3 Out: `publishDiagnostics`, most recently touched document first; a document that changes
+  again goes back to the front, and its running job is cancelled.
+- 3.4 Jobs report back as messages (`JobDone`); the actor never computes in its own loop.
+- 3.5 Remove from `ServerStateLoop`: the three push events, `PushDiagnosticsState`, the
+  timer's push duty; from `LspWorkspaceFolder`: `PushDiagnosticsBacklogUpdatePending`.
+- 3.6 Keep `client.GetState().PushDiagnostics` working for tests; show the actor's state in
+  `$/csharp/debugInfo`.
+- Tests: existing push tests stay green; a burst of edits publishes once for the last version.
 
 ### 4. Pulls go through the actor
 
-- `DocumentPull (uri, snapshot, reply)` and `WorkspacePoll (knownIds, snapshot, stream, reply)`.
-  Requests send their own snapshot, so ordering after a `didChange` stays what the request
-  scheduler guarantees today.
-- A held poll is a parked reply, released by `WorkspaceChanged`.
-- A cache per project version / document shared by push, document pull and workspace pull.
-- The actor never compiles in its own loop: it starts jobs and receives results as messages,
-  in two lanes: interactive (document pull, push for the active document) and background
-  (workspace sweep, one project at a time as now). Work on a superseded solution is dropped.
-- `Cancel requestId` drops a parked reply or job; reload and shutdown answer everything.
+- 4.1 `DocumentPull (uri, snapshot, reply)`: the request sends its own snapshot, so ordering
+  after a `didChange` stays what the request scheduler guarantees.
+- 4.2 `WorkspacePoll (knownIds, snapshot, stream, reply)`: the sweep runs as a job, streaming
+  reports through `stream`.
+- 4.3 A held poll becomes a parked reply, released by `WorkspaceChanged`; drop step 1's
+  awaiters if nothing else uses them.
+- 4.4 Two job lanes: interactive (document pull, push for the active document) and
+  background (workspace sweep, one project at a time). Interactive jobs never wait behind
+  the sweep.
+- 4.5 Drop work on a superseded solution.
+- 4.6 `Cancel requestId` drops a parked reply or a job; reload and shutdown answer everything.
+- 4.7 Cache the last result per document and per project version, shared by push, document
+  pull and workspace pull.
+- Tests: a pull after `didChange` sees the change; cancelling a held poll answers it; a
+  document pull is answered while a background sweep runs.
 
 ### 5. Content-based resultIds
 
-With the last diagnostics per file cached, answer `unchanged` when a dependent project
-recompiles to the same diagnostics, instead of keying resultIds on the project's dependent
-version only.
-
-## Tests
-
-- Step 1: the held-poll tests stay green; a held poll is answered within ~100 ms of a
-  `didChange`, and on shutdown.
-- Step 2: existing push tests (`testPushDiagnosticsWork`, Razor push tests in
-  `DocumentSyncTests.fs`) and pull tests stay green; push and pull return the same
-  diagnostics for a `.cshtml`.
-- Steps 3–4: actor tests for ordering (pull after `didChange` sees it), cancellation, and
-  that a document pull is answered while a background sweep runs.
-- Step 5: after an edit that leaves a dependent project's diagnostics unchanged, the next
-  poll reports its files `unchanged`.
+- 5.1 Keep each file's last reported diagnostics in the step 4.7 cache.
+- 5.2 Derive the resultId from those diagnostics instead of the project's dependent version
+  alone.
+- 5.3 Report `unchanged` when a dependent project recompiles to the same diagnostics.
+- Tests: an edit that leaves a dependent project's diagnostics unchanged makes the next poll
+  report its files `unchanged`.

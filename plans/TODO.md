@@ -50,9 +50,16 @@ only once the solution changes, and stream only changed reports.
 
 ## Diagnostics actor
 
-See `plans/diagnostics-actor.md`: wake held `workspace/diagnostic` polls from the server loop,
-share one per-document computation between push and pull, then move push and pulls into a
-diagnostics actor with a shared cache and content-based resultIds.
+See `plans/diagnostics-actor.md`: fix push stalling for good after a failed job, wake held
+`workspace/diagnostic` polls from the server loop, share one per-document computation between
+push and pull, then move push and pulls into a diagnostics actor with content-based resultIds.
+
+---
+
+## Document versions and open-document ownership
+
+See `plans/document-versions.md`: watched-file events and reloads overwrite open buffers with
+disk content, and URI mismatches send edits with no version.
 
 ---
 
