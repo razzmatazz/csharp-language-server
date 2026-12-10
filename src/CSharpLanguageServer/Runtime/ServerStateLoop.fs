@@ -3,6 +3,7 @@ module CSharpLanguageServer.Runtime.ServerStateLoop
 open System
 open System.Globalization
 open System.Threading
+open System.Threading.Tasks
 
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol
@@ -41,6 +42,7 @@ type ServerEvent =
         System.Threading.CancellationTokenSource option *
         AsyncReplyChannel<RequestContext>
     | LoadWorkspaceFolder of DocumentUri * AsyncReplyChannel<LspWorkspaceFolder option>
+    | AwaitWorkspaceChange of LspWorkspaceSnapshot * TaskCompletionSource
     | GetWorkspaceFolderNameUriList of AsyncReplyChannel<(string * string) list>
     | GetDebugInfo of AsyncReplyChannel<DebugInfo option>
     | LeaveRequestContext of int64 * LspWorkspaceUpdate
@@ -93,6 +95,15 @@ let makeRequestContext (state: ServerState) (inbox: MailboxProcessor<ServerEvent
     let getWorkspaceFolderList () =
         inbox.PostAndAsyncReply(fun rc -> GetWorkspaceFolderNameUriList rc)
 
+    // not PostAndAsyncReply: its wait can't be cancelled, and a held poll must be
+    let awaitWorkspaceChange snapshot = async {
+        let tcs = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        inbox.Post(AwaitWorkspaceChange(snapshot, tcs))
+        let! ct = Async.CancellationToken
+        do! tcs.Task.WaitAsync(ct) |> Async.AwaitTask
+    }
+
     let lspClient =
         match state.LspClient with
         | Some c -> c
@@ -108,6 +119,7 @@ let makeRequestContext (state: ServerState) (inbox: MailboxProcessor<ServerEvent
         state.Config,
         getWorkspaceFolderList,
         loadWorkspaceFolder,
+        awaitWorkspaceChange,
         state.ClientCapabilities,
         state.ShutdownReceived
     )
@@ -184,6 +196,15 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
                     ReadyAwaiters = newAwaiters }
 
             return { state with Workspace = newWorkspace }
+
+    | AwaitWorkspaceChange(snapshot, tcs) ->
+        // released by serverEventLoop once the workspace no longer matches the snapshot,
+        // which may be right after this event
+        let newWorkspace =
+            { state.Workspace with
+                ChangeAwaiters = (snapshot, tcs) :: state.Workspace.ChangeAwaiters }
+
+        return { state with Workspace = newWorkspace }
 
     | GetWorkspaceFolderNameUriList replyChannel ->
         let wfNameUriList = state.Workspace.Folders |> List.map (fun wf -> wf.Name, wf.Uri)
@@ -611,6 +632,13 @@ let serverEventLoop initialState (inbox: MailboxProcessor<ServerEvent>) =
 
         try
             let! newState = msg |> processServerEvent state inbox.Post inbox
+
+            // checked after every event, so whichever event changes the workspace releases
+            // the held workspace/diagnostic polls waiting on it
+            let newState =
+                { newState with
+                    Workspace = workspaceChangeAwaitersProcessed newState.Workspace }
+
             return! loop newState
         with ex ->
             logger.LogError(ex, "serverEventLoop: crashed with {exception}", string ex)

@@ -60,20 +60,24 @@ substep is written with it.
 - 0.7 **Done.** Fix `docs/codebase-architecture.md`: `concurrentAnalysis = true`, the
   `AnalyzerDiagnosticsCache`, no `ct` argument (fixes 7).
 
-### 1. Event-driven wake-up for held polls
+### 1. Event-driven wake-up for held polls — done
 
-- 1.1 Add `LspWorkspace.ChangeAwaiters: (WorkspaceSnapshot * AsyncReplyChannel<unit>) list`,
-  a snapshot being each folder's uri and `Solution` instance.
-- 1.2 Add `AwaitWorkspaceChange(snapshot, rc)` to `ServerEvent`: reply at once if the
-  workspace already differs, otherwise park it.
-- 1.3 Add a pure `workspaceChangeAwaitersProcessed` (`Lsp/Workspace.fs`) that replies to
-  awaiters whose snapshot is stale; call it wherever the loop changes the workspace, next to
-  the `ProcessSolutionAwaiters` posts.
-- 1.4 Reply to all awaiters on shutdown and teardown. A cancelled request's channel stays
-  parked until the next change, which is harmless.
-- 1.5 Add `RequestContext.AwaitWorkspaceChange folders`; `waitForWorkspaceChange` becomes a call
-  to it, and its 500 ms loop goes.
-- Tests: a held poll is answered within ~100 ms of a `didChange`, and on shutdown.
+- 1.1 **Done.** `LspWorkspace.ChangeAwaiters: (LspWorkspaceSnapshot * TaskCompletionSource) list`,
+  a snapshot being each folder's uri and `Solution` instance. A `TaskCompletionSource`, not an
+  `AsyncReplyChannel`: waiting on `PostAndAsyncReply` can't be cancelled, and a held poll must be.
+- 1.2 **Done.** `AwaitWorkspaceChange(snapshot, tcs)` in `ServerEvent` parks the awaiter.
+- 1.3 **Done.** `workspaceChangeAwaitersProcessed` (`Lsp/Workspace.fs`) releases awaiters whose
+  snapshot is stale. Called once after every event in `serverEventLoop` instead of at each place
+  that changes the workspace, so none can be missed; this also releases an awaiter that is
+  already stale when it arrives.
+  `workspaceSnapshotIsCurrent current snapshot` compares two snapshots, so the actor (step 3)
+  can reuse it with the snapshots it is sent.
+- 1.4 **Done.** Teardown releases all awaiters. A cancelled request's awaiter stays parked
+  until the next change, which is harmless.
+- 1.5 **Done.** `RequestContext.AwaitWorkspaceChange folders` replaces `waitForWorkspaceChange`
+  and its 500 ms loop.
+- No new tests: the existing held-poll tests cover holding, release on change and
+  cancellation; a latency assertion would be timing-dependent.
 
 ### 2. One per-document computation
 
