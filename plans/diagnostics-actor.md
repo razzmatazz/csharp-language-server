@@ -36,6 +36,9 @@ filters, and runs no analyzers on `.cshtml`.
    doesn't mention the cache.
 8. **Any exception in the server loop stops the server.** `serverEventLoop` re-raises, so one
    failing event handler takes everything down. Not diagnostics-specific.
+9. **Push misses most solution changes.** Only doc open/close/touch trigger a push, so open
+   documents keep stale diagnostics after a disk change, a generator rerun on save, or an
+   `analyzersEnabled` toggle, until the next edit. Fixed by step 3.
 
 ## Steps
 
@@ -107,21 +110,37 @@ substep is written with it.
 
 ### 3. Actor owns push
 
-- 3.1 New `Runtime/DiagnosticsActor.fs`: a `MailboxProcessor` holding the backlog, the
-  current job and its cancellation source.
-- 3.2 In: `WorkspaceChanged folders`, posted from step 1's hook, carrying open documents
-  (uri, version, touched); `ConfigChanged`.
-- 3.3 Out: `publishDiagnostics`, most recently touched document first; a document that changes
-  again goes back to the front, and its running job is cancelled.
-- 3.4 Jobs report back as messages (`JobDone`); the actor never computes in its own loop.
-- 3.5 Remove from `ServerStateLoop`: the three push events, `PushDiagnosticsState`, the
-  timer's push duty; from `LspWorkspaceFolder`: `PushDiagnosticsBacklogUpdatePending`.
-- 3.6 Keep `client.GetState().PushDiagnostics` working for tests; show the actor's state in
-  `$/csharp/debugInfo`.
-- Tests: existing push tests stay green; a burst of edits publishes once for the last version.
+Push is spread over `ServerState` (`PushDiagnosticsState`), a per-folder flag
+(`PushDiagnosticsBacklogUpdatePending`, set by doc open/close/touch), three server events, the
+250 ms timer and the backlog rebuild after every request. Because only open/close/touch set the
+flag, open documents are not re-pushed when a file changes on disk, source generators rerun on
+save, or `analyzersEnabled` is toggled (problem 9).
+
+- 3.1 `Runtime/PushDiagnostics.fs` becomes a `MailboxProcessor` owning the backlog, the current
+  job (uri, version, cancellation), config, client capabilities and the LSP client. It keeps its
+  name while it only does push; step 4 renames it `Runtime/DiagnosticsLoop.fs` (alongside
+  `ServerStateLoop.fs`) when pulls move in.
+- 3.2 In: `WorkspaceChanged folders` (the immutable folder records, with `OpenDocs` and
+  `Solution`), `ConfigChanged`, `ClientCapabilitiesChanged`, `ClientChanged` (the LSP client, or
+  none after shutdown), `JobDone`, `GetDebugInfo`.
+- 3.3 One hook: step 1's per-event check in `serverEventLoop` posts `WorkspaceChanged` when
+  `Workspace.Folders` is a different object than before the event. No flag to set elsewhere.
+- 3.4 Re-push rule: a folder whose `Solution` changed (edit, disk change, generator rerun,
+  reload) queues all its open documents, most recently touched first; a config change queues
+  all. The running job is cancelled only if its own document's version changed or it closed.
+- 3.5 No timer: the next job starts when the previous one reports `JobDone`, or on a change while
+  idle. Jobs compute off the actor's loop, as now.
+- 3.6 The server loop starts the actor on `ServerStarted`, keeps it in `ServerState`, stops it on
+  shutdown; `$/csharp/debugInfo` shows its backlog length and current job.
+- 3.7 Remove: `PushDiagnosticsState`, the three push events, the timer's push call, and the flag
+  (`WorkspaceFolder.fs`, `Workspace.fs`, `DebugInfo.fs`).
+- Tests: existing push tests stay green (`testPushDiagnosticsWork`, analyzer and Razor push).
+  New, failing today: toggling `analyzersEnabled` re-pushes an open document with analyzer
+  diagnostics without an edit; a watched-file change to another file re-pushes an open document.
 
 ### 4. Pulls go through the actor
 
+- 4.0 Rename `Runtime/PushDiagnostics.fs` to `Runtime/DiagnosticsLoop.fs`.
 - 4.1 `DocumentPull (uri, snapshot, reply)`: the request sends its own snapshot, so ordering
   after a `didChange` stays what the request scheduler guarantees.
 - 4.2 `WorkspacePoll (knownIds, snapshot, stream, reply)`: the sweep runs as a job, streaming
