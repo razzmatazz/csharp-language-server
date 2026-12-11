@@ -40,14 +40,14 @@ csharp-language-server/
 │   │
 │   ├── Runtime/                     # ── Request scheduling & server state ──
 │   │   ├── RequestScheduling.fs     # RequestContext, RequestMode, RequestQueue + concurrent request scheduling (ReadOnly/ReadWrite/ReadOnlyBg)
-│   │   ├── PushDiagnostics.fs       # Push-diagnostics state machine (PushDiagnosticsState + handlers)
+│   │   ├── DiagnosticsLoop.fs       # Push diagnostics loop (MailboxProcessor)
 │   │   └── ServerStateLoop.fs       # Main state machine + ServerEvent DU (MailboxProcessor<ServerEvent>)
 │   │
 │   ├── Roslyn/                      # ── Roslyn/Microsoft.CodeAnalysis integration ──
 │   │   ├── Conversions.fs           # LSP ↔ Roslyn type conversions
 │   │   ├── Document.fs              # Roslyn Document helpers
 │   │   ├── Solution.fs              # Solution loading/management
-│   │   ├── Analyzers.fs             # Shared helpers: compiler + analyzer diagnostics via CompilationWithAnalyzers
+│   │   ├── Diagnostics.fs           # Diagnostics computation shared by push and pull, incl. analyzers
 │   │   ├── Symbol.fs                # Symbol resolution
 │   │   └── WorkspaceServices.fs     # Custom workspace services
 │   │
@@ -174,112 +174,64 @@ solution-ready awaiters). Processes events including:
 
 ### 3.7 Diagnostics Pipeline
 
-#### Push Diagnostics (`Runtime/PushDiagnostics.fs`)
+Diagnostics reach the client in one of two ways. A client that advertises
+`TextDocument.Diagnostic` pulls them; otherwise the server pushes them. Pull requests are
+answered either way.
 
-Encapsulates the background push-diagnostics pipeline, which pro-actively publishes `textDocument/publishDiagnostics`
-notifications to clients that do not support pull diagnostics.
+#### Push (`Runtime/DiagnosticsLoop.fs`)
 
-**Push vs Pull selection:** Push diagnostics are enabled only when the client does **not**
-advertise `TextDocument.Diagnostic` capability. When the client sets
-`TextDocument.Diagnostic = Some { ... }`, push is disabled and the client is expected to
-use `textDocument/diagnostic` (pull) instead. The server always responds to pull requests
-regardless of whether the client advertised the capability.
+A `MailboxProcessor` of its own, started by the server loop when the client connects. It keeps
+a queue of open documents, most recently touched first, worked by one background job at a time:
 
-**State:** `PushDiagnosticsState` holds a `DocumentBacklog` (URIs of open documents sorted
-by most-recently-touched) and `CurrentDocTask` (at most one in-flight resolution).
-`pushDiagnosticsBacklogUpdate` rebuilds the backlog from all open documents across workspace
-folders. `processPendingPushDiagnostics` pops the next URI, resolves diagnostics via
-`doc.GetSemanticModelAsync()` → `Analyzers.getDocumentDiagnosticsWithAnalyzers`, and posts the result.
+- After every server event, `serverEventLoop` sends it `InputsChanged` (workspace, config,
+  client capabilities, client) if any of them changed. A folder whose solution or open
+  documents changed — an edit, a file changed on disk, a generator rerun, a reload — queues
+  all its open documents; a config change queues all. A running job whose own document
+  changed or closed is cancelled.
+- The next job starts as soon as the previous one reports back. It computes the diagnostics
+  (`.cs`, or a `.cshtml` via the Razor generator's output) off the loop, and they are
+  published with the document version they were computed for.
+- A job always reports back exactly once, even if it throws or is cancelled: that report is
+  what frees the queue for the next document.
 
-**Internal flow of `processPendingPushDiagnostics`:**
+Tests read the pushed diagnostics, with their versions, via `client.GetState().PushDiagnostics`.
 
-1. Checks `CurrentDocTask` — if one is already in flight, returns immediately.
-2. Pops the next URI from `DocumentBacklog`.
-3. Looks up the workspace folder via `workspaceFolder docUri` and the document via
-   `workspaceFolderDocument AnyDocument docUri`.
-4. Two code paths:
-   - **Normal `.cs` documents:** Obtains `doc: Microsoft.CodeAnalysis.Document` from the
-     workspace. The containing `Project` is accessible via `doc.Project`. Runs in an
-     `async { }` CE via `Async.StartChild`. Obtains `CancellationToken` via
-     `let! ct = Async.CancellationToken`. When `config.analyzersEnabled = true`, calls
-     `Analyzers.getDocumentDiagnosticsWithAnalyzers doc.Project semanticModel`; otherwise
-     falls back to `semanticModel.GetDiagnostics(ct)`.
-   - **Razor `.cshtml` documents:** Falls through when `docForUri = None`, uses
-     `solutionGetRazorDocumentForPath` to get the compilation and syntax tree, then calls
-     `compilation.GetSemanticModel cshtmlTree` directly. Uses compiler diagnostics only
-     (no analyzer support for Razor files yet).
-5. Results are mapped via `Diagnostic.fromRoslynDiagnostic` and posted.
+#### Pull (`Handlers/Diagnostic.fs`)
 
-**Test access:** Push diagnostics are observable via `client.GetState().PushDiagnostics`,
-which returns `Map<string, int option * Diagnostic[]>` keyed by document URI (the
-`int option` is the document version).
+- **`textDocument/diagnostic`**: one document's diagnostics. For a `.cshtml`, only those that
+  map back to the file itself. The response carries a resultId so VS Code can send it back on
+  its next workspace poll.
+- **`workspace/diagnostic`**: all projects, **one at a time** on purpose: compiling and
+  analyzing many projects at once starved interactive requests
+  (`plans/interactive-request-latency-vs-analyzers.md`). One project failing doesn't stop
+  the sweep.
+  - The resultId is the project's dependent version plus `analyzersEnabled`. When the client
+    already holds it for every file in the project, the project is reported `unchanged`.
+  - Otherwise each file gets a full report. Clean files the client knew about get an empty
+    one. Generated code, `obj/`, and diagnostics with no location are left out. A file in
+    several projects is reported by the first one only.
+  - Reports are either streamed via `$/progress` or returned together.
+  - A poll that sends `previousResultIds` is held open until the solution changes, like Roslyn
+    does, so the client doesn't re-poll every 2 s. `debug.holdWorkspaceDiagnosticPolls = false`
+    turns this off.
 
-#### Pull Diagnostics (`Handlers/Diagnostic.fs`)
+#### Computation (`Roslyn/Diagnostics.fs`)
 
-Handles `textDocument/diagnostic` (per-document) and `workspace/diagnostic` (all projects).
-Both paths include **compiler and analyzer diagnostics** via `Roslyn/Analyzers.fs`.
+Push and pull share one implementation: `diagnosticsForDocument` (push, document pull) and
+`diagnosticsForProjectByUri` (workspace sweep), plus `diagnosticsProjectResultId`. They take
+Roslyn values, not workspace folders. When `analyzersEnabled`, they get analyzer diagnostics
+through `diagnosticsForDocumentWithAnalyzers` / `diagnosticsForCompilationWithAnalyzers`,
+which fall back to compiler diagnostics for projects without analyzers.
 
-**Document pull (`handle`):** Receives `DocumentDiagnosticParams`, resolves the workspace
-folder and semantic model via `workspaceFolderDocumentSemanticModel`. Also looks up the
-document via `workspaceFolderDocument` to obtain `doc.Project` (needed for analyzer
-references). Filters through `diagnosticIsToBeListed` (suppresses `CS8019` on `.cshtml`).
-When `config.analyzersEnabled = true`, calls
-`Analyzers.getDocumentDiagnosticsWithAnalyzers project semanticModel`; otherwise falls
-back to `semanticModel.GetDiagnostics(ct)`.
-
-**Workspace pull (`getWorkspaceDiagnosticReports`):** Takes `config`, a `knownResultIds`
-map (for unchanged-report optimization), and the list of workspace folders. Processes
-projects **strictly sequentially** — one project at a time, across all workspace
-folders — via a plain nested `for` loop over `asyncSeq { yield! ... }`; there is no
-`Async.Start` fan-out. This is deliberate: both compilation construction
-(`GetCompilationAsync`/`GetSourceGeneratedDocumentsAsync`) and the analyzer pass are
-CPU-bound, and running them concurrently across many projects previously starved
-interactive requests (completion, hover, …) sharing the same `ThreadPool` — see
-`plans/interactive-request-latency-vs-analyzers.md` for the full history. A single
-project's failure is caught with `try/with` around its `AsyncSeq` so it doesn't abort
-the rest of the sweep. For each project (`generateProjectDiagnosticReports`):
-- Builds `resultId = "{project.Version}/{analyzersEnabled}"` so toggling `analyzersEnabled`
-  invalidates any cached "unchanged" result the client holds
-- Checks if the client already holds results for this `resultId` → emits `Unchanged`
-- Otherwise calls `project.GetCompilationAsync(ct)`; when `config.analyzersEnabled = true`
-  uses `Analyzers.getCompilationDiagnosticsWithAnalyzers project compilation`, otherwise
-  `compilation.GetDiagnostics()`; groups diagnostics by document URI and yields `Full`
-  reports directly from the `asyncSeq`
-
-The `handleWorkspaceDiagnostic` function supports two modes based on `PartialResultToken`:
-- `None` → collects all reports into a single `WorkspaceDiagnosticReport`
-- `Some token` → streams each report via `$/progress` notifications, returns empty report
-
-#### Analyzer Helpers (`Roslyn/Analyzers.fs`)
-
-Two functions used by all three diagnostic code paths:
-
-**`getDocumentDiagnosticsWithAnalyzers project semanticModel ct`**
-- Falls back to `semanticModel.GetDiagnostics(ct)` when `project.AnalyzerReferences` is empty.
-- Otherwise wraps in `CompilationWithAnalyzers` using `project.AnalyzerOptions` (which
-  `MSBuildWorkspace` populates with the `AnalyzerConfigOptionsProvider` derived from
-  `.editorconfig` files), calls `GetAllDiagnosticsAsync`, and filters to the document's
-  file path. Uses `GetAllDiagnosticsAsync` rather than `GetAnalyzerSemanticDiagnosticsAsync`
-  because the span-based filter in the latter misses some IDE diagnostics (e.g. IDE0040).
-
-**`getCompilationDiagnosticsWithAnalyzers project compilation ct`**
-- Falls back to `compilation.GetDiagnostics(ct)` when no analyzers are present.
-- Otherwise calls `compilation.WithAnalyzers(analyzers, analysisOptions)` →
-  `GetAllDiagnosticsAsync(ct)`.
-
-**`concurrentAnalysis: false`:** Both functions pass a `CompilationWithAnalyzersOptions`
-with `concurrentAnalysis = false`, matching the precedent set by Roslyn's own IDE layer
-(`DiagnosticIncrementalAnalyzer.CompilationManager`) and OmniSharp. This prevents a
-*single* project's analyzer pass from internally fanning out across every core via
-Roslyn's `AnalyzerDriver`, bounding all analyzer-driven diagnostic computation (push,
-pull-per-document, pull-workspace) to one core system-wide by construction, on top of
-the sequential per-project processing in `getWorkspaceDiagnosticReports` above.
-
-**Key design point:** `project.AnalyzerOptions` is the `AnalyzerOptions` instance that
-`MSBuildWorkspace` builds from the project's `<Analyzer>` items and `.editorconfig` files.
-It already carries the `AnalyzerConfigOptionsProvider` that makes `.editorconfig`
-severity rules (e.g. `dotnet_diagnostic.IDE0051.severity = warning`) visible to
-analyzers — no manual `.editorconfig` discovery is needed.
+- **One analysis per project and solution snapshot**, shared by push and both pulls
+  (`AnalyzerDiagnosticsCache`, `wf.AnalyzerDiagnostics`). An edit makes a new snapshot and so
+  a new analysis. A caller's cancellation only stops its own wait, not the shared run.
+- A document's diagnostics are the project's, filtered to its file. `GetAnalyzerSemanticDiagnosticsAsync`
+  is avoided because its span filter misses some IDE diagnostics (e.g. IDE0040).
+- `concurrentAnalysis = true`: one project's analysis may use several cores. CPU use is
+  bounded instead by the one-project-at-a-time sweep and the shared run.
+- `.editorconfig` severities need no extra work: `project.AnalyzerOptions` from
+  `MSBuildWorkspace` already carries them.
 
 ## 4. Handler Module Pattern
 

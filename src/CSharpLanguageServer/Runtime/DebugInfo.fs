@@ -19,8 +19,7 @@ type DebugWorkspaceFolderInfo =
       name: string
       solutionState: string
       solutionPathOverride: string option
-      generation: string
-      pushDiagnosticsBacklogUpdatePending: bool }
+      generation: string }
 
 type DebugWorkspaceInfo =
     { phase: string
@@ -51,10 +50,15 @@ type DebugRpcStats =
       timerArmed: bool
       recentlyTimedOutCallCount: int }
 
+type DebugPushDiagnosticsInfo =
+    { backlogLength: int
+      currentDocument: string option }
+
 type DebugInfo =
     { config: CSharpConfiguration
       workspace: DebugWorkspaceInfo
       requestQueue: DebugRequestQueueInfo
+      pushDiagnostics: DebugPushDiagnosticsInfo option
       jsonRpc: DebugRpcStats option }
 
 // Assembly
@@ -64,8 +68,7 @@ let private toDebugWorkspaceFolderInfo (wf: LspWorkspaceFolder) : DebugWorkspace
       name = wf.Name
       solutionState = sprintf "%A" wf.Solution
       solutionPathOverride = wf.SolutionPathOverride
-      generation = string wf.Generation
-      pushDiagnosticsBacklogUpdatePending = wf.PushDiagnosticsBacklogUpdatePending }
+      generation = string wf.Generation }
 
 let private toDebugRequestInfo (ordinal: int64) (r: RequestInfo) : DebugRequestInfo =
     { ordinal = ordinal
@@ -77,6 +80,7 @@ let assembleDebugInfo
     (config: CSharpConfiguration)
     (workspace: LspWorkspace)
     (requestQueue: RequestQueue)
+    (pushDiagnosticsInfo: DebugPushDiagnosticsInfo option)
     (jsonRpcInfo: JsonRpcStats option)
     : DebugInfo option =
 
@@ -123,6 +127,7 @@ let assembleDebugInfo
                             else
                                 0.0
                           maxDurationMs = m.MaxDuration.TotalMilliseconds }) }
+              pushDiagnostics = pushDiagnosticsInfo
               jsonRpc = debugJsonRpcInfo }
 
 // Formatting
@@ -163,16 +168,24 @@ let dumpDebugInfo (info: DebugInfo) : unit =
             let pathOverride = f.solutionPathOverride |> Option.defaultValue "(none)"
 
             logger.LogDebug(
-                "  {uri} [{name}]: {state} override={pathOverride} gen={generation} pdPending={pdPending}",
+                "  {uri} [{name}]: {state} override={pathOverride} gen={generation}",
                 f.uri,
                 f.name,
                 f.solutionState,
                 pathOverride,
-                f.generation,
-                f.pushDiagnosticsBacklogUpdatePending
+                f.generation
             )
 
     logger.LogDebug("---------------------------------")
+
+    match info.pushDiagnostics with
+    | Some pd ->
+        logger.LogDebug(
+            "------ Push diagnostics: backlog={backlog} current={current} ------",
+            pd.backlogLength,
+            pd.currentDocument |> Option.defaultValue "(none)"
+        )
+    | None -> ()
 
     if not (List.isEmpty info.requestQueue.requests) then
         logger.LogDebug("------ Current Requests ({mode}) ------", info.requestQueue.mode)

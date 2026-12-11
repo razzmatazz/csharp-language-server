@@ -2,6 +2,7 @@ module CSharpLanguageServer.Lsp.Workspace
 
 open System
 open System.IO
+open System.Threading.Tasks
 
 open Ionide.LanguageServerProtocol
 open Ionide.LanguageServerProtocol.Types
@@ -42,19 +43,24 @@ type LspWorkspacePhase =
     | Reconfiguring
     | ShuttingDown
 
+/// Each folder's uri and loaded solution instance, as a request saw them.
+type LspWorkspaceSnapshot = (string * Microsoft.CodeAnalysis.Solution option) list
+
 type LspWorkspace =
     { Folders: LspWorkspaceFolder list
       Phase: LspWorkspacePhase
       LoadingCts: System.Threading.CancellationTokenSource option
       ReloadPending: DateTime option
-      ReadyAwaiters: list<string * AsyncReplyChannel<LspWorkspaceFolder option>> }
+      ReadyAwaiters: list<string * AsyncReplyChannel<LspWorkspaceFolder option>>
+      ChangeAwaiters: list<LspWorkspaceSnapshot * TaskCompletionSource> }
 
     static member Empty =
         { Folders = []
           Phase = LspWorkspacePhase.Uninitialized
           LoadingCts = None
           ReloadPending = None
-          ReadyAwaiters = [] }
+          ReadyAwaiters = []
+          ChangeAwaiters = [] }
 
 type LspWorkspaceUpdate =
     { ClientInitializeEmitted: bool
@@ -180,24 +186,6 @@ let workspaceFolderUpdated (updatedWf: LspWorkspaceFolder) (workspace: LspWorksp
     { workspace with
         Folders = updatedFolders }
 
-let workspacePDBacklogUpdatePendingReset (ws: LspWorkspace) : LspWorkspace * bool =
-    let havePDBacklogUpdatePending =
-        ws.Folders |> Seq.tryFind _.PushDiagnosticsBacklogUpdatePending |> Option.isSome
-
-    let newWS =
-        match havePDBacklogUpdatePending with
-        | false -> ws
-        | true ->
-            let newWSFolders =
-                ws.Folders
-                |> List.map (fun wf ->
-                    { wf with
-                        PushDiagnosticsBacklogUpdatePending = false })
-
-            { ws with Folders = newWSFolders }
-
-    newWS, havePDBacklogUpdatePending
-
 type WorkspaceFolderSolutionLoadResult = (string * Guid * LspWorkspaceFolderSolution) list
 
 /// For every workspace folder whose solution is still `Uninitialized`, kick off an async
@@ -268,6 +256,44 @@ let workspaceReadyAwaitersProcessed (workspace: LspWorkspace) : LspWorkspace =
     { workspace with
         ReadyAwaiters = awaitersToKeep }
 
+let workspaceSnapshotOf (folders: LspWorkspaceFolder list) : LspWorkspaceSnapshot =
+    folders |> List.map (fun wf -> wf.Uri, workspaceFolderLoadedSolution wf)
+
+/// A snapshot is current while each of its folders still has the same solution instance in
+/// `current` and no other folder there has a loaded one (a folder that failed to load is left
+/// out of a request's list).
+let workspaceSnapshotIsCurrent (current: LspWorkspaceSnapshot) (snapshot: LspWorkspaceSnapshot) =
+    let current = current |> Map.ofList
+    let snapshotUris = snapshot |> List.map fst |> Set.ofList
+
+    let hasSameSolution (uri, solution) =
+        match current |> Map.tryFind uri, solution with
+        | Some(Some currentSolution), Some solution -> obj.ReferenceEquals(currentSolution, solution)
+        | Some None, None -> true
+        | _ -> false
+
+    let isOtherLoadedFolder uri (solution: Microsoft.CodeAnalysis.Solution option) =
+        not (snapshotUris.Contains uri) && solution.IsSome
+
+    List.forall hasSameSolution snapshot
+    && not (Map.exists isOtherLoadedFolder current)
+
+/// Release change awaiters whose snapshot is no longer current.
+let workspaceChangeAwaitersProcessed (workspace: LspWorkspace) : LspWorkspace =
+    match workspace.ChangeAwaiters with
+    | [] -> workspace
+    | awaiters ->
+        let current = workspaceSnapshotOf workspace.Folders
+
+        let waiting, changed =
+            awaiters |> List.partition (fst >> workspaceSnapshotIsCurrent current)
+
+        for _, tcs in changed do
+            tcs.TrySetResult() |> ignore
+
+        { workspace with
+            ChangeAwaiters = waiting }
+
 /// Apply a batch of folder-solution results to the workspace: patch each folder's Solution
 /// (discarding stale generations), and advance Phase to Ready.
 let workspaceSolutionLoadCompleted
@@ -299,6 +325,9 @@ let workspaceTeardown (workspace: LspWorkspace) : LspWorkspace =
     for _, rc in workspace.ReadyAwaiters do
         rc.Reply(None)
 
+    for _, tcs in workspace.ChangeAwaiters do
+        tcs.TrySetResult() |> ignore
+
     match workspace.LoadingCts with
     | Some cts ->
         cts.Cancel()
@@ -309,4 +338,5 @@ let workspaceTeardown (workspace: LspWorkspace) : LspWorkspace =
         Phase = LspWorkspacePhase.ShuttingDown
         Folders = tornDownFolders
         LoadingCts = None
-        ReloadPending = None }
+        ReloadPending = None
+        ChangeAwaiters = [] }

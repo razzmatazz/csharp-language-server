@@ -56,6 +56,7 @@ type RequestContext
         config: CSharpConfiguration,
         getWorkspaceFolderList: unit -> Async<(string * string) list>,
         loadWorkspaceFolder: DocumentUri -> Async<LspWorkspaceFolder option>,
+        awaitWorkspaceChange: LspWorkspaceSnapshot -> Async<unit>,
         clientCapabilities: ClientCapabilities,
         shutdownReceived: bool
     ) =
@@ -76,6 +77,11 @@ type RequestContext
 
         return folders |> Array.choose id |> Array.toList
     }
+
+    /// Wait until any folder's solution differs from the one in `folders` (an edit, a file
+    /// change, a reload) or another folder loads; cancellation ends the wait.
+    member _.AwaitWorkspaceChange(folders: LspWorkspaceFolder list) =
+        awaitWorkspaceChange (workspaceSnapshotOf folders)
 
     member _.LoadWorkspaceFolder(uri) = async {
         let! wf = loadWorkspaceFolder uri

@@ -70,7 +70,7 @@ let testPushDiagnosticsWork () =
     Assert.That(diag0.IsSome, Is.True)
 
     let version0, diagnosticList0 = diag0.Value
-    Assert.That(version0, Is.EqualTo(None))
+    Assert.That(version0, Is.EqualTo(Some 1))
     Assert.That(diagnosticList0.Length, Is.EqualTo(3))
 
     let diagnostic0 = diagnosticList0.[0]
@@ -108,9 +108,73 @@ let testPushDiagnosticsWork () =
     let state = client.GetState()
     let version1, diagnosticList1 = state.PushDiagnostics |> Map.find classFile.Uri
 
-    Assert.That(version1, Is.EqualTo(None))
+    Assert.That(version1, Is.EqualTo(Some 2))
 
     Assert.That(diagnosticList1.Length, Is.EqualTo(0))
+
+[<Test>]
+let testPushDiagnosticsAreResentWhenAnotherFileChangesOnDisk () =
+    use client = activateFixture "testDiagnosticsWork"
+
+    // Class.cs is just "XXX": a parse error, a missing ';', and an unknown type XXX
+    use classFile = client.Open("Project/Class.cs")
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds(30.0))
+        (fun () ->
+            client.GetState().PushDiagnostics
+            |> Map.tryFind classFile.Uri
+            |> Option.exists (fun (_, diags) -> diags.Length = 3))
+        "Expected 3 push diagnostics for Project/Class.cs"
+
+    // define XXX in a new file on disk: Class.cs itself is unchanged, but its unknown-type
+    // error goes away, so it must be pushed again
+    let xxxFilePath = IO.Path.Combine(client.SolutionDir, "Project", "XXX.cs")
+    IO.File.WriteAllText(xxxFilePath, "class XXX {}")
+
+    let changes: DidChangeWatchedFilesParams =
+        { Changes =
+            [| { Uri = "Project/XXX.cs" |> fileUriForProjectDir client.SolutionDir
+                 Type = FileChangeType.Created } |] }
+
+    client.Notify("workspace/didChangeWatchedFiles", changes)
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds(30.0))
+        (fun () ->
+            client.GetState().PushDiagnostics
+            |> Map.tryFind classFile.Uri
+            |> Option.exists (fun (_, diags) -> diags.Length = 2))
+        "Expected Project/Class.cs to be pushed again without its unknown-type error"
+
+[<Test>]
+let testPushDiagnosticsAreResentWhenAnalyzersAreEnabled () =
+    use client = activateFixture "projectWithEditorConfigAnalyzers"
+
+    use classFile = client.Open("Project/Class.cs")
+
+    let pushedCodes () =
+        client.GetState().PushDiagnostics
+        |> Map.tryFind classFile.Uri
+        |> Option.map (fun (_, diags) -> diags |> Array.choose (fun d -> d.Code |> Option.map string) |> Set.ofArray)
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds(30.0))
+        (fun () -> (pushedCodes ()).IsSome)
+        "Expected push diagnostics for Project/Class.cs"
+
+    Assert.That(pushedCodes().Value, Does.Not.Contain("IDE0040"), "analyzers are off by default")
+
+    let configParams: DidChangeConfigurationParams =
+        { Settings = {| csharp = {| analyzersEnabled = true |} |} |> serialize }
+
+    client.Notify("workspace/didChangeConfiguration", configParams)
+
+    // no edit: the config change alone must re-push the open document
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds(30.0))
+        (fun () -> pushedCodes () |> Option.exists (Set.contains "IDE0040"))
+        "Expected Project/Class.cs to be pushed again with analyzer diagnostics"
 
 [<Test>]
 let testPullDiagnosticsWork () =

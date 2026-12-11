@@ -127,6 +127,7 @@ let private makeTestServerRequestContext (mode: RequestMode) =
         CSharpConfiguration.Default,
         (fun () -> async.Return []),
         (fun _uri -> async.Return None),
+        (fun _snapshot -> async.Return()),
         emptyClientCapabilities,
         false
     )
