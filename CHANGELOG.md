@@ -5,24 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### Changed
+### Added
 
-* Upgrade MSBuild packages to 18.13.1, ICSharpCode.Decompiler to 11.3 and other dependencies
-  - By @razzmatazz
-* New `csharp-ls server --stdio` and `csharp-ls diagnose` commands; running `csharp-ls` without a command still works but is deprecated and logs a warning
+* New `csharp-ls server --stdio` and `csharp-ls diagnose` commands
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/457
-* Faster file open, typing and find references in large solutions: opening or closing a document with unchanged text no longer forks the solution, source generators rerun when a document is saved instead of on every edit, and references and highlights cascade like Roslyn's own Find References
-  - By @chinwobble in https://github.com/razzmatazz/csharp-language-server/pull/455
 * A performance harness in `perf/` drives a build over stdio against a real solution and compares two builds (A/B)
   - By @chinwobble in https://github.com/razzmatazz/csharp-language-server/pull/455
-* Workspace diagnostics polls are held until the solution changes, instead of VS Code re-polling every 2 seconds
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
-* Workspace diagnostics no longer drop a whole project's report when it has a diagnostic with no location (e.g. CS5001)
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
-* `--rpclog` lines start with a timestamp and the milliseconds since the previous line
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
-* Workspace diagnostics no longer re-send Razor views and files shared by several projects on every poll, which slowed down other requests in VS Code
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/451
 * Highlights, references, go to definition on a declaration, call and type hierarchy work inside decompiled `csharp:/` documents, and their outline no longer shows an internal path
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/450
 * Go to definition into assemblies and source-generated code returns `csharp:/` documents by default for clients that support LSP 3.18 `workspace/textDocumentContent`
@@ -31,38 +19,64 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/449
 * Format several ranges in one request with LSP 3.18 `textDocument/rangesFormatting`, for clients that support it
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/448
-* Move refactorings, such as move type to file, have the `refactor.move` code action kind
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/447
-* Signature help highlights the parameter of the last argument instead of the first, and highlights none past the last parameter for clients that support it
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/446
-* Edits and workspace diagnostic reports for documents with no version send `"version": null`, as the protocol requires, instead of leaving it out
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/445
 * Decompiled and source-generated `csharp:/` documents can be fetched with LSP 3.18 `workspace/textDocumentContent`, for clients that support it
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/444
 * Expand and shrink selection by syntax (`textDocument/selectionRange`) in C# and `.cshtml` files
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/443
-* Fix go to definition on a namespace from a referenced assembly, such as `System` in `using System;`, failing with `NullReferenceException`
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/443
 * Go to implementation on a partial member reaches its source-generated implementing part, such as a `[GeneratedRegex]` method's
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/442
-* Completion lists values of the expected type, like enum members in an enum-typed tag helper attribute, first
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/441
 * HTML in Razor (`.cshtml`) files: completion and hover for elements, attributes and values, colouring, closing tags on `>`, linked editing and highlight of matching tags, and folding
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
-* Razor (`.cshtml`) support no longer works with .NET SDK 8, which is out of support
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
-* Completion no longer marks C# lists incomplete, so clients filter them as you type instead of asking the server again on every keystroke
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
-* .NET SDK 8 and 9 are out of support and no longer tested; they should keep working, but issues specific to them may not be fixed
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/439
 * Completion of Razor directives and keywords after `@` in `.cshtml` files, and hover on directives
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/438
 * Tag helpers in Razor (`.cshtml`) files: completion of tag helper elements and attributes, and hover, go to definition, type definition, implementation, references and document highlight on them, with .NET SDK 9 or later
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
-* Hover returns the range of the hovered token, so clients highlight the whole name
-  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
 * Semantic tokens for Razor (`.cshtml`) files: C#, directives, comments and tag helpers, with .NET SDK 9 or later
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
+
+### Changed
+
+* Upgrade MSBuild packages to 18.13.1, ICSharpCode.Decompiler to 11.3 and other dependencies
+  - By @razzmatazz
+* Faster file open, typing and find references in large solutions: opening or closing a document with unchanged text no longer forks the solution, source generators rerun when a document is saved instead of on every edit, and references and highlights cascade like Roslyn's own Find References
+  - By @chinwobble in https://github.com/razzmatazz/csharp-language-server/pull/455
+* Workspace diagnostics polls are held until the solution changes, instead of VS Code re-polling every 2 seconds
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
+* `--rpclog` lines start with a timestamp and the milliseconds since the previous line
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
+* Move refactorings, such as move type to file, have the `refactor.move` code action kind
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/447
+* Completion lists values of the expected type, like enum members in an enum-typed tag helper attribute, first
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/441
+* Completion no longer marks C# lists incomplete, so clients filter them as you type instead of asking the server again on every keystroke
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
+* Hover returns the range of the hovered token, so clients highlight the whole name
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
+
+### Deprecated
+
+* Running `csharp-ls` without a command; it still works but logs a warning
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/457
+
+### Removed
+
+* Razor (`.cshtml`) support no longer works with .NET SDK 8, which is out of support
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/440
+* .NET SDK 8 and 9 are out of support and no longer tested; they should keep working, but issues specific to them may not be fixed
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/439
+
+### Fixed
+
+* Workspace diagnostics no longer drop a whole project's report when it has a diagnostic with no location (e.g. CS5001)
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/453
+* Workspace diagnostics no longer re-send Razor views and files shared by several projects on every poll, which slowed down other requests in VS Code
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/451
+* Signature help highlights the parameter of the last argument instead of the first, and highlights none past the last parameter for clients that support it
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/446
+* Edits and workspace diagnostic reports for documents with no version send `"version": null`, as the protocol requires, instead of leaving it out
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/445
+* Fix go to definition on a namespace from a referenced assembly, such as `System` in `using System;`, failing with `NullReferenceException`
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/443
 * Fix Razor (`.cshtml`) files showing diagnostics from the generated C#'s own code, such as "Unnecessary using directive"
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/437
 * Fix completion in Razor Pages (`.cshtml` with `@page`) returning no items
