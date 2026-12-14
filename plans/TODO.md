@@ -51,8 +51,8 @@ only once the solution changes, and stream only changed reports.
 ## Diagnostics actor
 
 See `plans/diagnostics-actor.md`. Done: push fixes, held polls woken by events, one shared
-diagnostics computation, push in its own loop. Next: pulls through the same loop, then
-content-based resultIds.
+diagnostics computation, push in its own loop, pulls through the same loop. Next: a shared
+result cache and content-based resultIds.
 
 ---
 

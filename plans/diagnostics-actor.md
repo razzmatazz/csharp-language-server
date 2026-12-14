@@ -4,7 +4,8 @@
 
 Done: step 0 (except 0.6, moved to `document-versions.md` 3a, and the 0.8 follow-up), step 1
 (held polls released by events), step 2 (`Roslyn/Diagnostics.fs`), step 3 (push in its own
-loop, `Runtime/DiagnosticsLoop.fs`). Next: step 4, pulls through the same loop. Then step 5.
+loop, `Runtime/DiagnosticsLoop.fs`), step 4 (pulls through the same loop; its result cache
+moved to step 5). Next: step 5.
 
 ## Starting point
 
@@ -141,36 +142,48 @@ save, or `analyzersEnabled` is toggled (problem 9).
   New (failed before): `testPushDiagnosticsAreResentWhenAnalyzersAreEnabled` and
   `testPushDiagnosticsAreResentWhenAnotherFileChangesOnDisk`. Problem 9 fixed.
 
-### 4. Pulls go through the loop
+### 4. Pulls go through the loop — done
 
-`Runtime/DiagnosticsLoop.fs` does push only. Pulls still compute inside their requests:
-`textDocument/diagnostic` as a `ReadOnly` request, the `workspace/diagnostic` sweep as a
-`ReadOnlyBackground` one, held open by step 1's awaiters in the server loop. Nothing coordinates
-them: a document pull runs alongside a sweep, and overlapping polls each sweep separately.
-A client uses either push or pull, never both, so the loop serves one kind per client.
+Pulls computed inside their requests and nothing coordinated them: a document pull ran
+alongside a sweep, and overlapping polls each swept separately.
 
-- 4.1 `DocumentPull (uri, snapshot, reply)`: the request sends its own snapshot, so ordering
-  after a `didChange` stays what the request scheduler guarantees.
-- 4.2 `WorkspacePoll (knownIds, snapshot, stream, reply)`: the sweep runs as a job, streaming
-  reports through `stream`.
-- 4.3 A held poll becomes a reply parked in the loop, released by `InputsChanged` when its
-  snapshot is no longer current (`workspaceSnapshotIsCurrent`, from step 1).
-  `RequestContext.AwaitWorkspaceChange` posts to the loop instead; step 1's `ChangeAwaiters`,
-  `AwaitWorkspaceChange` event and `workspaceChangeAwaitersProcessed` go.
-- 4.4 Two job lanes: interactive (document pull; for push clients, the most recently touched
-  document) and background (workspace sweep, one project at a time). Interactive jobs never
-  wait behind the sweep.
-- 4.5 Drop work on a superseded solution.
-- 4.6 `Cancel requestId` drops a parked reply or a job; reload and shutdown answer everything.
-- 4.7 Cache the last result per document and per project version, shared by push, document
-  pull and workspace pull. (Analyzer runs are already shared via `AnalyzerDiagnosticsCache`;
-  this caches the final per-file results.)
-- Tests: a pull after `didChange` sees the change; cancelling a held poll answers it; a
-  document pull is answered while a background sweep runs.
+- 4.1 **Done.** `DocumentPull`: the request sends its own folder, so ordering after a
+  `didChange` stays what the request scheduler guarantees.
+- 4.2 **Done.** `WorkspaceSweep`: the sweep (moved from `Handlers/Diagnostic.fs`) runs as a job,
+  sending each report to the request's `Stream` as it is made, and returns them all. The
+  handler still decides about holding and builds the response.
+- 4.3 **Done.** `AwaitWorkspaceChange` parks a reply in the loop, answered on the
+  `InputsChanged` that makes its snapshot stale (`workspaceSnapshotIsCurrent`), or at once if it
+  already is. Step 1's `ChangeAwaiters`, server event and `workspaceChangeAwaitersProcessed` are
+  gone. Requests reach the loop through `RequestContext` closures, which keeps the compile order.
+- 4.4 **Done, as two lanes where the sweep yields.** Interactive: document pulls, each a job of
+  its own (concurrent, as before), and the push job. Background: one sweep at a time, the rest
+  queued. Before each project the sweep asks the loop (`SweepYield`) and waits until the
+  interactive lane is idle, so a pull never waits behind more than the project already running.
+- 4.5 **Done, for sweeps.** A sweep whose snapshot goes stale is cancelled and answered with
+  the reports so far; the held-poll check then answers at once and the client polls again.
+  Document pulls aren't dropped: they are short, and the client asked about that snapshot.
+- 4.6 **Done.** Every job runs with a token linked to its request's, and reports back exactly
+  once (`runJob`, a task continuation, so even a job cancelled before it starts). A cancelled
+  held poll is removed via its token's registration. A reload makes every snapshot stale;
+  shutdown (no client) answers all held polls and cancels the sweep.
+- 4.7 Moved to step 5: a cache keyed by resultId returns stale diagnostics after a save reruns
+  source generators, which leaves the project's dependent version unchanged.
+- `$/csharp/debugInfo`: `diagnosticsLoop` (was `pushDiagnostics`) also shows running document
+  pulls, the sweep, queued sweeps and held polls.
+- Tests: existing pull, held-poll (including cancellation) and push tests stay green. New:
+  `diagnostics pulled before a save are not reused after the save reruns generators`, a guard
+  for the cache in step 5. Not written: a document pull answered during a sweep, which can't be
+  made deterministic without a way to slow a sweep down.
 
 ### 5. Content-based resultIds
 
-- 5.1 Keep each file's last reported diagnostics in the step 4.7 cache.
+- 5.0 (was 4.7) Cache the last result per document and per project, shared by push, document
+  pull and workspace pull. Not keyed by the project's dependent version alone: a save that
+  reruns source generators doesn't change it (`SourceGeneratorTests`, "diagnostics pulled
+  before a save …"). The current resultId has the same flaw: after such a save, a client holding
+  it is told `unchanged`.
+- 5.1 Keep each file's last reported diagnostics in the 5.0 cache.
 - 5.2 Derive the resultId from those diagnostics instead of the project's dependent version
   alone.
 - 5.3 Report `unchanged` when a dependent project recompiles to the same diagnostics.
