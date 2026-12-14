@@ -50,15 +50,19 @@ type DebugRpcStats =
       timerArmed: bool
       recentlyTimedOutCallCount: int }
 
-type DebugPushDiagnosticsInfo =
+type DebugDiagnosticsLoopInfo =
     { backlogLength: int
-      currentDocument: string option }
+      pushDocument: string option
+      documentPulls: int
+      sweepRunning: bool
+      queuedSweeps: int
+      heldPolls: int }
 
 type DebugInfo =
     { config: CSharpConfiguration
       workspace: DebugWorkspaceInfo
       requestQueue: DebugRequestQueueInfo
-      pushDiagnostics: DebugPushDiagnosticsInfo option
+      diagnosticsLoop: DebugDiagnosticsLoopInfo option
       jsonRpc: DebugRpcStats option }
 
 // Assembly
@@ -80,7 +84,7 @@ let assembleDebugInfo
     (config: CSharpConfiguration)
     (workspace: LspWorkspace)
     (requestQueue: RequestQueue)
-    (pushDiagnosticsInfo: DebugPushDiagnosticsInfo option)
+    (diagnosticsLoopInfo: DebugDiagnosticsLoopInfo option)
     (jsonRpcInfo: JsonRpcStats option)
     : DebugInfo option =
 
@@ -127,7 +131,7 @@ let assembleDebugInfo
                             else
                                 0.0
                           maxDurationMs = m.MaxDuration.TotalMilliseconds }) }
-              pushDiagnostics = pushDiagnosticsInfo
+              diagnosticsLoop = diagnosticsLoopInfo
               jsonRpc = debugJsonRpcInfo }
 
 // Formatting
@@ -178,12 +182,16 @@ let dumpDebugInfo (info: DebugInfo) : unit =
 
     logger.LogDebug("---------------------------------")
 
-    match info.pushDiagnostics with
-    | Some pd ->
+    match info.diagnosticsLoop with
+    | Some dl ->
         logger.LogDebug(
-            "------ Push diagnostics: backlog={backlog} current={current} ------",
-            pd.backlogLength,
-            pd.currentDocument |> Option.defaultValue "(none)"
+            "------ Diagnostics: push backlog={backlog} push={push} pulls={pulls} sweep={sweep} queued={queued} held={held} ------",
+            dl.backlogLength,
+            dl.pushDocument |> Option.defaultValue "(none)",
+            dl.documentPulls,
+            dl.sweepRunning,
+            dl.queuedSweeps,
+            dl.heldPolls
         )
     | None -> ()
 

@@ -2,7 +2,6 @@ namespace CSharpLanguageServer.Handlers
 
 open System
 
-open FSharp.Control
 open Ionide.LanguageServerProtocol.Server
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.JsonRpc
@@ -10,9 +9,7 @@ open Ionide.LanguageServerProtocol.JsonRpc
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Types
 open CSharpLanguageServer.Util
-open CSharpLanguageServer.Roslyn.Diagnostics
 open CSharpLanguageServer.Lsp.Workspace
-open CSharpLanguageServer.Lsp.WorkspaceFolder
 
 [<RequireQualifiedAccess>]
 module Diagnostic =
@@ -70,32 +67,14 @@ module Diagnostic =
             match wf with
             | None -> return emptyReport |> U2.C1 |> LspResult.success, LspWorkspaceUpdate.Empty
             | Some wf ->
-                match! workspaceFolderDocumentSemanticModel p.TextDocument.Uri wf with
+                match! context.PullDocumentDiagnostics(wf, p.TextDocument.Uri) with
                 | None -> return emptyReport |> U2.C1 |> LspResult.success, LspWorkspaceUpdate.Empty
-                | Some semanticModel ->
-                    let project =
-                        workspaceFolderDocument AnyDocument p.TextDocument.Uri wf
-                        |> Option.map _.Project
-
-                    let! diagnostics =
-                        diagnosticsForDocument
-                            context.Config
-                            wf.AnalyzerDiagnostics
-                            (fun path -> workspaceFolderPathToUri path wf)
-                            project
-                            semanticModel
-                            p.TextDocument.Uri
-
+                | Some(resultId, diagnostics) ->
                     // Populate resultId so that VS Code's diagnostic client can include it in
                     // previousResultIds on the next workspace/diagnostic poll.  Without this,
                     // VS Code substitutes the document-level pull state (which has resultId=None)
                     // over the workspace pull state for any open file, causing previousResultIds
                     // to be empty on every poll and triggering a perpetual full re-scan.
-                    let! resultId =
-                        match project with
-                        | Some project -> diagnosticsProjectResultId context.Config project |> Async.map Some
-                        | None -> async.Return None
-
                     return
                         { emptyReport with
                             Items = diagnostics
@@ -103,138 +82,6 @@ module Diagnostic =
                         |> U2.C1
                         |> LspResult.success,
                         LspWorkspaceUpdate.Empty
-        }
-
-    /// URIs of the project's files that diagnostics can be reported against: its source
-    /// documents and its additional documents (`.cshtml` views, via `#line`).
-    let private projectFileUris pathToUri (project: Microsoft.CodeAnalysis.Project) : string seq =
-        Seq.append (project.Documents |> Seq.map _.FilePath) (project.AdditionalDocuments |> Seq.map _.FilePath)
-        |> Seq.choose Option.ofObj
-        |> Seq.map pathToUri
-
-    let private getWorkspaceDiagnosticReports
-        (config: CSharpConfiguration)
-        (knownResultIds: Map<string, string>)
-        (workspaceFolders: LspWorkspaceFolder list)
-        : AsyncSeq<WorkspaceDocumentDiagnosticReport> =
-        asyncSeq {
-            let generateProjectDiagnosticReports' wf uriOwners (project: Microsoft.CodeAnalysis.Project) = asyncSeq {
-                let! resultId = project |> diagnosticsProjectResultId config
-
-                let pathToUri path = workspaceFolderPathToUri path wf
-
-                // A file compiled into several projects is reported by one of them only;
-                // otherwise each would send it with its own resultId, the client would keep
-                // just the last one, and the others would re-send it on every poll.
-                let isOwnedByProject uri =
-                    uriOwners |> Map.tryFind uri |> Option.forall ((=) project.Id)
-
-                let projectDocumentUris =
-                    project |> projectFileUris pathToUri |> Seq.filter isOwnedByProject |> Set.ofSeq
-
-                let clientKnownResultsForProject =
-                    knownResultIds
-                    |> Map.toSeq
-                    |> Seq.filter (fun (uri, _) -> projectDocumentUris.Contains uri)
-                    |> Array.ofSeq
-
-                let clientHasCurrentProjectVersion =
-                    clientKnownResultsForProject.Length > 0
-                    && clientKnownResultsForProject
-                       |> Array.forall (fun (_, knownId) -> knownId = resultId)
-
-                if clientHasCurrentProjectVersion then
-                    for uri, _ in clientKnownResultsForProject do
-                        let documentReport: WorkspaceDocumentDiagnosticReport =
-                            U2.C2
-                                { Kind = "unchanged"
-                                  ResultId = resultId
-                                  Uri = uri
-                                  Version = None }
-
-                        yield documentReport
-                else
-                    match!
-                        diagnosticsForProjectByUri config wf.AnalyzerDiagnostics pathToUri isOwnedByProject project
-                    with
-                    | None -> ()
-                    | Some diagnosticsByDocument ->
-                        // Emit full reports for every URI that has diagnostics.
-                        for KeyValue(uri, items) in diagnosticsByDocument do
-                            let documentReport: WorkspaceDocumentDiagnosticReport =
-                                U2.C1
-                                    { Kind = "full"
-                                      ResultId = Some resultId
-                                      Uri = uri
-                                      Items = items
-                                      Version = None }
-
-                            yield documentReport
-
-                        // Also emit an explicit empty full report for any URI the client
-                        // previously knew about (via previousResultIds) that now has zero
-                        // diagnostics.  Without this, VS Code never clears stale diagnostics
-                        // for documents that become clean after a config change (e.g. toggling
-                        // analyzersEnabled off removes analyzer diagnostics from project2 but
-                        // the server previously emitted nothing for it, leaving the old count).
-                        //
-                        // Restrict to URIs that actually belong to this project.  Without this
-                        // restriction every project emits empty full reports for URIs owned by
-                        // other projects (because those URIs have no diagnostics in this
-                        // project), which overwrites their resultId with the wrong project's
-                        // resultId.  On the next poll the client sends those mismatched
-                        // resultIds, so the owning project sees them as stale and re-emits
-                        // real diagnostics — producing the 0 → N → 0 cycle.
-                        let clientKnownUrisForProject =
-                            clientKnownResultsForProject
-                            |> Seq.map fst
-                            |> Seq.filter (fun uri -> not (diagnosticsByDocument.ContainsKey uri))
-
-                        for uri in clientKnownUrisForProject do
-                            let documentReport: WorkspaceDocumentDiagnosticReport =
-                                U2.C1
-                                    { Kind = "full"
-                                      ResultId = Some resultId
-                                      Uri = uri
-                                      Items = [||]
-                                      Version = None }
-
-                            yield documentReport
-            }
-
-            // Process one project at a time (previously: unbounded per-project
-            // `Async.Start` fan-out feeding a shared `Channel`). Both compilation
-            // construction and the analyzer pass are CPU-bound; running them
-            // concurrently across every project starves interactive requests
-            // (completion, hover, …) sharing the same ThreadPool. See
-            // plans/interactive-request-latency-vs-analyzers.md (Option C).
-            for wf in workspaceFolders do
-                let solutionProjects =
-                    wf
-                    |> workspaceFolderLoadedSolution
-                    |> Option.map (_.Projects >> List.ofSeq)
-                    |> Option.defaultValue []
-
-                // The first project in the solution to contain a file owns it.
-                let uriOwners =
-                    solutionProjects
-                    |> List.rev
-                    |> Seq.collect (fun project ->
-                        project
-                        |> projectFileUris (fun path -> workspaceFolderPathToUri path wf)
-                        |> Seq.map (fun uri -> uri, project.Id))
-                    |> Map.ofSeq
-
-                for project in solutionProjects do
-                    // A single project's failure should not abort the rest of the sweep.
-                    let projectReports = asyncSeq {
-                        try
-                            yield! generateProjectDiagnosticReports' wf uriOwners project
-                        with _ ->
-                            ()
-                    }
-
-                    yield! projectReports
         }
 
     let handleWorkspaceDiagnostic
@@ -255,8 +102,7 @@ module Diagnostic =
                 let! workspaceFolders = context.GetWorkspaceFolderList()
 
                 let! diagnosticReports =
-                    getWorkspaceDiagnosticReports context.Config knownResultIds workspaceFolders
-                    |> AsyncSeq.toArrayAsync
+                    context.SweepWorkspaceDiagnostics(knownResultIds, workspaceFolders, (fun _ -> async.Return()))
 
                 // Without streaming the client only sees results in the response, so hold
                 // the poll only when there is nothing new to tell it.
@@ -274,13 +120,11 @@ module Diagnostic =
                 return fullReport |> LspResult.success, LspWorkspaceUpdate.Empty
 
             | Some partialResultToken ->
-                let mutable sentReports: WorkspaceDocumentDiagnosticReport list = []
+                let sentReports = ResizeArray<WorkspaceDocumentDiagnosticReport>()
 
-                let sendWorkspaceDiagnosticReport (documentReport, index) = async {
-                    sentReports <- documentReport :: sentReports
-
+                let sendWorkspaceDiagnosticReport documentReport = async {
                     let progressParams =
-                        if index = 0 then
+                        if sentReports.Count = 0 then
                             let report: WorkspaceDiagnosticReport = { Items = [| documentReport |] }
 
                             { Token = partialResultToken
@@ -292,15 +136,14 @@ module Diagnostic =
                             { Token = partialResultToken
                               Value = serialize reportPartialResult }
 
+                    sentReports.Add documentReport
                     do! context.LspClient.Progress(progressParams)
                 }
 
                 let! workspaceFolders = context.GetWorkspaceFolderList()
 
-                do!
-                    AsyncSeq.ofSeq (Seq.initInfinite id)
-                    |> AsyncSeq.zip (getWorkspaceDiagnosticReports context.Config knownResultIds workspaceFolders)
-                    |> AsyncSeq.iterAsync sendWorkspaceDiagnosticReport
+                let! _ =
+                    context.SweepWorkspaceDiagnostics(knownResultIds, workspaceFolders, sendWorkspaceDiagnosticReport)
 
                 // The client already has the results via $/progress: hold the poll until
                 // something changes.  A first poll (no resultIds yet) is answered at once.
@@ -312,9 +155,7 @@ module Diagnostic =
                 // populate previousResultIds on the next poll, breaking the busy loop
                 // where previousResultIds was always empty.
                 let stubItems =
-                    sentReports
-                    |> List.rev
-                    |> Array.ofList
+                    sentReports.ToArray()
                     |> Array.map (fun r ->
                         match r with
                         | U2.C1 full ->

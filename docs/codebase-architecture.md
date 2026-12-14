@@ -40,7 +40,7 @@ csharp-language-server/
 │   │
 │   ├── Runtime/                     # ── Request scheduling & server state ──
 │   │   ├── RequestScheduling.fs     # RequestContext, RequestMode, RequestQueue + concurrent request scheduling (ReadOnly/ReadWrite/ReadOnlyBg)
-│   │   ├── DiagnosticsLoop.fs       # Push diagnostics loop (MailboxProcessor)
+│   │   ├── DiagnosticsLoop.fs       # Diagnostics loop: push, pulls, held polls (MailboxProcessor)
 │   │   └── ServerStateLoop.fs       # Main state machine + ServerEvent DU (MailboxProcessor<ServerEvent>)
 │   │
 │   ├── Roslyn/                      # ── Roslyn/Microsoft.CodeAnalysis integration ──
@@ -154,7 +154,7 @@ call: a finished request is always replayed before any new request is activated.
 Also defines the `ServerEvent` discriminated union.
 
 A `MailboxProcessor<ServerEvent>` maintaining `ServerState` (config, workspace, client
-capabilities, trace level, request queue, push-diagnostics state, shutdown flag, and
+capabilities, trace level, request queue, diagnostics loop, shutdown flag, and
 solution-ready awaiters). Processes events including:
 
 - `ServerStarted` / `ClientInitialize` / `ClientShutdown`
@@ -164,12 +164,11 @@ solution-ready awaiters). Processes events including:
 - `WorkspaceFolderSolutionChange` / `WorkspaceFolderUpdates` / `WorkspaceConfigurationChanged`
 - `EnterRequestContext` / `LeaveRequestContext` / `ProcessRequestQueue` / `RequestQueueDrained`
 - `ApplyWorkspaceUpdate`
-- `PushDiagnosticsBacklogUpdate` / `PushDiagnosticsProcessPendingDocuments` / `PushDiagnosticsDocumentDiagnosticsResolution`
 - `GetWorkspaceFolder` / `GetWorkspaceFolderUriList` / `ProcessSolutionAwaiters`
 - `PeriodicTimerTick`
 
 **`ServerState` record fields:** `Config`, `LspClient`, `ClientCapabilities`, `TraceLevel`,
-`Workspace`, `RequestQueue`, `PushDiagnostics`, `PeriodicTickTimer`, `ShutdownReceived`,
+`Workspace`, `RequestQueue`, `DiagnosticsLoop`, `PeriodicTickTimer`, `ShutdownReceived`,
 `SolutionReadyAwaiters`.
 
 ### 3.7 Diagnostics Pipeline
@@ -178,14 +177,26 @@ Diagnostics reach the client in one of two ways. A client that advertises
 `TextDocument.Diagnostic` pulls them; otherwise the server pushes them. Pull requests are
 answered either way.
 
-#### Push (`Runtime/DiagnosticsLoop.fs`)
+#### The diagnostics loop (`Runtime/DiagnosticsLoop.fs`)
 
-A `MailboxProcessor` of its own, started by the server loop when the client connects. It keeps
-a queue of open documents, most recently touched first, worked by one background job at a time:
+A `MailboxProcessor` of its own, started by the server loop when the client connects. All
+diagnostics are computed in its jobs, off its own loop, in two lanes:
 
-- After every server event, `serverEventLoop` sends it `InputsChanged` (workspace, config,
-  client capabilities, client) if any of them changed. A folder whose solution or open
-  documents changed — an edit, a file changed on disk, a generator rerun, a reload — queues
+- **Interactive:** document pulls, each a job of its own, and the push job.
+- **Background:** workspace sweeps, one at a time. Before each project, a sweep waits until
+  the interactive lane is idle, so a pull never competes with an analysis started after it.
+
+After every server event, `serverEventLoop` sends it `InputsChanged` (workspace, config,
+client capabilities, client) if any of them changed. Requests reach it through
+`RequestContext` (`PullDocumentDiagnostics`, `SweepWorkspaceDiagnostics`,
+`AwaitWorkspaceChange`), each with the request's cancellation and the folders the request saw.
+
+#### Push
+
+The loop keeps a queue of open documents, most recently touched first, worked by one job at a
+time:
+
+- On `InputsChanged`, a folder whose solution or open documents changed — an edit, a file changed on disk, a generator rerun, a reload — queues
   all its open documents; a config change queues all. A running job whose own document
   changed or closed is cancelled.
 - The next job starts as soon as the previous one reports back. It computes the diagnostics
@@ -196,9 +207,10 @@ a queue of open documents, most recently touched first, worked by one background
 
 Tests read the pushed diagnostics, with their versions, via `client.GetState().PushDiagnostics`.
 
-#### Pull (`Handlers/Diagnostic.fs`)
+#### Pull (`Handlers/Diagnostic.fs`, computed by the loop)
 
-- **`textDocument/diagnostic`**: one document's diagnostics. For a `.cshtml`, only those that
+- **`textDocument/diagnostic`**: one document's diagnostics, on the request's own folder, so it
+  sees every edit scheduled before it. For a `.cshtml`, only those that
   map back to the file itself. The response carries a resultId so VS Code can send it back on
   its next workspace poll.
 - **`workspace/diagnostic`**: all projects, **one at a time** on purpose: compiling and
@@ -211,9 +223,12 @@ Tests read the pushed diagnostics, with their versions, via `client.GetState().P
     one. Generated code, `obj/`, and diagnostics with no location are left out. A file in
     several projects is reported by the first one only.
   - Reports are either streamed via `$/progress` or returned together.
+  - A sweep whose workspace changes before it is done stops, and the poll is answered with
+    the reports made so far: the client polls again against the new solution.
   - A poll that sends `previousResultIds` is held open until the solution changes, like Roslyn
-    does, so the client doesn't re-poll every 2 s. `debug.holdWorkspaceDiagnosticPolls = false`
-    turns this off.
+    does, so the client doesn't re-poll every 2 s. The loop parks it and answers it on the
+    `InputsChanged` that makes its folders stale, on cancellation, or once there is no client.
+    `debug.holdWorkspaceDiagnosticPolls = false` turns this off.
 
 #### Computation (`Roslyn/Diagnostics.fs`)
 

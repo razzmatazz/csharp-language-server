@@ -51,16 +51,14 @@ type LspWorkspace =
       Phase: LspWorkspacePhase
       LoadingCts: System.Threading.CancellationTokenSource option
       ReloadPending: DateTime option
-      ReadyAwaiters: list<string * AsyncReplyChannel<LspWorkspaceFolder option>>
-      ChangeAwaiters: list<LspWorkspaceSnapshot * TaskCompletionSource> }
+      ReadyAwaiters: list<string * AsyncReplyChannel<LspWorkspaceFolder option>> }
 
     static member Empty =
         { Folders = []
           Phase = LspWorkspacePhase.Uninitialized
           LoadingCts = None
           ReloadPending = None
-          ReadyAwaiters = []
-          ChangeAwaiters = [] }
+          ReadyAwaiters = [] }
 
 type LspWorkspaceUpdate =
     { ClientInitializeEmitted: bool
@@ -278,22 +276,6 @@ let workspaceSnapshotIsCurrent (current: LspWorkspaceSnapshot) (snapshot: LspWor
     List.forall hasSameSolution snapshot
     && not (Map.exists isOtherLoadedFolder current)
 
-/// Release change awaiters whose snapshot is no longer current.
-let workspaceChangeAwaitersProcessed (workspace: LspWorkspace) : LspWorkspace =
-    match workspace.ChangeAwaiters with
-    | [] -> workspace
-    | awaiters ->
-        let current = workspaceSnapshotOf workspace.Folders
-
-        let waiting, changed =
-            awaiters |> List.partition (fst >> workspaceSnapshotIsCurrent current)
-
-        for _, tcs in changed do
-            tcs.TrySetResult() |> ignore
-
-        { workspace with
-            ChangeAwaiters = waiting }
-
 /// Apply a batch of folder-solution results to the workspace: patch each folder's Solution
 /// (discarding stale generations), and advance Phase to Ready.
 let workspaceSolutionLoadCompleted
@@ -325,9 +307,6 @@ let workspaceTeardown (workspace: LspWorkspace) : LspWorkspace =
     for _, rc in workspace.ReadyAwaiters do
         rc.Reply(None)
 
-    for _, tcs in workspace.ChangeAwaiters do
-        tcs.TrySetResult() |> ignore
-
     match workspace.LoadingCts with
     | Some cts ->
         cts.Cancel()
@@ -338,5 +317,4 @@ let workspaceTeardown (workspace: LspWorkspace) : LspWorkspace =
         Phase = LspWorkspacePhase.ShuttingDown
         Folders = tornDownFolders
         LoadingCts = None
-        ReloadPending = None
-        ChangeAwaiters = [] }
+        ReloadPending = None }

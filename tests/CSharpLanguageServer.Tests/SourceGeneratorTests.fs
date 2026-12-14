@@ -369,3 +369,43 @@ let ``generated code catches up with an edit once the file is saved`` () =
     classFile.Save()
 
     Assert.That(diagnosticCodes (), Does.Not.Contain "CS0117", "Generated.Names.FooModel should exist after save")
+
+[<Test>]
+let ``diagnostics pulled before a save are not reused after the save reruns generators`` () =
+    use client =
+        activateFixtureExt "projectWithSourceGenerator" pullDiagnosticsClientProfile prebuildGenerator id
+
+    use classFile = client.Open "Project/Class.cs"
+
+    let diagnosticParams: DocumentDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          TextDocument = { Uri = classFile.Uri }
+          Identifier = None
+          PreviousResultId = None }
+
+    let diagnosticCodes () =
+        match client.Request<_, DocumentDiagnosticReport option>("textDocument/diagnostic", diagnosticParams) with
+        | Some(U2.C1 report) ->
+            report.Items
+            |> Array.choose (fun d ->
+                match d.Code with
+                | Some(U2.C2 code) -> Some code
+                | Some(U2.C1 code) -> Some(string code)
+                | None -> None)
+        | other -> failwithf "expected a full diagnostic report, got %A" other
+
+    diagnosticCodes () |> ignore
+
+    classFile.Change(
+        classFile.GetFileContents()
+        + "\nclass FooModel { }\nclass UsesGenerated { string X => Generated.Names.FooModel; }\n"
+    )
+
+    // an edit reuses the generators' last output, so the new member doesn't exist yet
+    Assert.That(diagnosticCodes (), Does.Contain "CS0117")
+
+    // the save reruns them, which leaves the project's version as it was
+    classFile.Save()
+
+    Assert.That(diagnosticCodes (), Does.Not.Contain "CS0117", "Generated.Names.FooModel should exist after save")

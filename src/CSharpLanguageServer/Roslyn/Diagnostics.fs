@@ -162,15 +162,13 @@ let diagnosticsForDocument
             |> Array.ofSeq
     }
 
-/// A project's diagnostics by file uri, with analyzers when enabled, for files `isOwnedByProject`
-/// accepts. Left out: diagnostics with no location (e.g. CS5001, no Main), and those in
+/// A project's diagnostics by file uri, with analyzers when enabled. Left out: diagnostics with no location (e.g. CS5001, no Main), and those in
 /// source-generated files or under `obj/` (AssemblyInfo.cs, …), which users can't edit.
 /// `None` if the project has no compilation.
 let diagnosticsForProjectByUri
     (config: CSharpConfiguration)
     (cache: AnalyzerDiagnosticsCache)
     (pathToUri: string -> string)
-    (isOwnedByProject: string -> bool)
     (project: Project)
     : Async<Map<string, LspDiagnostic array> option> =
     async {
@@ -204,7 +202,6 @@ let diagnosticsForProjectByUri
                 allDiags
                 |> Seq.filter isUserFacing
                 |> Seq.map (Diagnostic.fromRoslynDiagnostic pathToUri)
-                |> Seq.filter (snd >> isOwnedByProject)
                 |> Seq.groupBy snd
                 |> Seq.map (fun (uri, items) -> uri, items |> Seq.map fst |> Array.ofSeq)
                 |> Map.ofSeq

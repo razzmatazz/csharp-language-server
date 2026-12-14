@@ -56,6 +56,12 @@ type RequestContext
         config: CSharpConfiguration,
         getWorkspaceFolderList: unit -> Async<(string * string) list>,
         loadWorkspaceFolder: DocumentUri -> Async<LspWorkspaceFolder option>,
+        pullDocumentDiagnostics: LspWorkspaceFolder -> string -> Async<(string option * Diagnostic array) option>,
+        sweepWorkspaceDiagnostics:
+            Map<string, string>
+                -> LspWorkspaceFolder list
+                -> (WorkspaceDocumentDiagnosticReport -> Async<unit>)
+                -> Async<WorkspaceDocumentDiagnosticReport array>,
         awaitWorkspaceChange: LspWorkspaceSnapshot -> Async<unit>,
         clientCapabilities: ClientCapabilities,
         shutdownReceived: bool
@@ -77,6 +83,15 @@ type RequestContext
 
         return folders |> Array.choose id |> Array.toList
     }
+
+    /// A document's diagnostics on `wf`, computed by the diagnostics loop, with the resultId of
+    /// its project (`None` for a `.cshtml`); `None` if the document isn't found.
+    member _.PullDocumentDiagnostics(wf: LspWorkspaceFolder, uri: string) = pullDocumentDiagnostics wf uri
+
+    /// All `workspace/diagnostic` reports for `folders`, each also sent to `stream` as it is
+    /// made. Stops early, returning what it has, if the workspace changes meanwhile.
+    member _.SweepWorkspaceDiagnostics(knownResultIds, folders: LspWorkspaceFolder list, stream) =
+        sweepWorkspaceDiagnostics knownResultIds folders stream
 
     /// Wait until any folder's solution differs from the one in `folders` (an edit, a file
     /// change, a reload) or another folder loads; cancellation ends the wait.
