@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+
+### Changed
+
 * Upgrade MSBuild packages to 18.13.1, ICSharpCode.Decompiler to 11.3 and other dependencies
   - By @razzmatazz
 * New `csharp-ls server --stdio` and `csharp-ls diagnose` commands; running `csharp-ls` without a command still works but is deprecated and logs a warning
@@ -67,7 +70,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Fix `textDocument/implementation` on a virtual/abstract member returning the declaration itself instead of its overrides
   - Reported by @CresentMoon in https://github.com/razzmatazz/csharp-language-server/issues/434, fixed by @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/435
 
-## [0.29.0] - 2026-11-18 / Merkinė
+## [0.29.0] - 2026-11-18
+
+### Changed
+
 * Accept settings in the `initialize` request's `initializationOptions`, in the same `{ "csharp": { ... } }` shape as `workspace/didChangeConfiguration`, applied before the server capabilities are computed; `$/csharp/debugInfo` now reports the effective configuration
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/428
 * Fix `textDocument/codeAction` being advertised both statically in the `initialize` response and via `client/registerCapability` when the client supports dynamic registration; `codeActionProvider` is now omitted from server capabilities in that case
@@ -81,9 +87,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Show a short, actionable error (e.g. the missing .NET SDK) when a solution fails to load, and shorten load progress messages
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/432
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.28.0...0.29.0
+## [0.28.0] - 2026-09-13
 
-## [0.28.0] - 2026-09-13 / Klebiškis
+### Changed
+
 * Speed up analyzer-enabled diagnostics by sharing project-wide analyzer results across document requests for the same Roslyn solution snapshot
   - Reported and fixed by @alsi-lawr in https://github.com/razzmatazz/csharp-language-server/issues/403 and https://github.com/razzmatazz/csharp-language-server/pull/404
 * Fix `.slnf` solution filters being ignored when the declared project set is read from the solution: the set was read from the filter's parent solution, so on a filtered solution the load progress reported counts like `(74/358)` with the percentage stuck at 20, and the workspace-global `TargetFramework` intersection wrongly included projects the filter excludes
@@ -99,9 +106,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Fix `textDocument/references` with `includeDeclaration` crashing (`-32603 Internal error`) on a symbol from an assembly not referenced by an arbitrary "first" project in the solution; metadata locations are now resolved against the project that owns the requesting document instead
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/416
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.27.0...0.28.0
+## [0.27.0] - 2026-08-24
 
-## [0.27.0] - 2026-08-24 / Vartai
+### Changed
+
 * Speed up the per-request document lookup: resolve the request uri through Roslyn's indexed `Solution.GetDocumentIdsWithFilePath` instead of scanning every document of every project (~6x faster `textDocument/definition` on a large solution)
   - By @pbednarcik in https://github.com/razzmatazz/csharp-language-server/pull/414
 * Implement `callHierarchy/outgoingCalls`, previously a stub returning `null`; the handler resolves the prepared item back to its symbol, walks its declaration bodies for invocations and object creations, and resolves each through the semantic model
@@ -134,23 +142,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Add Nix packaging and development flow
   - By @alsi-lawr in https://github.com/razzmatazz/csharp-language-server/pull/381
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.26.0...0.27.0
+## [0.26.0] - 2026-07-15
 
-## [0.26.0] - 2026-07-15 / Dūmiškės
+### Changed
+
 * Reduce superfluous `textDocument/inlayHint` noise: suppress redundant parameter-name and `var` type hints, and remove implicit lambda-parameter type hints entirely
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/375 and https://github.com/razzmatazz/csharp-language-server/pull/376
 * Upgrade Roslyn (`Microsoft.CodeAnalysis.*`) packages to 5.6.0 and MSBuild (`Microsoft.Build`/`Microsoft.Build.Framework`) packages to 18.7.1
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/374
-* Fix Razor support breaking on .NET SDK 10.0.300+: the Razor source generator's `HintName` format
-  changed to preserve `/` directory separators instead of flattening them to `_`; `solutionGetRazorDocumentForPath`
-  now matches both the old (SDK ≤ 10.0.2xx) and new (SDK ≥ 10.0.300) formats
+* Fix Razor support breaking on .NET SDK 10.0.300+: the Razor source generator's `HintName` format changed to preserve `/` directory separators instead of flattening them to `_`; `solutionGetRazorDocumentForPath` now matches both the old (SDK ≤ 10.0.2xx) and new (SDK ≥ 10.0.300) formats
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/374
 * Fix `textDocument/implementation` and `textDocument/references` (with `includeDeclaration`) returning no locations for BCL/decompiled symbols; definition locations are now resolved via `workspaceFolderSymbolLocations`, triggering decompilation when `useMetadataUris` is enabled, just like `textDocument/definition`
   - Reported by @stigl-cc in https://github.com/razzmatazz/csharp-language-server/issues/319
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.25.0...0.26.0
+## [0.25.0] - 2026-06-11
 
-## [0.25.0] - 2026-06-11 / Punia
+### Changed
+
 * Speed up solution load: read target frameworks from project XML directly, falling back to MSBuild `ProjectCollection` only when needed; run probes in parallel
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/369
 * Switch `Runtime.JsonRpc` JSON serialization to `System.Text.Json`
@@ -161,9 +169,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Fix `textDocument/implementation` returning no results for class symbols; derived classes are now returned via `FindDerivedClassesAsync` in addition to interface implementors
   - By @dee-rv in https://github.com/razzmatazz/csharp-language-server/pull/360
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.24.0...0.25.0
+## [0.24.0] - 2026-04-16
 
-## [0.24.0] - 2026-04-16 / Ignalina
+### Changed
+
 * Fix pull diagnostics with VS Code: stop `workspace/diagnostic` busy loop, clear stale diagnostics after `analyzersEnabled` toggle, re-fetch config on `workspace/didChangeConfiguration`
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/354
 * Add `csharp.analyzersEnabled` configuration setting to enable Roslyn analyzers on demand; analyzers are now off by default to avoid unexpected latency
@@ -185,9 +194,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * More workspace/state management race fixes
   - By @razzmatazzz in https://github.com/razzmatazz/csharp-language-server/pull/343
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.23.0...0.24.0
+## [0.23.0] - 2026-04-08
 
-## [0.23.0] - 2026-04-08 / Skuodas
+### Changed
+
 * Fix runaway `workspace/diagnostic` traffic and CPU usage when used with VS Code
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/341
 * Fix several server-state race conditions and refactor request scheduling internals
@@ -211,13 +221,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Fix Razor support with .NET SDK 10.201
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/325
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.22.0...0.23.0
+## [0.22.0] - 2026-02-05
 
-## [0.22.0] - 2026-02-05 / Mažeikiai
+### Changed
+
 * Improve performance of workspace diagnostics
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/commit/848b323ac6593d52adb9f566e76a3eaa0957095f
-* Fix more of document sync issues to handle textDocument/didClose properly, for .e.g
-  files that are not saved to disk.
+* Fix more of document sync issues to handle textDocument/didClose properly, for .e.g files that are not saved to disk.
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/311
 * Check Window.WorkDoneProgress capability before calling WindowWorkDoneProgressCreate; fixes Claude Code
   - By @HowardvanRooijen in https://github.com/razzmatazz/csharp-language-server/pull/309
@@ -231,9 +241,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Restore dynamic server capability registration
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/303
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.21.0...0.22.0
+## [0.21.0] - 2026-01-02
 
-## [0.21.0] - 2026-01-02 / Klaipėda
+### Changed
+
 * Do not emit csharp:/ urls when client does not have this capability enabled.
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/298
   - This is a breaking change, please set `experimental.csharp.metadataUris` client capability to `true`.
@@ -246,9 +257,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Fix how title is formatted for nested code actions
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/295
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.20.0...0.21.0
+## [0.20.0] - 2025-11-13
 
-## [0.20.0] - 2025-11-13 / Kulautuva
+### Changed
+
 * Actually selected the most optimal fx for multiple projects when loading a solution:
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/286
   - Reported by @badly-drawn-wizards in https://github.com/razzmatazz/csharp-language-server/issues/280
@@ -265,9 +277,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Print request stats in debug mode.
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/258
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.19.0...0.20.0
+## [0.19.0] - 2025-08-20
 
-## [0.19.0] - 2025-08-20 / Kapčiamiestis
+### Changed
+
 * Select common target framework when multiple projects are found
   - By @AdeAttwood in https://github.com/razzmatazz/csharp-language-server/pull/253
 * Fix how completion item details are resolved
@@ -283,9 +296,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Reported by @prashanthbabu07 in https://github.com/razzmatazz/csharp-language-server/issues/247
   - Fixed in https://github.com/razzmatazz/csharp-language-server/pull/248
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.18.0...0.19.0
+## [0.18.0] - 2025-06-23
 
-## [0.18.0] - 2025-06-23 / Pabradė
+### Changed
+
 * Upgrade Roslyn to 4.14.0
 * Use diagnostic url from Roslyn
   - By @CoolCoderSuper https://github.com/razzmatazz/csharp-language-server/pull/227
@@ -298,9 +312,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Implement workspace diagnostics
   - https://github.com/razzmatazz/csharp-language-server/pull/235
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.17.0...0.18.0
+## [0.17.0] - 2025-04-30
 
-## [0.17.0] - 2025-04-30 / Krokšlys
+### Changed
+
 * Upgrade Roslyn to 4.13.0
   - https://github.com/razzmatazz/csharp-language-server/pull/220
 * csharp-ls will now use and require .NET 9 runtime/SDK
@@ -312,9 +327,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Make sure `.editorconfig` settings are respected, add `csharp.applyFormattingOptions` override (defaults to false):
   - By @DmitryHudrich in https://github.com/razzmatazz/csharp-language-server/pull/204
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.16.0...0.17.0
+## [0.16.0] - 2024-12-24
 
-## [0.16.0] - 2024-12-24 / Nemunaitis
+### Changed
+
 * Upgrade Roslyn to 4.12.0
 * Fix an issue where server breaks when inspecting class/properties involved in source-generated code:
   - By @granitrocky in https://github.com/razzmatazz/csharp-language-server/pull/189
@@ -323,17 +339,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Fix an issue where server would file on projects using code generators (like Asp.Net razor) on some of the endpoints:
   - https://github.com/razzmatazz/csharp-language-server/pull/190
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.15.0...0.16.0
+## [0.15.0] - 2024-08-15
 
-## [0.15.0] - 2024-08-15 / Šventoji
+### Changed
+
 * Upgrade Roslyn to 4.10.0:
   - https://github.com/razzmatazz/csharp-language-server/pull/182
 * Implement pull diagnostics for better performance;
   - https://github.com/razzmatazz/csharp-language-server/pull/174
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.14.0...0.15.0
+## [0.14.0] - 2024-06-23
 
-## [0.14.0] - 2024-06-23 / Palanga
+### Changed
+
 * Speed up completion by not showing name suggestions or items from unimported namespaces
   - https://github.com/razzmatazz/csharp-language-server/pull/168
 * Bump Ionide.LanguageServerProtocol to 0.6.0, fix some of the types used for dynamic registration
@@ -356,9 +374,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * More refactoring and fixes from rework branch:
   - By Adam Tao @tcx4c70, from https://github.com/tcx4c70/csharp-language-server/commits/rework/
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.13.0...0.14.0
+## [0.13.0] - 2024-05-08
 
-## [0.13.0] - 2024-05-08 / Baltoji Vokė
+### Changed
+
 * Bump Ionide.LanguageServerProtocol dependency to v0.5.0
 * Fix performance issue in completion handler introduced in 0.12.0
   - Reported by @DanielViberg in https://github.com/razzmatazz/csharp-language-server/issues/151, bisected by @DmitryHudrich
@@ -366,9 +385,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Reported by @JorgeHerreraU in https://github.com/razzmatazz/csharp-language-server/issues/152
 * Bump MSBuild, Argu and ICSharpCode.Decompiler dependency versions
 
-**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/0.12.0...0.13.0
+## [0.12.0] - 2024-04-22
 
-## [0.12.0] - 2024-04-22 / Valkininkai
+### Changed
+
 * Update Roslyn 4.7.0->4.9.2 to support C# 12
   - PR by @arussellk: https://github.com/razzmatazz/csharp-language-server/pull/141
 * Register server capabilities with the client lazily to improve startup performance
@@ -380,11 +400,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Change package management to CPM
   - PR by @tcx4c70: https://github.com/razzmatazz/csharp-language-server/pull/132
 
-### More about Valkininkai, Lithuania
-- [Valkininkai on WP](https://en.wikipedia.org/wiki/Valkininkai)
-- [Google Images on Valkininkai](https://www.google.com/search?tbm=isch&q=valkininkai+lithuania)
+## [0.11.0] - 2024-01-21
 
-## [0.11.0] - 2024-01-21 / Jieznas
+### Changed
+
 * Update Ionide.LanguageServerProtocol dependency to v0.4.22
 * refactoring by @tcx4c70
   - PR by @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/102
@@ -393,30 +412,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * Add support for textDocument/typeDefinition
   - PR by @rudiejd in https://github.com/razzmatazz/csharp-language-server/pull/123
 
-## [0.10.0] - 2023-11-04 / Seirijai
+## [0.10.0] - 2023-11-04
+
+### Changed
+
 * Upgrade dependencies: Roslyn, ICSharpCode.Decompiler, Microsoft.Build;
 * Fix for a crash in serverEventLoop
   - By @kstatz12 in https://github.com/razzmatazz/csharp-language-server/issues/113
-* Possible fixes to https://github.com/razzmatazz/csharp-language-server/issues/62
-and https://github.com/razzmatazz/csharp-language-server/issues/57
+* Possible fixes to https://github.com/razzmatazz/csharp-language-server/issues/62 and https://github.com/razzmatazz/csharp-language-server/issues/57
   - By Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/112
-* Fix issues with code actions and other functionality that was
-broken after upgrade to recent roslyn version.
+* Fix issues with code actions and other functionality that was broken after upgrade to recent roslyn version.
   - Fixed by Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/111
 
-## [0.9.0] - 2023-08-12 / Rūdninkai
-* Make --solution cmd line param take effect even when the editor provides us
-with `csharp.` settings;
+## [0.9.0] - 2023-08-12
+
+### Changed
+
+* Make --solution cmd line param take effect even when the editor provides us with `csharp.` settings;
   - By @vytautassurvila in https://github.com/razzmatazz/csharp-language-server/pull/105
 * Upgrade dependencies: Roslyn, ICSharpCode.Decompiler, Microsoft.Build;
 * Support formatting options
   - By @weirongxu in https://github.com/razzmatazz/csharp-language-server/pull/94
 
-### More about Rūdninkai, Lithuania
-- [Rūdninkai on WP](https://lt.wikipedia.org/wiki/R%C5%ABdninkai)
-- [Google Images on Rūdninkai](https://www.google.com/search?tbm=isch&q=rudninkai+lithuania)
+## [0.8.0] - 2023-05-06
 
-## [0.8.0] - 2023-05-06 / Varėna
+### Changed
+
 * Add more symbols to documentSymbols & codeLens
   - By Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/87
 * Support type and call hierarchy
@@ -426,18 +447,17 @@ with `csharp.` settings;
 * Fix crash if there is no newline at the end of the last line
   - By Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/83
 
-### More about Varėna, Lithuania
-- [Varėna on WP](https://en.wikipedia.org/wiki/Var%C4%97na)
-- [Google Images on Varėna](https://www.google.com/search?tbm=isch&q=varena+lithuania)
+## [0.7.1] - 2023-04-08
 
-## [0.7.1] - 2023-04-08 / Igliauka
+### Changed
+
 * Avoid a crash when client does not signal textDocument/publishDiagnostics cap
   - Reported and fixed by @sharpSteff in https://github.com/razzmatazz/csharp-language-server/pull/77
 
-### More about Igliauka, Lithuania
-- [Google Images on Igliauka](https://www.google.com/search?tbm=isch&q=igliauka)
+## [0.7.0] - 2023-03-25
 
-## [0.7.0] - 2023-03-25 / Simnas
+### Changed
+
 * Update Roslyn libs to 4.6.0-1.final, Microsoft.Build* to 17.5.0
 * Finish initialization early and load solution/project in background
   - Previous behaviour was causing problems in eglot (emacs) where client has a timeout set for server initialization
@@ -446,15 +466,13 @@ with `csharp.` settings;
 * Semantic token improvements
   - By Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/70
 * Inlay hint support
-  - By Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/71
-  and https://github.com/razzmatazz/csharp-language-server/pull/73
+  - By Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/71 and https://github.com/razzmatazz/csharp-language-server/pull/73
 * Remove timeout on handler for `codelens/resolve` -- that wasn't a good idea to begin with
 
-### More about Simnas, Lithuania
-- [Simnas on WP](https://en.wikipedia.org/wiki/Simnas)
-- [Google Images on Simnas](https://www.google.com/search?tbm=isch&q=simnas)
+## [0.6.1] - 2023-02-26
 
-## [0.6.1] - 2023-02-26 / Marcinkonys
+### Changed
+
 * Fixes for Windows where file:// URIs were not parsed/built properly from native filenames before;
   - Reported by @blasco and @gorsheninmv in https://github.com/razzmatazz/csharp-language-server/issues/57
 * Upgrade Roslyn to 4.5.0-2.final (from 4.4.0);
@@ -462,11 +480,10 @@ with `csharp.` settings;
   - By Adam Tao @tcx4c70 in https://github.com/razzmatazz/csharp-language-server/pull/68
 * Fix an issue where some of initial LSP requests deadlock.
 
-### More about Marcinkonys, Lithuania
-- [Google Images on Marcinkonys](https://www.google.com/search?tbm=isch&q=marcinkonys)
-- [Čepkeliai Marsh](https://en.wikipedia.org/wiki/%C4%8Cepkeliai_Marsh)
+## [0.6.0] - 2022-12-30
 
-## [0.6.0] - 2022-12-30 / Alytus
+### Changed
+
 * Improve scheduling of background diagnostics processing;
 * Support for the .NET SDK 7.0;
   - Note that there was an issue with .NET SDK 7 previews breaking SDK, you may need to do some cleanup, see:
@@ -476,22 +493,20 @@ with `csharp.` settings;
 * Fixes for the `textDocument/prepareRename` request;
 * Upgrade Microsoft.Build + Roslyn libs.
 
-### More about Alytus, Lithuania
-- [Google Images on Alytus](https://www.google.com/search?tbm=isch&q=alytus+lithuania)
-- [Alytus on WP](https://en.wikipedia.org/wiki/Alytus)
+## [0.5.7] - 2022-10-09
 
-## [0.5.7] - 2022-10-09 / Marijampolė
+### Changed
+
 * Add support for `textDocument/prepareRename` request;
 * Upgrade Microsoft.Build + Roslyn libs;
 * Update `textDocument/documentSymbol` handler:
   - emit hierarchical symbol tree, where client supports it;
   - emit `DocumentSymbol[]` instead of `SymbolInformation[]`, the former of which has more info.
 
-### More about Marijampolė, Lithuania
-- [Google Images on Marijampolė](https://www.google.com/search?tbm=isch&q=marijampole+lithuania)
-- [Marijampolė on WP](https://en.wikipedia.org/wiki/Marijampol%C4%97)
+## [0.5.6] - 2022-09-05
 
-## [0.5.6] - 2022-09-05 / Birštonas
+### Changed
+
 * Fix an issue where we would fail to generate code action list if one of code action providers would raise an exception; -- log the message to the log instead and continue with the next provider to be more resilent;
 * Upgrade Microsoft.Build libs;
 * Inject required roslyn WorkspaceServices so more refactorings work now:
@@ -501,19 +516,17 @@ with `csharp.` settings;
   - others;
 * Fix an issue where a new file was added to wrong project.
 
-### More about Birštonas, Lithuania
-- [Google Images on Birštonas](https://www.google.com/search?tbm=isch&q=birstonas+lithuania)
-- [Birštonas on WP](https://en.wikipedia.org/wiki/Bir%C5%A1tonas)
+## [0.5.5] - 2022-08-23
 
-## [0.5.5] - 2022-08-23 / Prienai
+### Changed
+
 * Fix intermittent server crashes after upgrading to latest Ionide.LanguageServerProtocol:
   - https://github.com/razzmatazz/csharp-language-server/issues/44
 
-### More about Prienai, Lithuania
-- [Google Images on Prienai](https://www.google.com/search?tbm=isch&q=prienai+lithuania)
-- [Prienai on WP](https://en.wikipedia.org/wiki/Prienai)
+## [0.5.4] - 2022-08-20
 
-## [0.5.4] - 2022-08-20 / Šilavotas
+### Changed
+
 * Upgrade roslyn libs to 4.4.0-1.final;
 * Properly format + "localize" symbol names in `textDocument/documentSymbol` response;
   - Reported by @joefbsjr in https://github.com/razzmatazz/csharp-language-server/issues/42
@@ -522,75 +535,100 @@ with `csharp.` settings;
 * Load solution-in-sync when initializing. This will help "server initializing" notification work better for clients that depend on `initialize` request not to complete until the server/solution is properly loaded initialized.
   - Reported by @joefbsjr in https://github.com/razzmatazz/csharp-language-server/issues/40
 
-### More about Šilavotas, Lithuania
-- [Kitoks kaimas Prienų rajone](https://www.lrytas.lt/kultura/istorija/2021/08/07/news/kitoks-kaimas-prienu-rajone-kurio-neisdraske-net-sovietu-valdzia-bendruomenes-nariais-tampa-ir-kaunieciai-20347142)
+## [0.5.3] - 2022-07-29
 
-## [0.5.3] - 2022-07-29 / Daugai
-  https://www.google.com/search?tbm=isch&q=daugai+lithuania
+### Changed
+
 * Fix (hopefully) how timeout on "textDocument/codeLens" works -- an empty result is returned now, and not as a request cancellation;
 * Fix how request cancellation is signalled to down the pipes to StreamJsonRpc/Ionide.LSP -- we will unwrap AggregateException to expose TaskCanceledException:
   - see https://github.com/razzmatazz/csharp-language-server/issues/32 reported by @vytautassurvila;
 * Add a fix for some editor where special urls on file path, like '#' were not handled properly:
   - PR https://github.com/razzmatazz/csharp-language-server/pull/38 by @tcx4c70
 
-### More about Daugai, Lithuania
-- [Google Images on Daugai](https://www.google.com/search?tbm=isch&q=daugai+lithuania)
+## [0.5.2] - 2022-07-02
 
-## [0.5.2] - 2022-07-02 / Luksnėnai
+### Changed
+
 * Update Roslyn, MSBuild and ICSharpCode.Decompiler;
 * Fix how "unnecesary using directive" is exposed, hopefully:
   - fixes https://github.com/razzmatazz/csharp-language-server/issues/35 by @Decodetalkers;
 * Expose actual csharp compiler diagnostics ids (e.g. CS0117) for nicer diagnostics messages.
 
-## [0.5.1] - 2022-05-19 / Straigiškė
+## [0.5.1] - 2022-05-19
+
+### Changed
+
 - Fix another long-standing bug with incremental document synchronisation;
   - very visible on nvim but affects all editors/clients;
   - reported by @Decodetalkers https://github.com/razzmatazz/csharp-language-server/issues/31;
 - Improve textDocument/completion:
   - provide `CompletionItem.FilterText` and `CompletionItem.SortText`;
 
-## [0.5.0-Lazdijai]
+## [0.5.0] - 2022-04-24
+
+### Changed
+
 - Implement textDocument/signatureHelp;
   - https://github.com/razzmatazz/csharp-language-server/issues/30
 
-## [0.4.3-Meteliai]
+## [0.4.3] - 2022-04-04
+
+### Changed
+
 - change `CodeAnalysis.AddImport` kind to `quickfix`
   - this will show add missing imports in vscode's quick fix panel;
 - don't run pending read/only requests until previous r/w one is processed;
   - this should fix https://github.com/razzmatazz/csharp-language-server/issues/28 reported by @vytautassurvila
 
-## [0.4.2-Randamonys]
+## [0.4.2] - 2022-03-29
+
+### Changed
+
 - Don't register capabilities when initialized, but after "initialized" has been received from the client;
   - this makes us more LSP-spec compatible;
   - noted by @vytautassurvila in https://github.com/razzmatazz/csharp-language-server/issues/26
 
-## [0.4.1-Liškiava]
+## [0.4.1] - 2022-03-23
+
+### Changed
+
 - Revert Roslyn update, broke some of the stuff with now gain;
 - Fix an issue where some of the assemblies cannot be inspected with go-to-definition from metadata;
   - https://github.com/razzmatazz/csharp-language-server/issues/22
 - Try harder to match method by arity when doing "go-to-definition" on metadata;
-  - e.g. `Console.WriteLine()` should now open the correct definition as it is single matching
-    method `WriteLine` on `Console` with arity of 0;
+  - e.g. `Console.WriteLine()` should now open the correct definition as it is single matching method `WriteLine` on `Console` with arity of 0;
 
-## [0.4.0-Druskininkai]
+## [0.4.0] - 2022-03-08
+
+### Changed
+
 - Update Roslyn and ICSharpCode libs;
 - Observe and update solution when unopen files are changed/added/removed;
   - this should reduce the need to restart lsp workspace often after adding/removing files or after git branch switches;
 - Reload solution on .sln or .csproj change;
 - Change how diagnostics are calculated (again) so we sent it for all the documents that we know are open, once a random file has been modified, in the descending order that they were touched.
 
-## [0.3.0]
+## [0.3.0] - 2022-02-04
+
+### Changed
+
 - Run diagnostics resolution outside the main state actor so we don't lock up other processing;
 - Add timeout for codelens requests to avoid excessive CPU usage as that is prone to run for a long time;
 - Really fix write-request serialization;
 - Revert the emacs-29 fix, didn't do much.
 
-## [0.2.1]
+## [0.2.1] - 2022-01-22
+
+### Changed
+
 - Carefully observe incoming requests from StreamJsonRpc to actually serialize write-access to solution state;
   - Should fix sync issues (another attempt..)
 - Attempt to fix an issue with emacs-29 by setting `bufferSize` in `Console.OpenStandardInput` call.
 
-## [0.2.0]
+## [0.2.0] - 2022-01-17
+
+### Changed
+
 - Support for document formatting, courtesy of @kstatz12;
 - Fix `textDocument/didOpen` handler:
   - we will now refresh roslyn solution with file contents as reported by the editor, as our state could have been outdated since;
@@ -598,19 +636,28 @@ with `csharp.` settings;
 - Implement incremental file change sync to improve performance for large files;
 - Handle $/cancellationRequest's to handle cancellation requests properly.
 
-## [0.1.9]
+## [0.1.9] - 2021-12-27
+
+### Changed
+
 - Refactor server state tracking to (hopefully) fix some issues with document sync/versioning;
 - Fix, hopefully in the final form, how symbols are formatted by using roslyn To*DisplayString() methods;
 - Don't show symbol attributes on textDocument/documentSymbol response;
 
-## [0.1.8]
+## [0.1.8] - 2021-12-08
+
+### Changed
+
 - Implementation for code lens that shows number of references;
   - Needs client implementation of `workspace/executeCommand`: `csharp.showReferences`;
 - Nicer on-hover markdown that should match the context better;
 - Expose properties & events on textDocument/documentSymbol;
 - Pull `add using import` code action to the top of action list, mark it prefered and with `Kind`, [csharp-language-server#9](https://github.com/razzmatazz/csharp-language-server/issues/9).
 
-## [0.1.7]
+## [0.1.7] - 2021-11-26
+
+### Changed
+
 - Bump roslyn libs to a newer version;
 - Add support for `textDocument/implementation`;
 - Expose more bits from xmldoc properly on tip on hover;
@@ -619,19 +666,28 @@ with `csharp.` settings;
 - List params and exceptions in the same order as they appear on docxml on the symbol (instead of random order) -- [csharp-language-server#6](https://github.com/razzmatazz/csharp-language-server/issues/6);
 - Disable incorrectly implemented `textDocument/implementation` provider [csharp-language-server#4](https://github.com/razzmatazz/csharp-language-server/issues/4);
 
-## [0.1.6]
+## [0.1.6] - 2021-11-09
+
+### Changed
+
 - Update roslyn+msbuild libs to support for `net6.0` projects;
 - Use .NET 6.0 for runtime;
 - Fix `workspace/symbol` to return correct locations;
 - Implement `textDocument/implementation` (alias to `textDocument/definition` actually);
 - Support for `codeAction/resolve` so we have faster code action resolution/less overhead when working on large solutions.
 
-## [0.1.5]
+## [0.1.5] - 2021-11-03
+
+### Changed
+
 - Enable code actions that are nested, like "generate field/property/ro-field/ro-property";
 - Update how tooltip on hover is formatted; should be much nicer;
 - Fix how adding new file works -- don't write unnecesary `<Compile>` when a new file is added and trigger diagnostics update immediately.
 
-## [0.1.4]
+## [0.1.4] - 2021-10-20
+
+### Changed
+
 - Don't reference NuGet.* packages as those bind to particular(?) sdk -- things work better now, as it was not working for me with updated SDK dependencies;
 - Update roslyn dependencies;
 - Adding new file works (i.e. no need to restart workspace anymore);
@@ -641,17 +697,25 @@ with `csharp.` settings;
 - Expose C# docxml as markdown for more proper on-hover experience (still needs more love, FsAutoComplete does it beautifully);
 - Don't publish diagnostics for C# documents generated from metadata.
 
-## [0.1.3]
+## [0.1.3] - 2021-10-02
+
+### Changed
+
 - Support `--help` and `--version` command line params.
 - Support for `-s/--solution` param to load specific solution file.
 
-## [0.1.2]
+## [0.1.2] - 2021-09-13
+
+### Changed
+
 - No -alpha version number suffix so you don't need --version to install with `dotnet tool install`;
 - Don't return from `initialize` until we actually load the solution;
 - Report csharp-ls version number to the client.
 
-## [0.1.1-alpha]
-Initial version:
+## [0.1.1-alpha] - 2021-09-11
+
+### Changed
+
 - Most of basic LSP features work: rename/go-to-def/find references, etc;
 - Support for textDocument/documentHighlight;
 - Go-to-metadata (needs integration from your LSP client;)

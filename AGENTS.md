@@ -59,6 +59,9 @@ Commit messages should be a short single-line summary — no bullet lists of ind
 
 CHANGELOG.md entries should be as short as possible — ideally one line saying what changed
 for the user, followed by the usual `- By @… in <PR link>` line. Leave details to the PR.
+Put each entry under the matching `### Added` / `Changed` / `Deprecated` / `Removed` / `Fixed`
+/ `Security` subsection of `## [Unreleased]`; the build fails on entries outside one
+(see [docs/releasing.md](docs/releasing.md)).
 
 ## Plans
 

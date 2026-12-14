@@ -1,18 +1,23 @@
 # Releasing a new version
 
 The package version is not set in any project file: `Ionide.KeepAChangelog.Tasks` reads it
-from the top `## [X.Y.Z]` heading of `CHANGELOG.md`, and `Directory.Build.props` takes the
-codename after the `/` into `InformationalVersion` (e.g. `0.29.0 (Merkinė)`). If the top
-heading is `## [Unreleased]`, the build falls back to version `1.0.0` — so the release
-commit must not have an `[Unreleased]` heading above the new version.
+from the highest `## [X.Y.Z] - YYYY-MM-DD` heading of `CHANGELOG.md`. While an
+`## [Unreleased]` section is present, `Directory.Build.props` adds a `-dev` suffix (e.g.
+`0.29.0-dev`). Release codenames are listed in `src/CSharpLanguageServer/ServerVersion.fs`
+and shown by `--version` and on `initialize` (e.g. `0.29.0 (Merkinė)`).
 
-1. In `CHANGELOG.md`, rename the `## [Unreleased]` heading to
-   `## [X.Y.Z] - YYYY-MM-DD / Codename` (codename: a Lithuanian place name not used by an
-   earlier release), and end the section with
-   `**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/<previous>...X.Y.Z`.
+The changelog parser is strict: release headings are exactly `## [X.Y.Z] - YYYY-MM-DD` (no
+codename), entries sit under `### Added` / `### Changed` / `### Deprecated` / `### Removed` /
+`### Fixed` / `### Security` (each at most once per release), and a release section holds
+nothing but those subsections and their bullets. The build fails if `CHANGELOG.md` breaks
+these rules.
+
+1. In `CHANGELOG.md`, rename the `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`. In
+   `src/CSharpLanguageServer/ServerVersion.fs`, add `"X.Y.Z", "Codename"` at the top of the
+   codename list (a Lithuanian place name not used by an earlier release).
 2. Check the version the build will pick up:
    ```
-   dotnet msbuild src/CSharpLanguageServer/CSharpLanguageServer.fsproj -t:SetVersionFromChangelog -getProperty:Version -getProperty:InformationalVersion
+   dotnet msbuild src/CSharpLanguageServer/CSharpLanguageServer.fsproj -t:SetVersionFromChangelog -getProperty:Version
    ```
 3. Commit, tag (lightweight, bare version — no `v` prefix) and push:
    ```
@@ -26,6 +31,8 @@ commit must not have an `[Unreleased]` heading above the new version.
    ```
    gh workflow run build.yaml --ref main
    ```
-5. Create the GitHub release for tag `X.Y.Z`, titled with the changelog heading
-   (`[X.Y.Z] - YYYY-MM-DD / Codename`), with the changelog section as its notes.
-6. Add a fresh `## [Unreleased]` heading to `CHANGELOG.md` only once new changes land.
+5. Create the GitHub release for tag `X.Y.Z`, titled `[X.Y.Z] - YYYY-MM-DD / Codename`, with the
+   changelog section as its notes, ending with
+   `**Full Changelog**: https://github.com/razzmatazz/csharp-language-server/compare/<previous>...X.Y.Z`.
+6. Add a fresh `## [Unreleased]` heading (with a `### …` subsection) to `CHANGELOG.md` once new
+   changes land.
