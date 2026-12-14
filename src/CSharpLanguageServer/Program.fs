@@ -3,7 +3,6 @@ module CSharpLanguageServer.Program
 open System
 open System.Globalization
 open System.IO
-open System.Reflection
 
 open Argu
 open Microsoft.FSharp.Quotations
@@ -90,12 +89,7 @@ let entry args =
         let serverArgs = argParser.Parse args
 
         let printVersion () =
-            let asm = Assembly.GetExecutingAssembly()
-
-            let ver =
-                asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion
-
-            printfn "csharp-ls, %s" ver
+            printfn "csharp-ls, %s" (ServerVersion.versionString ())
 
         serverArgs.TryGetResult <@ Version @>
         |> Option.iter (fun _ ->

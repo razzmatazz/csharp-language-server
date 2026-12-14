@@ -10,6 +10,7 @@ open Ionide.LanguageServerProtocol.Server
 open Ionide.LanguageServerProtocol.JsonRpc
 open Microsoft.Extensions.Logging
 
+open CSharpLanguageServer
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.Client
@@ -40,11 +41,7 @@ module LifeCycle =
 
             let serverName = "csharp-ls"
 
-            let serverVersion =
-                Assembly
-                    .GetExecutingAssembly()
-                    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-                    .InformationalVersion
+            let serverVersion = ServerVersion.versionString ()
 
             logger.LogInformation("initializing, {name} version {version}", serverName, serverVersion)
 
