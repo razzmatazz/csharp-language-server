@@ -15,14 +15,6 @@ HTML completion and hover, and semantic tokens for `.cshtml`, built on the Razor
 
 ---
 
-## Workspace diagnostics: projects that never report "unchanged"
-
-See `plans/workspace-diagnostics-unchanged-check.md`: `.cshtml` URIs are missing from the
-project's document set and shared files ping-pong between projects, so some projects are
-recompiled and re-sent in full on every `workspace/diagnostic` poll.
-
----
-
 ## Workspace diagnostics: clean projects are re-checked on every poll
 
 A project with no diagnostics sends no reports, so the client never holds a resultId for it and
@@ -38,13 +30,6 @@ background CPU on large solutions. Fix idea: cache server-side the project versi
 
 See `plans/jsonrpc-outbound-call-cancellation.md`: the transport can't cancel a call it sent,
 so tests of long-running requests send `$/cancelRequest` by hand.
-
----
-
-## Workspace diagnostics: hold the poll open until something changes
-
-See `plans/workspace-diagnostics-long-poll.md`: like Roslyn, answer a `workspace/diagnostic` poll
-only once the solution changes, and stream only changed reports.
 
 ---
 
@@ -83,104 +68,6 @@ defined during design; the plan file tracks the goal and candidate ideas gathere
 (e.g. suppressing `var` type hints when the type is already apparent from the initializer).
 
 ---
-
-## `completionItem/resolve` crash on sentinel `-1` positions (Neovim et al.)
-
-**Affects:** `completionItem/resolve` when a client sends `"line": -1, "character": -1` in the
-echoed `textEdit` field (reproducible with Neovim's built-in LSP client).
-
-### What happens
-
-The server crashes with `-32603 Internal error: JsonSerializationException`. The blame chain is:
-
-1. `Position.Line` / `Position.Character` are typed as `uint32` in Ionide's generated
-   `Types.cg.fs` (faithfully following the LSP meta model's `uinteger` primitive).
-2. Newtonsoft.Json throws an overflow exception deserializing `-1` into `uint32`.
-3. `ErasedUnionConverter.tryReadAllMatchingFields` in Ionide's `JsonUtils.fs` wraps the entire
-   `json.ToObject` call in a `with _ -> None` catch-all, so the overflow is silently swallowed.
-4. Both union cases of `U2<TextEdit, InsertReplaceEdit>` return `None` → converter throws
-   "Could not create an instance of the type 'U2\`2'" → surfaces as `-32603` to the client.
-
-Note: the LSP spec is self-contradictory here — it types the field as `uinteger` but
-simultaneously states *"If a line number is negative, it defaults to 0."*
-
-### Recommended fix (short term — no upstream changes needed)
-
-Add a `sanitize: JToken -> JToken` pre-processing step to the `wrapHandler` call for
-`completionItem/resolve` in `Server.fs`. The sanitizer walks into `textEdit.range` and clamps
-any negative `line`/`character` integers to `0` before deserialization, matching the defaulting
-behaviour the spec describes in prose.
-
-See `plans/completion-resolve-textedit-crash.md` for the full design, code sketches, and
-discussion of the upstream Option 2 fix (changing Ionide to use `int` instead of `uint32`
-and splitting the `try/with` in `tryReadAllMatchingFields`).
-
-## Upstream bug: `memoriseByHash` hash collision in Ionide.LanguageServerProtocol
-
-**Affects:** test ordering in `CSharpLanguageServer.Tests.fsproj`
-
-### Background
-
-`Ionide.LanguageServerProtocol` uses a process-level memoization cache (`UnionInfo.get` in
-`OptionConverter.fs`) to avoid re-computing F# union reflection data for each type. The cache is
-backed by a `ConcurrentDictionary<int, UnionInfo>` keyed on `Type.GetHashCode()` — **without
-ever verifying equality on lookup**:
-
-```fsharp
-// Ionide.LanguageServerProtocol/src/OptionConverter.fs
-let inline memoriseByHash (f: 'a -> 'b) : 'a -> 'b =
-  let d = ConcurrentDictionary<int, 'b>()
-  fun key ->
-    let hash = key.GetHashCode()
-    match d.TryGetValue(hash) with
-    | (true, value) -> value          // <-- returns cached value for ANY type with this hash
-    | _ ->
-      let value = f key
-      d.TryAdd(hash, value) |> ignore
-      value
-```
-
-This is also used for `OptionConverter.canConvert` and `OptionConverter.getInnerType`.
-
-### The failure
-
-When `JsonRpcTests.fs` is compiled before `SourceGeneratorTests.fs` in the `.fsproj`, the two
-test modules run in parallel (the assembly is marked `[<Parallelizable(ParallelScope.All)>]`).
-`JsonRpcTests.fs` exercises `Newtonsoft.Json` directly with `JObject`/`JToken` types, which
-causes those types to be hashed and inserted into the shared `memoriseByHash` caches. Some of
-those hashes collide with LSP union types (specifically `U2<Location, Location[]>` — the
-`Declaration` type returned by `textDocument/definition`).
-
-When `SourceGeneratorTests.fs` later calls `deserialize<Declaration option>`, `UnionInfo.get`
-returns the wrong cached `CaseInfo` for the colliding type, causing a
-`JsonSerializationException` server-side, which surfaces in the tests as:
-
-```
-Internal error: JsonSerializationException
-```
-
-When `SourceGeneratorTests.fs` is compiled first the collision does not occur in practice
-because the source generator tests populate the cache with LSP types before the JSON-RPC tests
-can insert colliding entries for Newtonsoft types.
-
-### Workaround
-
-Keep `SourceGeneratorTests.fs` before `JsonRpcTests.fs` in the `.fsproj` compile order. This
-is the current order and it avoids the collision in practice.
-
-### Proper fix
-
-The fix belongs upstream in `Ionide.LanguageServerProtocol`. `memoriseByHash` should be
-replaced with `memorise` (which uses the full `Type` reference as the dictionary key, giving
-correct equality semantics) everywhere it is called with `Type` arguments:
-
-- `UnionInfo.get`
-- `OptionConverter.canConvert`
-- `OptionConverter.getInnerType`
-- `ErasedUnionConverter.canConvert`
-- `SingleCaseUnionConverter.canConvert`
-
-**Upstream repo:** https://github.com/ionide/Ionide.LanguageServerProtocol
 
 ## Upstream `src/JsonRpc`
 
@@ -254,31 +141,6 @@ reusable by any F# LSP server. Before upstreaming, the module should be reviewed
 the scheduling logic itself is dependency-free.
 
 **Upstream repo:** https://github.com/ionide/Ionide.LanguageServerProtocol
-
-## Replace Newtonsoft.Json with System.Text.Json for LSP serialization/deserialization
-
-`csharp-ls` currently uses `Newtonsoft.Json` (via `Ionide.LanguageServerProtocol`) for all LSP
-message serialization and deserialization. Several bugs in `TODO.md` and `plans/` trace directly
-to Newtonsoft quirks (`uint32` overflow, `memoriseByHash` hash collision, `ErasedUnionConverter`
-catch-all swallowing errors, etc.).
-
-The goal is to reimplement (or adopt an upstream reimplementation of) the `serialize` /
-`deserialize` helpers — and the converters they depend on (`OptionConverter`, `ErasedUnionConverter`,
-`SingleCaseUnionConverter`) — using `System.Text.Json` instead of `Newtonsoft.Json`. Key
-considerations:
-
-- `System.Text.Json` is already a .NET runtime dependency (no extra NuGet weight).
-- F# discriminated-union and option handling requires custom `JsonConverter<'T>` implementations
-  equivalent to the existing Ionide converters — these should be written to avoid the
-  `memoriseByHash` collision class of bugs (use exact `Type` equality as dictionary key, not hash).
-- The `JToken`/`JObject`/`JValue` API surface used in `JsonRpc.fs` and handlers must be replaced
-  with `JsonElement` / `JsonDocument` or a thin wrapper.
-- The change is best done in a branch that keeps the Newtonsoft path alive behind a compile flag
-  until the new path has full test coverage.
-- If Ionide upstream adopts `System.Text.Json` first, prefer pulling that in rather than
-  maintaining a fork.
-
-**Upstream tracker:** https://github.com/ionide/Ionide.LanguageServerProtocol
 
 ## Analyzer support improvements
 
