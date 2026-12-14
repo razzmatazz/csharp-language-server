@@ -3,6 +3,7 @@ module CSharpLanguageServer.Runtime.ServerStateLoop
 open System
 open System.Globalization
 open System.Threading
+open System.Threading.Tasks
 
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol
@@ -18,7 +19,7 @@ open CSharpLanguageServer.Lsp
 open CSharpLanguageServer.Runtime.RequestScheduling
 open JsonRpc
 open CSharpLanguageServer.Runtime.DebugInfo
-open CSharpLanguageServer.Runtime.PushDiagnostics
+open CSharpLanguageServer.Runtime.DiagnosticsLoop
 
 let logger = Logging.getLoggerByName "Runtime.ServerStateLoop"
 
@@ -33,7 +34,6 @@ type ServerEvent =
     | ClientInitialize
     | ClientShutdown
     | ClientCapabilityChange of ClientCapabilities
-    | PushDiagnosticsBacklogUpdate
     | EnterRequestContext of
         int64 *
         string *
@@ -49,8 +49,6 @@ type ServerEvent =
     | ProcessRequestQueue
     | FinishRequest of int64
     | RequestQueueDrained
-    | PushDiagnosticsDocumentDiagnosticsResolution of Result<(string * int option * Diagnostic array), Exception>
-    | PushDiagnosticsProcessPendingDocuments
     | ConfigurationChange of CSharpConfiguration
     | TraceLevelChange of TraceValue
     | WorkspaceSolutionLoadCompleted of WorkspaceFolderSolutionLoadResult
@@ -65,7 +63,7 @@ type ServerState =
       TraceLevel: TraceValue
       Workspace: LspWorkspace
       RequestQueue: RequestQueue
-      PushDiagnostics: PushDiagnosticsState
+      DiagnosticsLoop: MailboxProcessor<DiagnosticsLoopMessage> option
       PeriodicTickTimer: Threading.Timer option
       ShutdownReceived: bool
       LastDebugDumpTime: DateTime
@@ -79,7 +77,7 @@ type ServerState =
           TraceLevel = TraceValue.Off
           Workspace = LspWorkspace.Empty
           RequestQueue = RequestQueue.Empty
-          PushDiagnostics = PushDiagnosticsState.Empty
+          DiagnosticsLoop = None
           PeriodicTickTimer = None
           ShutdownReceived = false
           LastDebugDumpTime = DateTime.MinValue
@@ -92,6 +90,12 @@ let makeRequestContext (state: ServerState) (inbox: MailboxProcessor<ServerEvent
 
     let getWorkspaceFolderList () =
         inbox.PostAndAsyncReply(fun rc -> GetWorkspaceFolderNameUriList rc)
+
+    // the loop is started on ServerStarted, before any request
+    let diagnosticsLoop () =
+        match state.DiagnosticsLoop with
+        | Some loop -> loop
+        | None -> failwith "the diagnostics loop is not running"
 
     let lspClient =
         match state.LspClient with
@@ -108,9 +112,28 @@ let makeRequestContext (state: ServerState) (inbox: MailboxProcessor<ServerEvent
         state.Config,
         getWorkspaceFolderList,
         loadWorkspaceFolder,
+        (fun wf uri -> diagnosticsLoopDocumentPull (diagnosticsLoop ()) wf uri),
+        (fun knownResultIds folders stream ->
+            diagnosticsLoopWorkspaceSweep (diagnosticsLoop ()) knownResultIds folders stream),
+        (fun snapshot -> diagnosticsLoopAwaitWorkspaceChange (diagnosticsLoop ()) snapshot),
         state.ClientCapabilities,
         state.ShutdownReceived
     )
+
+let private diagnosticsLoopDebugInfo (state: ServerState) = async {
+    let debugMode =
+        state.Config.debug |> Option.bind _.debugMode |> Option.defaultValue false
+
+    match debugMode, state.DiagnosticsLoop with
+    | true, Some loop -> return! loop.PostAndAsyncReply(QueryDebugInfo) |> Async.map Some
+    | _ -> return None
+}
+
+let private diagnosticsLoopInputs (state: ServerState) : DiagnosticsLoopInputs =
+    { Workspace = state.Workspace
+      Config = state.Config
+      ClientCapabilities = state.ClientCapabilities
+      LspClient = state.LspClient }
 
 let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEvent>) ev : Async<ServerState> = async {
     match ev with
@@ -199,7 +222,12 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
               }
             | None -> async { return None }
 
-        replyChannel.Reply(assembleDebugInfo state.Config state.Workspace state.RequestQueue jsonRpcStats)
+        let! diagnosticsLoopInfo = diagnosticsLoopDebugInfo state
+
+        replyChannel.Reply(
+            assembleDebugInfo state.Config state.Workspace state.RequestQueue diagnosticsLoopInfo jsonRpcStats
+        )
+
         return state
 
     | LeaveRequestContext(requestRpcOrdinal, wsUpdate) ->
@@ -328,8 +356,6 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
         // ProcessRequestQueue activate the next request.
         do postServerEvent (FinishRequest requestRpcOrdinal)
 
-        do postServerEvent PushDiagnosticsBacklogUpdate
-
         return
             { state with
                 PendingReconfigurations = pendingReconfigs
@@ -368,10 +394,16 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
     | ServerStarted(lspClient, getRpcStats) ->
         Logging.setLspTraceClient (Some lspClient)
 
-        return
+        let state =
             { state with
                 LspClient = Some lspClient
                 GetRpcStats = Some getRpcStats }
+
+        let loop = MailboxProcessor.Start(diagnosticsLoop (diagnosticsLoopInputs state))
+
+        return
+            { state with
+                DiagnosticsLoop = Some loop }
 
     | ClientInitialize ->
         let timer =
@@ -458,20 +490,6 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
 
         return { state with Workspace = newWorkspace }
 
-    | PushDiagnosticsBacklogUpdate ->
-        let newWS, pdBacklogUpdatePending =
-            state.Workspace |> workspacePDBacklogUpdatePendingReset
-
-        match pdBacklogUpdatePending with
-        | false -> return { state with Workspace = newWS }
-        | true ->
-            let newPD = state.PushDiagnostics |> pushDiagnosticsBacklogUpdate state.Workspace
-
-            return
-                { state with
-                    Workspace = newWS
-                    PushDiagnostics = newPD }
-
     | WorkspaceReloadRequested quietPeriod ->
         // Sliding-window debounce: each new event resets the deadline to now+delay,
         // so a burst of changes (e.g. `dotnet add package` touching multiple files
@@ -483,24 +501,6 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
                 ReloadPending = newDeadline |> Some }
 
         return { state with Workspace = newWorkspace }
-
-    | PushDiagnosticsProcessPendingDocuments ->
-        let postResolution = PushDiagnosticsDocumentDiagnosticsResolution >> postServerEvent
-
-        let! newPD =
-            state.PushDiagnostics
-            |> processPendingPushDiagnostics state.Workspace state.ClientCapabilities state.Config postResolution
-
-        return { state with PushDiagnostics = newPD }
-
-    | PushDiagnosticsDocumentDiagnosticsResolution result ->
-        postServerEvent PushDiagnosticsProcessPendingDocuments
-
-        let! newPD =
-            state.PushDiagnostics
-            |> handleDocumentDiagnosticsResolution state.LspClient result
-
-        return { state with PushDiagnostics = newPD }
 
     | RequestQueueDrained ->
         let applyOne (ws: LspWorkspace) reconfig =
@@ -543,8 +543,6 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
                 RequestQueue = state.RequestQueue |> enterDispatchingMode }
 
     | PeriodicTimerTick ->
-        postServerEvent PushDiagnosticsProcessPendingDocuments
-
         let! jsonRpcStats =
             match state.GetRpcStats with
             | Some f -> async {
@@ -553,8 +551,10 @@ let processServerEvent state postServerEvent (inbox: MailboxProcessor<ServerEven
               }
             | None -> async { return None }
 
+        let! diagnosticsLoopInfo = diagnosticsLoopDebugInfo state
+
         let debugInfo =
-            assembleDebugInfo state.Config state.Workspace state.RequestQueue jsonRpcStats
+            assembleDebugInfo state.Config state.Workspace state.RequestQueue diagnosticsLoopInfo jsonRpcStats
 
         let debugDumpDeadline = state.LastDebugDumpTime + TimeSpan.FromMinutes(1.0)
 
@@ -611,6 +611,22 @@ let serverEventLoop initialState (inbox: MailboxProcessor<ServerEvent>) =
 
         try
             let! newState = msg |> processServerEvent state inbox.Post inbox
+
+            // checked after every event, so the diagnostics loop learns of every change to what
+            // it depends on, whichever event made it: held workspace/diagnostic polls wait on it
+            let inputs = diagnosticsLoopInputs newState
+            let oldInputs = diagnosticsLoopInputs state
+
+            let inputsChanged =
+                not (obj.ReferenceEquals(inputs.Workspace, oldInputs.Workspace))
+                || inputs.Config <> oldInputs.Config
+                || not (obj.ReferenceEquals(inputs.ClientCapabilities, oldInputs.ClientCapabilities))
+                || not (obj.ReferenceEquals(inputs.LspClient, oldInputs.LspClient))
+
+            if inputsChanged then
+                newState.DiagnosticsLoop
+                |> Option.iter (fun loop -> loop.Post(InputsChanged inputs))
+
             return! loop newState
         with ex ->
             logger.LogError(ex, "serverEventLoop: crashed with {exception}", string ex)
