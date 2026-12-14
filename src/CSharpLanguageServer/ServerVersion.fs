@@ -6,7 +6,8 @@ open System.Reflection
 /// here when releasing (docs/releasing.md).
 let private codenames =
     Map.ofList
-        [ "0.29.0", "Merkinė"
+        [ "0.30.0", "Rusnė"
+          "0.29.0", "Merkinė"
           "0.28.0", "Klebiškis"
           "0.27.0", "Vartai"
           "0.26.0", "Dūmiškės"
