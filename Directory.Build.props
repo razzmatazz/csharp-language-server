@@ -23,4 +23,16 @@
     <PackageReference Include="FSharp.Core" />
   </ItemGroup>
 
+  <!-- While CHANGELOG.md has [Unreleased] entries, Ionide.KeepAChangelog.Tasks sets Version
+       to the latest release; mark such builds with a "-dev" suffix. The task always outputs an
+       UnreleasedChangelog item, with one metadata value per subsection that has entries. -->
+  <Target Name="SetDevSuffix"
+          AfterTargets="SetVersionFromChangelog">
+    <PropertyGroup>
+      <_UnreleasedEntries>@(UnreleasedChangelog->'%(Added)%(Changed)%(Deprecated)%(Removed)%(Fixed)%(Security)', '')</_UnreleasedEntries>
+      <Version Condition="'$(_UnreleasedEntries)' != ''">$(Version)-dev</Version>
+      <PackageVersion Condition="'$(_UnreleasedEntries)' != ''">$(Version)</PackageVersion>
+    </PropertyGroup>
+  </Target>
+
 </Project>
