@@ -203,6 +203,48 @@ module SymbolInformation =
         |> Seq.map toSymbolInformation
         |> Seq.toList
 
+module CompletionItemKind =
+    let fromRoslynTag (tag: string) : CompletionItemKind =
+        match tag with
+        | "Class" -> CompletionItemKind.Class
+        | "Delegate" -> CompletionItemKind.Function
+        | "Enum" -> CompletionItemKind.Enum
+        | "EnumMember" -> CompletionItemKind.EnumMember
+        | "Interface" -> CompletionItemKind.Interface
+        | "Structure" -> CompletionItemKind.Struct
+        | "Local" -> CompletionItemKind.Variable
+        | "Parameter" -> CompletionItemKind.Variable
+        | "RangeVariable" -> CompletionItemKind.Variable
+        | "Constant" -> CompletionItemKind.Constant
+        | "Event" -> CompletionItemKind.Event
+        | "Field" -> CompletionItemKind.Field
+        | "Method" -> CompletionItemKind.Method
+        | "Property" -> CompletionItemKind.Property
+        | "Label" -> CompletionItemKind.Unit
+        | "Keyword" -> CompletionItemKind.Keyword
+        | "Namespace" -> CompletionItemKind.Module
+        | "ExtensionMethod" -> CompletionItemKind.Method
+        | "Assembly" -> CompletionItemKind.Module
+        | "TypeParameter" -> CompletionItemKind.TypeParameter
+        | _ -> CompletionItemKind.Property
+
+module CompletionContext =
+    let toRoslynCompletionTrigger
+        (context: CompletionContext option)
+        : Microsoft.CodeAnalysis.Completion.CompletionTrigger =
+        context
+        |> Option.bind (fun ctx ->
+            match ctx.TriggerKind with
+            | CompletionTriggerKind.Invoked
+            | CompletionTriggerKind.TriggerForIncompleteCompletions ->
+                Some Microsoft.CodeAnalysis.Completion.CompletionTrigger.Invoke
+            | CompletionTriggerKind.TriggerCharacter ->
+                ctx.TriggerCharacter
+                |> Option.map Seq.head
+                |> Option.map Microsoft.CodeAnalysis.Completion.CompletionTrigger.CreateInsertionTrigger
+            | _ -> None)
+        |> Option.defaultValue Microsoft.CodeAnalysis.Completion.CompletionTrigger.Invoke
+
 module DiagnosticSeverity =
     let fromRoslynDiagnosticSeverity (sev: Microsoft.CodeAnalysis.DiagnosticSeverity) : DiagnosticSeverity =
         match sev with

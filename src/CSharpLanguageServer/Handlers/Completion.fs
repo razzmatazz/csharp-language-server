@@ -98,30 +98,6 @@ module Completion =
               if config.razorSupport |> Option.defaultValue false then
                   registration [| razorCsharpDocumentFilter |> U2.C1 |] razorTriggerCharacters ]
 
-    let private roslynTagToLspCompletion tag =
-        match tag with
-        | "Class" -> CompletionItemKind.Class
-        | "Delegate" -> CompletionItemKind.Function
-        | "Enum" -> CompletionItemKind.Enum
-        | "EnumMember" -> CompletionItemKind.EnumMember
-        | "Interface" -> CompletionItemKind.Interface
-        | "Structure" -> CompletionItemKind.Struct
-        | "Local" -> CompletionItemKind.Variable
-        | "Parameter" -> CompletionItemKind.Variable
-        | "RangeVariable" -> CompletionItemKind.Variable
-        | "Constant" -> CompletionItemKind.Constant
-        | "Event" -> CompletionItemKind.Event
-        | "Field" -> CompletionItemKind.Field
-        | "Method" -> CompletionItemKind.Method
-        | "Property" -> CompletionItemKind.Property
-        | "Label" -> CompletionItemKind.Unit
-        | "Keyword" -> CompletionItemKind.Keyword
-        | "Namespace" -> CompletionItemKind.Module
-        | "ExtensionMethod" -> CompletionItemKind.Method
-        | "Assembly" -> CompletionItemKind.Module
-        | "TypeParameter" -> CompletionItemKind.TypeParameter
-        | _ -> CompletionItemKind.Property
-
     let optionOfString (value: string) =
         match String.IsNullOrWhiteSpace value with
         | true -> None
@@ -157,20 +133,6 @@ module Completion =
 
             synopsis, documentationText
         | _, _ -> None, None
-
-    let codeActionContextToCompletionTrigger (context: CompletionContext option) =
-        context
-        |> Option.bind (fun ctx ->
-            match ctx.TriggerKind with
-            | CompletionTriggerKind.Invoked
-            | CompletionTriggerKind.TriggerForIncompleteCompletions ->
-                Some Microsoft.CodeAnalysis.Completion.CompletionTrigger.Invoke
-            | CompletionTriggerKind.TriggerCharacter ->
-                ctx.TriggerCharacter
-                |> Option.map Seq.head
-                |> Option.map Microsoft.CodeAnalysis.Completion.CompletionTrigger.CreateInsertionTrigger
-            | _ -> None)
-        |> Option.defaultValue Microsoft.CodeAnalysis.Completion.CompletionTrigger.Invoke
 
     let getCompletionsForRazorDocument
         (p: CompletionParams)
@@ -252,36 +214,15 @@ module Completion =
                         match doc with
                         | None -> return None
                         | Some doc ->
-                            let completionService =
-                                Microsoft.CodeAnalysis.Completion.CompletionService.GetService(doc)
-                                |> RoslynCompletionServiceWrapper
-
-                            let completionOptions =
-                                RoslynCompletionOptions.Default()
-                                |> _.WithBool("ShowItemsFromUnimportedNamespaces", false)
-                                |> _.WithBool("ShowNameSuggestions", false)
-
                             // Roslyn ignores a `"` it didn't see typed into C#: here it opens
                             // an attribute value that maps to C#, like `asp-for="|"`
                             let completionTrigger =
                                 match p.Context |> Option.bind _.TriggerCharacter with
                                 | Some "\"" -> Microsoft.CodeAnalysis.Completion.CompletionTrigger.Invoke
-                                | _ -> p.Context |> codeActionContextToCompletionTrigger
+                                | _ -> p.Context |> CompletionContext.toRoslynCompletionTrigger
 
-                            let! roslynCompletions =
-                                completionService.GetCompletionsAsync(
-                                    doc,
-                                    position,
-                                    completionOptions,
-                                    completionTrigger,
-                                    ct
-                                )
-                                |> Async.map Option.ofObj
-
-                            return
-                                roslynCompletions
-                                |> Option.map (fun rcl ->
-                                    rankCompletionItemsByTypedText newSourceText position completionTrigger rcl, doc)
+                            let! items = getCompletionsAsync doc position completionTrigger
+                            return items |> Option.map (fun items -> items, doc)
         }
 
     /// Where in markup the cursor is, judged from the text before it: markup being typed is
@@ -658,33 +599,20 @@ module Completion =
 
                 let position = Position.toRoslynPosition sourceText.Lines p.Position
 
-                let completionService =
-                    Microsoft.CodeAnalysis.Completion.CompletionService.GetService(doc)
-                    |> RoslynCompletionServiceWrapper
-
-                let completionOptions =
-                    RoslynCompletionOptions.Default()
-                    |> _.WithBool("ShowItemsFromUnimportedNamespaces", false)
-                    |> _.WithBool("ShowNameSuggestions", false)
-
-                let completionTrigger = p.Context |> codeActionContextToCompletionTrigger
+                let completionTrigger = p.Context |> CompletionContext.toRoslynCompletionTrigger
 
                 let shouldTriggerCompletion =
                     p.Context
                     |> Option.exists (fun x -> x.TriggerKind = CompletionTriggerKind.TriggerForIncompleteCompletions)
-                    || completionService.ShouldTriggerCompletion(sourceText, position, completionTrigger)
+                    || Microsoft.CodeAnalysis.Completion.CompletionService.GetService(doc)
+                       |> nonNull "Microsoft.CodeAnalysis.Completion.CompletionService.GetService(doc)"
+                       |> _.ShouldTriggerCompletion(sourceText, position, completionTrigger)
 
-                let! roslynCompletions =
-                    if shouldTriggerCompletion then
-                        completionService.GetCompletionsAsync(doc, position, completionOptions, completionTrigger, ct)
-                        |> Async.map Option.ofObj
-                    else
-                        async.Return None
-
-                return
-                    roslynCompletions
-                    |> Option.map (fun rcl ->
-                        rankCompletionItemsByTypedText sourceText position completionTrigger rcl, doc)
+                match shouldTriggerCompletion with
+                | false -> return None
+                | true ->
+                    let! items = getCompletionsAsync doc position completionTrigger
+                    return items |> Option.map (fun items -> items, doc)
         }
 
     let handle
@@ -766,7 +694,7 @@ module Completion =
 
                         let lspCompletionItem =
                             { Ionide.LanguageServerProtocol.Types.CompletionItem.Create item.DisplayText with
-                                Kind = item.Tags |> Seq.tryHead |> Option.map roslynTagToLspCompletion
+                                Kind = item.Tags |> Seq.tryHead |> Option.map CompletionItemKind.fromRoslynTag
                                 Preselect = if isPreselected item then Some true else None
                                 SortText = Some("1" + index.ToString(indexFormat) + item.SortText)
                                 FilterText = item.FilterText |> optionOfString

@@ -4,6 +4,7 @@ module CSharpLanguageServer.Roslyn.Completion
 open System
 open System.Reflection
 
+open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.Text
 
 open CSharpLanguageServer.Util
@@ -16,7 +17,7 @@ let roslynTargetTypeMatchTag: string =
     |> _.GetValue(null)
     |> string
 
-let emptyRoslynOptionSet: Microsoft.CodeAnalysis.Options.OptionSet =
+let private emptyRoslynOptionSet: Microsoft.CodeAnalysis.Options.OptionSet =
     let osEmptyOptionSetField =
         typeof<Microsoft.CodeAnalysis.Options.OptionSet>
         |> _.GetField("Empty", BindingFlags.Static ||| BindingFlags.NonPublic)
@@ -28,7 +29,7 @@ let emptyRoslynOptionSet: Microsoft.CodeAnalysis.Options.OptionSet =
 
 /// the type reflects on internal class Microsoft.CodeAnalysis.Completion.CompletionOptions
 /// see https://github.com/dotnet/roslyn/blob/main/src/Features/Core/Portable/Completion/CompletionOptions.cs
-type RoslynCompletionOptions =
+type private RoslynCompletionOptions =
     { Object: obj
       CompletionOptionsType: Type }
 
@@ -63,7 +64,7 @@ type RoslynCompletionOptions =
         { Object = defaultCo
           CompletionOptionsType = coType }
 
-type RoslynCompletionServiceWrapper(service: Microsoft.CodeAnalysis.Completion.CompletionService) =
+type private RoslynCompletionServiceWrapper(service: Microsoft.CodeAnalysis.Completion.CompletionService) =
     member __.GetCompletionsAsync
         (doc, position, completionOptions, completionTrigger, ct)
         : Async<Microsoft.CodeAnalysis.Completion.CompletionList> =
@@ -89,12 +90,6 @@ type RoslynCompletionServiceWrapper(service: Microsoft.CodeAnalysis.Completion.C
 
         (result :?> System.Threading.Tasks.Task<Microsoft.CodeAnalysis.Completion.CompletionList>)
         |> Async.AwaitTask
-
-    member __.ShouldTriggerCompletion(sourceText, position, completionTrigger) =
-        service.ShouldTriggerCompletion(sourceText, position, completionTrigger)
-
-    member __.GetDescriptionAsync(doc, item, ct) =
-        service.GetDescriptionAsync(doc, item, ct)
 
 /// Orders the items by how well they match the word typed before the cursor (exact, prefix,
 /// camel case, substring) with Roslyn's internal pattern matcher, as Roslyn's LSP server does.
@@ -167,3 +162,32 @@ let rankCompletionItemsByTypedText
         |> List.sortWith compareMatches
         |> List.map fst
         |> Array.ofList
+
+/// Roslyn's completions at the position, without items from unimported namespaces or name
+/// suggestions, ranked by the word typed before it; `None` when Roslyn has none.
+let getCompletionsAsync
+    (doc: Document)
+    (position: int)
+    (trigger: Microsoft.CodeAnalysis.Completion.CompletionTrigger)
+    : Async<Microsoft.CodeAnalysis.Completion.CompletionItem array option> =
+    async {
+        let! ct = Async.CancellationToken
+        let! sourceText = doc.GetTextAsync(ct) |> Async.AwaitTask
+
+        let completionService =
+            Microsoft.CodeAnalysis.Completion.CompletionService.GetService(doc)
+            |> nonNull "Microsoft.CodeAnalysis.Completion.CompletionService.GetService(doc)"
+            |> RoslynCompletionServiceWrapper
+
+        let completionOptions =
+            RoslynCompletionOptions.Default()
+            |> _.WithBool("ShowItemsFromUnimportedNamespaces", false)
+            |> _.WithBool("ShowNameSuggestions", false)
+
+        let! completionList = completionService.GetCompletionsAsync(doc, position, completionOptions, trigger, ct)
+
+        return
+            completionList
+            |> Option.ofObj
+            |> Option.map (rankCompletionItemsByTypedText sourceText position trigger)
+    }
