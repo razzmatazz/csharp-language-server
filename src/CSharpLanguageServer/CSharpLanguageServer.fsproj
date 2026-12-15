@@ -36,6 +36,7 @@
     <Compile Include="Roslyn/Analyzers.fs" />
     <Compile Include="Roslyn/Document.fs" />
     <Compile Include="Roslyn/Symbol.fs" />
+    <Compile Include="Roslyn/Completion.fs" />
     <Compile Include="DocumentationUtil.fs" />
     <Compile Include="DiagnoseCommand.fs" />
     <Compile Include="Lsp/Client.fs" />
