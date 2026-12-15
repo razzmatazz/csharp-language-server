@@ -4,6 +4,8 @@ module CSharpLanguageServer.Roslyn.Completion
 open System
 open System.Reflection
 
+open Microsoft.CodeAnalysis.Text
+
 open CSharpLanguageServer.Util
 
 // the tag Roslyn puts on the values it offers of the type the position expects
@@ -93,3 +95,75 @@ type RoslynCompletionServiceWrapper(service: Microsoft.CodeAnalysis.Completion.C
 
     member __.GetDescriptionAsync(doc, item, ct) =
         service.GetDescriptionAsync(doc, item, ct)
+
+/// Orders the items by how well they match the word typed before the cursor (exact, prefix,
+/// camel case, substring) with Roslyn's internal pattern matcher, as Roslyn's LSP server does.
+/// Equal matches, and the items that don't match, which go last, keep Roslyn's alphabetical
+/// order, which alone would put `OrderSummaryViewModel` ahead of a `viewModel` local.
+let rankCompletionItemsByTypedText
+    (sourceText: SourceText)
+    (position: int)
+    (trigger: Microsoft.CodeAnalysis.Completion.CompletionTrigger)
+    (completionList: Microsoft.CodeAnalysis.Completion.CompletionList)
+    : Microsoft.CodeAnalysis.Completion.CompletionItem array =
+    let items = completionList.ItemsList |> Array.ofSeq
+    let spanStart = completionList.Span.Start
+
+    match sourceText.ToString(TextSpan.FromBounds(spanStart, max spanStart position)) with
+    | "" -> items
+    | typedText ->
+        let completionType name =
+            typeof<Microsoft.CodeAnalysis.Completion.CompletionService>.Assembly
+                .GetType("Microsoft.CodeAnalysis.Completion." + name)
+            |> nonNull name
+
+        let helperType = completionType "PatternMatchHelper"
+        let matchResultType = completionType "MatchResult"
+
+        let filterReason =
+            match trigger.Kind with
+            | Microsoft.CodeAnalysis.Completion.CompletionTriggerKind.Insertion -> "Insertion"
+            | Microsoft.CodeAnalysis.Completion.CompletionTriggerKind.Deletion -> "Deletion"
+            | _ -> "Other"
+            |> fun name -> Enum.Parse(completionType "CompletionFilterReason", name)
+
+        use helper = Activator.CreateInstance(helperType, typedText) :?> IDisposable
+
+        let tryCreateMatchResult =
+            helperType.GetMethod("TryCreateMatchResult") |> nonNull "TryCreateMatchResult"
+
+        let tryMatch index item =
+            let args: obj array =
+                [| item
+                   trigger.Kind
+                   filterReason
+                   -1
+                   false
+                   index
+                   Unchecked.defaultof<obj> |]
+
+            match tryCreateMatchResult.Invoke(helper, args) :?> bool with
+            | true -> Some args[6]
+            | false -> None
+
+        // MatchResult.SortingComparer is an IComparer<MatchResult>
+        let sortingComparer = matchResultType.GetProperty("SortingComparer").GetValue(null)
+
+        let compareMI =
+            typedefof<System.Collections.Generic.IComparer<_>>.MakeGenericType(matchResultType).GetMethod("Compare")
+            |> nonNull "IComparer<MatchResult>.Compare"
+
+        let compareMatches (_, x) (_, y) =
+            match x, y with
+            | Some x, Some y -> compareMI.Invoke(sortingComparer, [| x; y |]) :?> int
+            | Some _, None -> -1
+            | None, Some _ -> 1
+            | None, None -> 0
+
+        // List.sortWith is stable, keeping Roslyn's order among the items that don't match
+        items
+        |> Array.mapi (fun index item -> item, tryMatch index item)
+        |> List.ofArray
+        |> List.sortWith compareMatches
+        |> List.map fst
+        |> Array.ofList
