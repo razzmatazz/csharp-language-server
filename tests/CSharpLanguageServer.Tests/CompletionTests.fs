@@ -1,5 +1,6 @@
 module CSharpLanguageServer.Tests.CompletionTests
 
+open System
 open System.Threading
 open System.Text.Json.Nodes
 
@@ -675,3 +676,38 @@ let ``completion offers HTML elements, attributes and values in cshtml markup`` 
 
     // in element content: nothing
     Assert.That(labels "<p>some |text</p>", Is.Empty)
+
+[<Test>]
+let ``completion ranks a local above a type whose name only contains the typed word`` () =
+    use client = rentFixture "genericProject"
+
+    use classFile = client.Open("Project/ClassForCompletionLocalRanking.cs")
+
+    // `        viewmodel|` inside MethodA, which takes `OrderSummaryViewModel viewModel`
+    let completionParams: CompletionParams =
+        { TextDocument = { Uri = classFile.Uri }
+          Position = { Line = 8u; Character = 17u }
+          WorkDoneToken = None
+          PartialResultToken = None
+          Context =
+            Some
+                { TriggerKind = CompletionTriggerKind.Invoked
+                  TriggerCharacter = None } }
+
+    let completion: U2<CompletionItem array, CompletionList> option =
+        client.Request("textDocument/completion", completionParams)
+
+    let items =
+        match completion with
+        | Some(U2.C2 cl) -> cl.Items
+        | _ -> failwithf "Some (U2.C2 cl) was expected, got %A" completion
+
+    let paramItem = items |> Array.find (fun i -> i.Label = "viewModel")
+    let typeItem = items |> Array.find (fun i -> i.Label = "OrderSummaryViewModel")
+
+    // both match `viewmodel` for the client's filter, which then orders by sortText
+    // (label when absent)
+    let sortKey (i: CompletionItem) =
+        i.SortText |> Option.defaultValue i.Label
+
+    Assert.That(String.CompareOrdinal(sortKey paramItem, sortKey typeItem), Is.LessThan(0))
