@@ -2,7 +2,7 @@ class OrderSummaryViewModel
 {
 }
 
-class ClassForCompletionLocalRanking
+class LocalRankingForCompletion
 {
     public void MethodA(OrderSummaryViewModel viewModel)
     {

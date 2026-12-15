@@ -54,7 +54,7 @@ let ``completion works in a .cs file`` () =
             Assert.That(item.Tags.IsSome, Is.False)
             Assert.That(item.InsertText, Is.EqualTo(Some "MethodA"))
             Assert.That(item.Kind, Is.EqualTo(Some CompletionItemKind.Method))
-            Assert.That(item.SortText, Is.EqualTo(Some "MethodA"))
+            Assert.That(item.SortText |> Option.defaultValue "", Does.EndWith("MethodA"))
             Assert.That(item.FilterText, Is.EqualTo(Some "MethodA"))
             Assert.That(item.InsertTextFormat, Is.EqualTo(None))
             Assert.That(item.CommitCharacters.IsSome, Is.False)
@@ -77,7 +77,7 @@ let ``completion works in a .cs file`` () =
             Assert.That(item.Tags.IsSome, Is.False)
             Assert.That(item.InsertText, Is.EqualTo(Some "GetHashCode"))
             Assert.That(item.Kind, Is.EqualTo(Some CompletionItemKind.Method))
-            Assert.That(item.SortText, Is.EqualTo(Some "GetHashCode"))
+            Assert.That(item.SortText |> Option.defaultValue "", Does.EndWith("GetHashCode"))
             Assert.That(item.FilterText, Is.EqualTo(Some "GetHashCode"))
             Assert.That(item.InsertTextFormat, Is.EqualTo(None))
             Assert.That(item.CommitCharacters.IsSome, Is.False)
@@ -438,13 +438,13 @@ let ``completion offers directives after the Razor transition in cshtml files`` 
     let atLineStart = itemsAt 1u 3u None
     Assert.That(sortTextOf "model" atLineStart, Is.EqualTo(Some "0model"))
     Assert.That(sortTextOf "if" atLineStart, Is.EqualTo(Some "0if"))
-    Assert.That(sortTextOf "Model" atLineStart, Is.EqualTo(Some "Model"))
+    Assert.That(sortTextOf "Model" atLineStart |> Option.defaultValue "", Does.StartWith "1")
 
-    // <p>@Mo|</p>: inline, only keywords are valid, sorting with C# by name
+    // <p>@Mo|</p>: inline, only keywords are valid, sorting after C#
     let midLine = itemsAt 5u 6u None
     Assert.That(midLine |> Array.map _.Label, Does.Not.Contain "model")
     Assert.That(midLine |> Array.map _.Label, Does.Contain "Model")
-    Assert.That(sortTextOf "if" midLine, Is.EqualTo(Some "if"))
+    Assert.That(sortTextOf "if" midLine, Is.EqualTo(Some "2if"))
 
     // an indented line still starts with the `@`
     Assert.That(labelsAt 6u 7u None, Does.Contain "using")

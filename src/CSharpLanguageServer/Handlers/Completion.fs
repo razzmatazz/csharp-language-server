@@ -175,7 +175,7 @@ module Completion =
     let getCompletionsForRazorDocument
         (p: CompletionParams)
         (context: RequestContext)
-        : Async<option<Microsoft.CodeAnalysis.Completion.CompletionList * Document>> =
+        : Async<option<Microsoft.CodeAnalysis.Completion.CompletionItem array * Document>> =
 
         async {
             let! wf, solution = p.TextDocument.Uri |> context.LoadWorkspaceFolder
@@ -278,7 +278,10 @@ module Completion =
                                 )
                                 |> Async.map Option.ofObj
 
-                            return roslynCompletions |> Option.map (fun rcl -> rcl, doc)
+                            return
+                                roslynCompletions
+                                |> Option.map (fun rcl ->
+                                    rankCompletionItemsByTypedText newSourceText position completionTrigger rcl, doc)
         }
 
     /// Where in markup the cursor is, judged from the text before it: markup being typed is
@@ -478,8 +481,8 @@ module Completion =
 
     /// Razor directives and keywords after `@` in a `.cshtml`, to go alongside the C#
     /// completions an implicit expression gets there: at the start of a line, directives and
-    /// keywords, sorting before C# (Roslyn's sort text is the label, and no C# name starts
-    /// with a digit); inline, the keywords only, sorting with C# by name.
+    /// keywords, sorting before C# (whose sort text `handle` starts with `1`); inline, the
+    /// keywords only, sorting after C#.
     let getDirectiveCompletionsForRazorDocument
         (p: CompletionParams)
         (context: RequestContext)
@@ -505,7 +508,7 @@ module Completion =
                         [ yield! razorDirectives |> List.map (item "Razor directive" ((+) "0"))
                           yield! razorKeywords |> List.map (item "Razor keyword" ((+) "0")) ]
                         |> Array.ofList
-                    | Some Inline -> razorKeywords |> List.map (item "Razor keyword" id) |> Array.ofList
+                    | Some Inline -> razorKeywords |> List.map (item "Razor keyword" ((+) "2")) |> Array.ofList
         }
 
     /// Completions in a `.cshtml`'s markup: HTML and tag helper elements after `<`, the
@@ -640,7 +643,7 @@ module Completion =
     let getCompletionsForCSharpDocument
         (p: CompletionParams)
         (context: RequestContext)
-        : Async<option<Microsoft.CodeAnalysis.Completion.CompletionList * Document>> =
+        : Async<option<Microsoft.CodeAnalysis.Completion.CompletionItem array * Document>> =
         async {
             let! wf, _ = context.LoadWorkspaceFolder(p.TextDocument.Uri)
 
@@ -678,7 +681,10 @@ module Completion =
                     else
                         async.Return None
 
-                return roslynCompletions |> Option.map (fun rcl -> rcl, doc)
+                return
+                    roslynCompletions
+                    |> Option.map (fun rcl ->
+                        rankCompletionItemsByTypedText sourceText position completionTrigger rcl, doc)
         }
 
     let handle
@@ -729,36 +735,45 @@ module Completion =
 
             | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
             | Some(roslynCompletions, doc) ->
-                let toLspCompletionItemsWithCacheInfo (completions: Microsoft.CodeAnalysis.Completion.CompletionList) =
+                let toLspCompletionItemsWithCacheInfo
+                    (completions: Microsoft.CodeAnalysis.Completion.CompletionItem array)
+                    =
                     let isPreselected (item: Microsoft.CodeAnalysis.Completion.CompletionItem) =
                         item.Rules.MatchPriority = Microsoft.CodeAnalysis.Completion.MatchPriority.Preselect
 
                     // Roslyn preselects the type the position expects, like an enum's, and tags
                     // the values it offers of that type (`Status.Draft`, `TimeSpan.Zero`): rank
-                    // them above the rest of the scope, which the client would sort first
+                    // them above the rest of the scope
                     let isRankedFirst (item: Microsoft.CodeAnalysis.Completion.CompletionItem) =
                         isPreselected item || item.Tags.Contains roslynTargetTypeMatchTag
 
-                    completions.ItemsList
-                    |> Seq.filter (fun item -> not (isRazorDocument && isRazorGeneratedCodeNoise item.DisplayText))
-                    |> Seq.map (fun item -> (item, Guid.NewGuid() |> string))
-                    |> Seq.map (fun (item, cacheItemId) ->
-                        let sortText =
-                            match isRankedFirst item with
-                            | true -> "0" + item.SortText
-                            | false -> item.SortText
+                    let rankedFirst, rest =
+                        completions
+                        |> Array.filter (fun item ->
+                            not (isRazorDocument && isRazorGeneratedCodeNoise item.DisplayText))
+                        |> Array.partition isRankedFirst
+
+                    let orderedItems = Array.append rankedFirst rest
+
+                    // the client orders by sortText, so prefix it with the item's place in our
+                    // order, keeping Roslyn's sortText after it like Roslyn's LSP server does;
+                    // the leading `1` places C# between a .cshtml's Razor directives and keywords
+                    let indexFormat = "D" + string (max 4 (string orderedItems.Length).Length)
+
+                    orderedItems
+                    |> Array.mapi (fun index item ->
+                        let cacheItemId = Guid.NewGuid() |> string
 
                         let lspCompletionItem =
                             { Ionide.LanguageServerProtocol.Types.CompletionItem.Create item.DisplayText with
                                 Kind = item.Tags |> Seq.tryHead |> Option.map roslynTagToLspCompletion
                                 Preselect = if isPreselected item then Some true else None
-                                SortText = sortText |> optionOfString
+                                SortText = Some("1" + index.ToString(indexFormat) + item.SortText)
                                 FilterText = item.FilterText |> optionOfString
                                 InsertText = item.DisplayText |> optionOfString
                                 Data = cacheItemId |> serialize |> Some }
 
                         (lspCompletionItem, cacheItemId, doc, item))
-                    |> Array.ofSeq
 
                 let lspCompletionItemsWithCacheInfo =
                     roslynCompletions |> toLspCompletionItemsWithCacheInfo
