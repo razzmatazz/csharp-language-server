@@ -3,6 +3,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Fixed
+
+* C# completion ranks items by how well they match the typed word, so a `viewModel` local comes before `OrderSummaryViewModel`
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/460
+
 ## [0.30.0] - 2026-12-14
 
 ### Added
