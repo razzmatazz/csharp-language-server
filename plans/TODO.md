@@ -15,6 +15,17 @@ HTML completion and hover, and semantic tokens for `.cshtml`, built on the Razor
 
 ---
 
+## Razor: option to leave HTML out of `.cshtml` semantic tokens (0.31)
+
+`Handlers/SemanticTokens.fs` sends HTML elements as `type`, attributes as `property` and
+attribute values as `string`. Clients that colour HTML themselves (Emacs's web-mode, tree-sitter
+modes) lose their colours to these: in Emacs, eglot's `face` hides web-mode's `font-lock-face`.
+Add a setting (e.g. `csharp.razor.htmlSemanticTokens`, default on) to drop the `html - element`,
+`html - attribute` and `html - attribute value` tokens while keeping C#, Razor directives,
+comments and tag helpers, so editors like web-mode work as before with 0.31.
+
+---
+
 ## Workspace diagnostics: clean projects are re-checked on every poll
 
 A project with no diagnostics sends no reports, so the client never holds a resultId for it and
