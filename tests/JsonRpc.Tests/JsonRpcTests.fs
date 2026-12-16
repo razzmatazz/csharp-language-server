@@ -2659,3 +2659,41 @@ let testGetRpcStatsTimedCallArmsAndDisarmsTimer () =
     Assert.That(resolvedStats.TimerArmed, Is.EqualTo(false), "Timer must be disarmed after all timed calls resolve")
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
+
+[<Test>]
+let testFailedNotificationHandlerIsLoggedAsRpcError () =
+    let logEntries = System.Collections.Concurrent.ConcurrentQueue<JsonRpcLogEntry>()
+
+    let handler _ctx = async { return failwith "boom" }
+
+    let writeEnd, input = makeOpenInput ()
+    use writeEnd = writeEnd
+    use output = new MemoryStream()
+
+    let server =
+        startJsonRpcTransport input output (Some logEntries.Enqueue) (fun _ ->
+            Map.empty, Map.ofList [ "test/notify", handler ])
+
+    let notification =
+        JsonSerializer.Serialize(
+            {| jsonrpc = "2.0"
+               ``method`` = "test/notify"
+               ``params`` = {| |} |}
+        )
+
+    let bytes = encodeMessage notification
+    writeEnd.Write(bytes, 0, bytes.Length)
+    writeEnd.Flush()
+
+    let isHandlerFailure entry =
+        match entry with
+        | RpcError msg -> msg.Contains("test/notify") && msg.Contains("boom")
+        | _ -> false
+
+    Assert.That(
+        waitUntil 5000 (fun () -> logEntries |> Seq.exists isHandlerFailure),
+        Is.True,
+        "A notification handler's exception must be logged as RpcError with the method name"
+    )
+
+    shutdownJsonRpcTransport server |> Async.RunSynchronously
