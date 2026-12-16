@@ -62,8 +62,8 @@ type PendingCall =
 
 type JsonRpcTransportState =
     {
-        Input: ChannelReader<FrameRead> option
-        Output: ChannelWriter<Frame> option
+        Input: ChannelReader<Result<JsonDocument, JsonRpcFrameError>> option
+        Output: ChannelWriter<JsonDocument> option
         CallHandlers: JsonRpcCallHandlerMap
         NotificationHandlers: JsonRpcNotificationHandlerMap
         NextOutboundRequestId: int
@@ -112,14 +112,14 @@ type HandlerOutcome =
 
 /// What the input channel has to report, see `notifyWhenInputReady`.
 type InputState =
-    | InputFrameAvailable
+    | InputMessageAvailable
     | InputEnded
     | InputFailed of exn
 
 type JsonRpcTransportEvent =
     | Start of
-        input: ChannelReader<FrameRead> *
-        output: ChannelWriter<Frame> *
+        input: ChannelReader<Result<JsonDocument, JsonRpcFrameError>> *
+        output: ChannelWriter<JsonDocument> *
         callHandlers: Map<string, JsonRpcCallHandler> *
         notificationHandlers: Map<string, JsonRpcNotificationHandler>
     | Shutdown of AsyncReplyChannel<unit>
@@ -144,12 +144,12 @@ let nullJE =
 /// Returns at once; when `input` has a frame, ends or fails, posts `InputReady`. Takes
 /// nothing from the channel: the frame is taken by the InputReady arm, only while the
 /// transport is still Active.
-let notifyWhenInputReady postEvent (input: ChannelReader<FrameRead>) =
+let private notifyWhenInputReady postEvent (input: ChannelReader<Result<JsonDocument, JsonRpcFrameError>>) =
     task {
         let! inputState = task {
             try
                 match! input.WaitToReadAsync() with
-                | true -> return InputFrameAvailable
+                | true -> return InputMessageAvailable
                 | false -> return InputEnded
             with ex ->
                 return InputFailed ex
@@ -159,29 +159,30 @@ let notifyWhenInputReady postEvent (input: ChannelReader<FrameRead>) =
     }
     |> ignore
 
-/// Serialise a message onto the output channel, in order, and reply to its sender once it
-/// is queued. If the output is closed, the message is dropped and the transport is told to
-/// shut down.
+/// Put a message on the output channel, in order, and reply to its sender once it is
+/// queued. The channel's reader owns a queued payload and disposes it. If the output is
+/// closed, the message is dropped and the transport is told to shut down.
 let enqueueOutboundMessage postEvent (msg: OutboundMessage) state =
     let log = state.RpcLogEntryCallback |> Option.defaultValue ignore
 
-    let body =
-        let buffer = ArrayBufferWriter<byte>()
-        use writer = new Utf8JsonWriter(buffer)
-        msg.Payload.RootElement.WriteTo(writer)
-        writer.Flush()
-        buffer.WrittenSpan.ToArray()
-
-    let queued = state.Output |> Option.map _.TryWrite(Frame body)
+    let queued =
+        state.Output
+        |> Option.map (fun output ->
+            // logged before queueing: once queued, the payload may be written and disposed
+            // at any moment
+            log (RpcWrite msg.Payload.RootElement)
+            output.TryWrite(msg.Payload))
 
     match queued with
-    | Some true -> log (RpcWrite msg.Payload.RootElement)
+    | Some true -> ()
     | Some false ->
         log (RpcError "enqueueOutboundMessage: output closed, dropping message")
+        msg.Payload.Dispose()
         postEvent OutputClosed
-    | None -> log (RpcWarn "enqueueOutboundMessage: no output, dropping message")
+    | None ->
+        log (RpcWarn "enqueueOutboundMessage: no output, dropping message")
+        msg.Payload.Dispose()
 
-    msg.Payload.Dispose()
     msg.CompletionRC |> Option.iter _.Reply()
     state
 
@@ -248,7 +249,7 @@ let rescheduleTimer (postEvent: JsonRpcTransportEvent -> unit) state =
 /// Reschedule the timer only when a call with a deadline was added or removed: calls without
 /// one don't move the earliest deadline, and rescheduling scans every pending call, which
 /// made many calls in flight quadratic.
-let rescheduleTimerForDeadline (deadline: DateTimeOffset option) postEvent state =
+let private rescheduleTimerForDeadline (deadline: DateTimeOffset option) postEvent state =
     match deadline with
     | Some _ -> rescheduleTimer postEvent state
     | None -> state
@@ -594,34 +595,26 @@ let processEvent postEvent ev state =
 
     | InputReady inputState ->
         match state.Phase, inputState, state.Input with
-        | Active, InputFrameAvailable, Some input ->
+        | Active, InputMessageAvailable, Some input ->
             let taken = input.TryRead()
 
             let state =
                 match taken with
-                | true, Received(Frame body) ->
-                    let payload =
-                        try
-                            Ok(JsonDocument.Parse(ReadOnlyMemory<byte>(body)))
-                        with ex ->
-                            Error ex
+                | true, Ok payload ->
+                    log (RpcRead payload.RootElement)
+                    state |> handleInboundMessagePayload postEvent payload
+                | true, Error(InvalidJson ex) ->
+                    // the id can't be read from invalid JSON, so the reply has a null id
+                    log (RpcError(sprintf "InputReady: invalid JSON, replying with a parse error: %s" (string ex)))
 
-                    match payload with
-                    | Ok payload ->
-                        log (RpcRead payload.RootElement)
-                        state |> handleInboundMessagePayload postEvent payload
-                    | Error ex ->
-                        // the id can't be read from invalid JSON, so the reply has a null id
-                        log (RpcError(sprintf "InputReady: invalid JSON, replying with a parse error: %s" (string ex)))
+                    let errorResponse = makeErrorPayload nullJE (makeError -32700 "Parse error")
 
-                        let errorResponse = makeErrorPayload nullJE (makeError -32700 "Parse error")
-
-                        state
-                        |> enqueueOutboundMessage
-                            postEvent
-                            { Payload = errorResponse
-                              CompletionRC = None }
-                | true, Malformed reason ->
+                    state
+                    |> enqueueOutboundMessage
+                        postEvent
+                        { Payload = errorResponse
+                          CompletionRC = None }
+                | true, Error(MalformedHeader reason) ->
                     log (RpcError(sprintf "InputReady: malformed frame (skipping): %s" reason))
                     state
                 | false, _ -> state // taken by another reader
@@ -887,8 +880,8 @@ let eventLoop (initialState: JsonRpcTransportState) (inbox: MailboxProcessor<Jso
     loop initialState
 
 let startJsonRpcTransport
-    (input: ChannelReader<FrameRead>)
-    (output: ChannelWriter<Frame>)
+    (input: ChannelReader<Result<JsonDocument, JsonRpcFrameError>>)
+    (output: ChannelWriter<JsonDocument>)
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (configure: MailboxProcessor<JsonRpcTransportEvent> -> JsonRpcCallHandlerMap * JsonRpcNotificationHandlerMap)
     =
