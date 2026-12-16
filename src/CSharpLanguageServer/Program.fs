@@ -15,7 +15,7 @@ open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Diagnostics
 open CSharpLanguageServer.Runtime
-open JsonRpc
+open JsonRpc.Transport
 
 type ServerArguments =
     | Stdio

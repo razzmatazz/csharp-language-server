@@ -16,7 +16,7 @@ open CSharpLanguageServer.Types
 open CSharpLanguageServer.Util
 open CSharpLanguageServer.Lsp
 open CSharpLanguageServer.Runtime.RequestScheduling
-open JsonRpc
+open JsonRpc.Transport
 open CSharpLanguageServer.Runtime.DebugInfo
 open CSharpLanguageServer.Runtime.PushDiagnostics
 

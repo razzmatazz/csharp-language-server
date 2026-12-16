@@ -7,7 +7,7 @@ open System.Threading
 
 open NUnit.Framework
 
-open JsonRpc
+open JsonRpc.Transport
 
 /// Throughput benchmark for the transport, run by hand before/after transport changes:
 ///   dotnet test tests/JsonRpc.Tests --filter FullyQualifiedName~Benchmarks --logger "console;verbosity=detailed"

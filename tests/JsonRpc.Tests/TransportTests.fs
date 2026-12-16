@@ -1,4 +1,4 @@
-module JsonRpc.Tests.JsonRpcTests
+module JsonRpc.Tests.TransportTests
 
 open System
 open System.IO
@@ -9,6 +9,7 @@ open System.Threading
 open NUnit.Framework
 
 open JsonRpc
+open JsonRpc.Transport
 
 /// Unwraps a nullable reference, failing the test with `name` when it is null.
 /// NOTE: uses the `'T | null` union annotation rather than the classic `'T when 'T: null`
@@ -73,7 +74,7 @@ let private countMessages (output: MemoryStream) =
     let mutable keepReading = true
 
     while keepReading do
-        let msg = readMessage tempStream |> Async.RunSynchronously
+        let msg = Framing.readMessage tempStream |> Async.RunSynchronously
 
         match msg with
         | Some _ -> count <- count + 1
@@ -89,7 +90,7 @@ let private waitForMessages (output: MemoryStream) (n: int) (timeoutMs: int) =
     output.Position <- 0L
 
     [ for _ in 1..n do
-          let msgBytes = readMessage output |> Async.RunSynchronously
+          let msgBytes = Framing.readMessage output |> Async.RunSynchronously
 
           match msgBytes with
           | None -> ()
@@ -103,7 +104,7 @@ let private waitForResponse (output: MemoryStream) (timeoutMs: int) = async {
     // Give a bit more time for the full response to be written
     do! Async.Sleep 100
     output.Position <- 0L
-    let! msgBytes = readMessage output
+    let! msgBytes = Framing.readMessage output
 
     match msgBytes with
     | None -> return None
