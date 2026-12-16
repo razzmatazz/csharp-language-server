@@ -83,9 +83,9 @@ let private decodeMessages (bytes: byte[]) =
 
         match available, taken with
         | false, _ -> more <- false
-        | true, (true, Received(Frame body)) ->
-            use doc = JsonDocument.Parse(ReadOnlyMemory<byte>(body))
-            messages.Add(doc.RootElement.Clone())
+        | true, (true, Ok message) ->
+            use message = message
+            messages.Add(message.RootElement.Clone())
         | true, _ -> ()
 
     List.ofSeq messages
@@ -2941,7 +2941,7 @@ let testFailedNotificationHandlerIsLoggedAsRpcError () =
 
 [<Test>]
 let testFrameArrivingAfterShutdownIsLeftForTheNextTransport () =
-    let input = Channel.CreateUnbounded<FrameRead>()
+    let input = Channel.CreateUnbounded<Result<JsonDocument, JsonRpcFrameError>>()
     let echo _ctx = async { return Ok(JsonSerializer.SerializeToElement("pong")) }
     use output1 = new MemoryStream()
     use output2 = new MemoryStream()
@@ -2960,7 +2960,7 @@ let testFrameArrivingAfterShutdownIsLeftForTheNextTransport () =
     Assert.That(pendingCall.Wait(TimeSpan.FromSeconds 5.0), Is.True)
 
     let request = """{"jsonrpc":"2.0","id":7,"method":"test/echo","params":{}}"""
-    input.Writer.TryWrite(Received(Frame(Encoding.UTF8.GetBytes request))) |> ignore
+    input.Writer.TryWrite(Ok(JsonDocument.Parse request)) |> ignore
 
     Thread.Sleep 200
     Assert.That(input.Reader.Count, Is.EqualTo(1), "a stopped transport must not take the frame")
@@ -2986,7 +2986,7 @@ let testFrameArrivingAfterShutdownIsLeftForTheNextTransport () =
 
 [<Test>]
 let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
-    let input = Channel.CreateUnbounded<FrameRead>()
+    let input = Channel.CreateUnbounded<Result<JsonDocument, JsonRpcFrameError>>()
     let seen = Collections.Concurrent.ConcurrentQueue<string>()
 
     let notify (ctx: JsonRpcRequestContext) = async {
@@ -3007,9 +3007,7 @@ let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
     shutdownJsonRpcTransport transport1 |> Async.RunSynchronously
 
     let notification (n: string) =
-        Received(
-            Frame(Encoding.UTF8.GetBytes(sprintf """{"jsonrpc":"2.0","method":"test/notify","params":{"n":"%s"}}""" n))
-        )
+        Ok(JsonDocument.Parse(sprintf """{"jsonrpc":"2.0","method":"test/notify","params":{"n":"%s"}}""" n))
 
     input.Writer.TryWrite(notification "owner") |> ignore
     let takenByOwner, _ = input.Reader.TryRead()
@@ -3030,7 +3028,7 @@ let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
 
 [<Test>]
 let testMalformedFrameIsSkippedAndInvalidJsonGetsParseError () =
-    let input = Channel.CreateUnbounded<FrameRead>()
+    let input = Channel.CreateUnbounded<Result<JsonDocument, JsonRpcFrameError>>()
     let logEntries = Collections.Concurrent.ConcurrentQueue<JsonRpcLogEntry>()
     let echo _ctx = async { return Ok(JsonSerializer.SerializeToElement("pong")) }
     use output = new MemoryStream()
@@ -3041,14 +3039,13 @@ let testMalformedFrameIsSkippedAndInvalidJsonGetsParseError () =
         startJsonRpcTransport input.Reader outputFrames (Some logEntries.Enqueue) (fun _ ->
             Map.ofList [ "test/echo", echo ], Map.empty)
 
-    input.Writer.TryWrite(Malformed "missing Content-Length header") |> ignore
-
-    input.Writer.TryWrite(Received(Frame(Encoding.UTF8.GetBytes "{not json")))
+    input.Writer.TryWrite(Error(MalformedHeader "missing Content-Length header"))
     |> ignore
 
-    input.Writer.TryWrite(
-        Received(Frame(Encoding.UTF8.GetBytes """{"jsonrpc":"2.0","id":1,"method":"test/echo","params":{}}"""))
-    )
+    input.Writer.TryWrite(Error(InvalidJson(JsonException "'n' is an invalid start of a value.")))
+    |> ignore
+
+    input.Writer.TryWrite(Ok(JsonDocument.Parse """{"jsonrpc":"2.0","id":1,"method":"test/echo","params":{}}"""))
     |> ignore
 
     let responses = waitForMessages output 2 5000
@@ -3076,7 +3073,7 @@ let testMalformedFrameIsSkippedAndInvalidJsonGetsParseError () =
 
 [<Test>]
 let testInputErrorStopsTheTransport () =
-    let input = Channel.CreateUnbounded<FrameRead>()
+    let input = Channel.CreateUnbounded<Result<JsonDocument, JsonRpcFrameError>>()
     let logEntries = Collections.Concurrent.ConcurrentQueue<JsonRpcLogEntry>()
     use output = new MemoryStream()
 

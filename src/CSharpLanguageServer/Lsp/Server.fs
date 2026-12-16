@@ -2,7 +2,6 @@ module CSharpLanguageServer.Lsp.Server
 
 open System
 open System.Diagnostics
-open System.IO.Pipelines
 open System.Threading.Tasks
 
 open Ionide.LanguageServerProtocol.Server
@@ -251,10 +250,8 @@ let startCore
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (startupWarnings: string list)
     =
-    let input = startFrameReader (PipeReader.Create(Console.OpenStandardInput()))
-
-    let output, outputWritten =
-        startFrameWriter (PipeWriter.Create(Console.OpenStandardOutput()))
+    let stdio =
+        openStreamChannels (Console.OpenStandardInput()) (Console.OpenStandardOutput())
 
     let stateActor =
         MailboxProcessor.Start(
@@ -265,7 +262,7 @@ let startCore
         )
 
     let rpcTransport =
-        startJsonRpcTransport input output rpcLogCallback (fun rpcTransport ->
+        startJsonRpcTransport stdio.Input stdio.Output rpcLogCallback (fun rpcTransport ->
             let lspClient =
                 new CSharpLspClient(sendJsonRpcNotification rpcTransport, sendJsonRpcCall rpcTransport)
 
@@ -274,8 +271,7 @@ let startCore
 
     rpcTransport.PostAndAsyncReply(AwaitShutdown) |> Async.RunSynchronously
 
-    // everything the transport queued is in `output` now: close it and wait for the flush
-    output.Complete()
-    outputWritten.Wait()
+    // everything the transport queued is in the output now: close it and wait for the flush
+    stdio.CloseOutput().Wait()
 
     0 // OK

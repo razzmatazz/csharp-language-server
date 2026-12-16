@@ -5,6 +5,7 @@ open System.Buffers
 open System.IO
 open System.IO.Pipelines
 open System.Text
+open System.Text.Json
 open System.Threading
 open System.Threading.Channels
 open System.Threading.Tasks
@@ -19,7 +20,7 @@ let private frame (body: string) =
     <| Encoding.UTF8.GetBytes body
 
 /// Drain the channel until it completes; frames as readable strings.
-let private readAllFrames (frames: ChannelReader<FrameRead>) = task {
+let private readAllFrames (frames: ChannelReader<Result<JsonDocument, JsonRpcFrameError>>) = task {
     let result = ResizeArray<string>()
     let mutable more = true
 
@@ -30,8 +31,11 @@ let private readAllFrames (frames: ChannelReader<FrameRead>) = task {
 
         match available, taken with
         | false, _ -> more <- false
-        | true, (true, Received(Frame body)) -> result.Add(Encoding.UTF8.GetString body)
-        | true, (true, Malformed reason) -> result.Add("malformed: " + reason)
+        | true, (true, Ok message) ->
+            result.Add(message.RootElement.GetRawText())
+            message.Dispose()
+        | true, (true, Error(MalformedHeader reason)) -> result.Add("malformed: " + reason)
+        | true, (true, Error(InvalidJson _)) -> result.Add("invalid JSON")
         | true, (false, _) -> ()
 
     return List.ofSeq result
@@ -126,6 +130,37 @@ let testBadContentLengthIsMalformedAndReadingContinues () =
     )
 
 [<Test>]
+let testInvalidJsonIsReportedAndReadingContinues () =
+    let pipe = Pipe()
+    let frames = startFrameReader pipe.Reader
+
+    let bytes = Array.concat [ frame "{not json"; frame "[1]" ]
+    pipe.Writer.Write(ReadOnlySpan(bytes))
+    pipe.Writer.Complete()
+
+    Assert.That((readAllFrames frames).Result, Is.EqualTo(box [ "invalid JSON"; "[1]" ]))
+
+[<Test>]
+let testWrittenMessagesReadBackAndAreDisposed () =
+    let pipe = Pipe()
+    let messages, written = startFrameWriter pipe.Writer
+
+    let first = JsonDocument.Parse """{"id":1}"""
+    let second = JsonDocument.Parse """{"a":"x y","b":[1,2]}"""
+    messages.TryWrite(first) |> ignore
+    messages.TryWrite(second) |> ignore
+    messages.Complete()
+
+    Assert.That(written.Wait(TimeSpan.FromSeconds 5.0), Is.True, "the writer finishes")
+
+    let readBack = (readAllFrames (startFrameReader pipe.Reader)).Result
+
+    Assert.That(readBack, Is.EqualTo(box [ """{"id":1}"""; """{"a":"x y","b":[1,2]}""" ]))
+
+    Assert.Throws<ObjectDisposedException>(Action(fun () -> first.RootElement.GetRawText() |> ignore))
+    |> ignore
+
+[<Test>]
 let testEndOfInputMidFrameCompletesTheChannel () =
     let pipe = Pipe()
     let frames = startFrameReader pipe.Reader
@@ -183,3 +218,17 @@ let testReadsAtMostOneFrameAheadOfTheConsumer () =
 
     pipe.Writer.Complete()
     Assert.That((readAllFrames frames).Result, Is.EqualTo(box [ for i in 1..5 -> sprintf "[%d]" i ]))
+
+[<Test>]
+let testStreamChannelsReadInputAndFlushOutputOnClose () =
+    use input = new MemoryStream(Array.concat [ frame """{"id":1}"""; frame "[2]" ])
+    use output = new MemoryStream()
+    let channels = openStreamChannels input output
+
+    Assert.That((readAllFrames channels.Input).Result, Is.EqualTo(box [ """{"id":1}"""; "[2]" ]))
+
+    channels.Output.TryWrite(JsonDocument.Parse """{"reply":true}""") |> ignore
+    Assert.That(channels.CloseOutput().Wait(TimeSpan.FromSeconds 5.0), Is.True, "the output is flushed")
+
+    // the writer disposes the stream when done; ToArray still works on a disposed MemoryStream
+    Assert.That(Encoding.UTF8.GetString(output.ToArray()), Is.EqualTo("Content-Length: 14\r\n\r\n{\"reply\":true}"))

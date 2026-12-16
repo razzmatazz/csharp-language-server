@@ -4,12 +4,10 @@ open System
 open System.Collections.Generic
 open System.Diagnostics
 open System.IO
-open System.IO.Pipelines
 open System.Reflection
 open System.Runtime.InteropServices
 open System.Text
 open System.Threading
-open System.Threading.Channels
 open System.Threading.Tasks
 open System.Xml.Linq
 
@@ -728,14 +726,12 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
     let mutable solutionDir: string option = None
     let mutable solutionLoaded: bool = false
     let mutable rpcTransportOpt: MailboxProcessor<JsonRpcTransportEvent> option = None
-    let mutable rpcOutputOpt: (ChannelWriter<Frame> * Task) option = None
+    let mutable serverStdioOpt: JsonRpcStreamChannels option = None
 
     /// Close the server's stdin once everything queued for it (e.g. "exit") is flushed.
     let closeRpcOutput () =
-        match rpcOutputOpt with
-        | Some(output, written) ->
-            output.TryComplete() |> ignore
-            written.Wait(TimeSpan.FromSeconds 5.0) |> ignore
+        match serverStdioOpt with
+        | Some serverStdio -> serverStdio.CloseOutput().Wait(TimeSpan.FromSeconds 5.0) |> ignore
         | None -> ()
 
     let rpcTransport () =
@@ -844,19 +840,18 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
             client.PostAndReply(fun rc -> ServerStartRequest(clientProfile, solutionDir.Value, rc))
 
         // wire up the JSON-RPC transport on top of the process stdio
-        // server→client direction: we read from server's stdout, write to server's stdin
-        let serverOutputFrames =
-            startFrameReader (PipeReader.Create state.ServerProcess.Value.StandardOutput.BaseStream)
+        // we read from the server's stdout and write to its stdin
+        let serverStdio =
+            openStreamChannels
+                state.ServerProcess.Value.StandardOutput.BaseStream
+                state.ServerProcess.Value.StandardInput.BaseStream
 
-        let serverInputFrames, serverInputWritten =
-            startFrameWriter (PipeWriter.Create state.ServerProcess.Value.StandardInput.BaseStream)
-
-        rpcOutputOpt <- Some(serverInputFrames, serverInputWritten)
+        serverStdioOpt <- Some serverStdio
 
         let transport =
             startJsonRpcTransport
-                serverOutputFrames
-                serverInputFrames
+                serverStdio.Input
+                serverStdio.Output
                 (Some(makeRpcLogCallback client.Post))
                 (configureRpcTransport clientProfile client.Post)
 
