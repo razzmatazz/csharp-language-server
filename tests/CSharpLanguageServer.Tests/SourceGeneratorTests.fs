@@ -32,14 +32,52 @@ let private pullDiagnosticsClientProfile =
                         { defaultClientCapabilities.Workspace.Value with
                             Diagnostics = Some { RefreshSupport = Some true } } } }
 
-/// Build the generator DLL before the server starts, so Roslyn can load it as an analyzer.
-/// The fixture temp dir has no bin/ or obj/, so the DLL does not exist until we build it.
-let private prebuildGenerator (solutionDir: string) =
-    let generatorDir = Path.Combine(solutionDir, "Generator")
-    let exitCode, stdout, stderr = runDotnetBuild generatorDir
+/// The generator, built once per run in a copy of the fixture of its own; `Generator/bin` of
+/// that copy. A build takes seconds and `dotnet build`s run one at a time, so building it for
+/// every fixture copy made these the slowest tests in the suite.
+let private builtGeneratorBinDir =
+    lazy
+        (let fixtureDir =
+            Path.Combine(
+                Path.GetDirectoryName(Reflection.Assembly.GetExecutingAssembly().Location)
+                |> nonNull "test assembly dir",
+                "..",
+                "..",
+                "..",
+                "Fixtures",
+                "projectWithSourceGenerator"
+            )
 
-    if exitCode <> 0 then
-        failwithf "Pre-build of generator failed (exit %d):\nstdout:\n%s\nstderr:\n%s" exitCode stdout stderr
+         let buildDir = prepareTempTestDirFrom (DirectoryInfo fixtureDir)
+         let generatorDir = Path.Combine(buildDir, "Generator")
+         let exitCode, stdout, stderr = runDotnetBuild generatorDir
+
+         if exitCode <> 0 then
+             failwithf "Build of generator failed (exit %d):\nstdout:\n%s\nstderr:\n%s" exitCode stdout stderr
+
+         Path.Combine(generatorDir, "bin"))
+
+[<OneTimeTearDown>]
+let deleteBuiltGenerator () =
+    if builtGeneratorBinDir.IsValueCreated then
+        // Generator/bin -> the fixture copy it was built in
+        Path.GetDirectoryName(Path.GetDirectoryName builtGeneratorBinDir.Value)
+        |> nonNull "generator build dir"
+        |> deleteDirectory
+
+/// Put the built generator DLL in place before the server starts, so Roslyn can load it as an
+/// analyzer: the fixture copy has no bin/, so the DLL does not exist until it is copied in.
+let private prebuildGenerator (solutionDir: string) =
+    let rec copyDir (sourceDir: string) (targetDir: string) =
+        Directory.CreateDirectory targetDir |> ignore
+
+        for file in Directory.GetFiles sourceDir do
+            File.Copy(file, Path.Combine(targetDir, Path.GetFileName file))
+
+        for subdir in Directory.GetDirectories sourceDir do
+            copyDir subdir (Path.Combine(targetDir, Path.GetFileName subdir))
+
+    copyDir builtGeneratorBinDir.Value (Path.Combine(solutionDir, "Generator", "bin"))
 
 // Class.cs line 5 (0-based): "    static void Main() => System.Console.WriteLine(Hello.World);"
 // "Hello" starts at character 52.

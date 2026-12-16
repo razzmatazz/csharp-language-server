@@ -1061,66 +1061,54 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
         file.OpenWithText(text)
         file
 
-/// Serializes all `dotnet build`/`dotnet restore` invocations across the test suite so
-/// that concurrent test runs on Windows (where MSBuild file-locking is stricter) do not
-/// interfere.
-let private dotnetBuildSemaphore = new SemaphoreSlim(1, 1)
-
-/// Run `dotnet <command> <args>` in <paramref name="dir"/>, serialized globally so that at
-/// most one runs at a time.  Returns (exitCode, stdout, stderr).
+/// Run `dotnet <command> <args>` in <paramref name="dir"/>.  Returns (exitCode, stdout, stderr).
 let private runDotnetCommand (command: string) (args: string) (dir: string) =
-    dotnetBuildSemaphore.Wait()
+    // -nodeReuse:false / UseSharedCompilation=false: MSBuild worker nodes and
+    // the shared compiler server outlive the build and inherit the redirected
+    // stdout/stderr descriptors, so ReadToEndAsync never sees EOF even after
+    // `dotnet build` itself has exited (observed in CI hang dumps as a thread
+    // parked forever in Task.GetResultCore inside this function).
+    let psi =
+        ProcessStartInfo("dotnet", sprintf "%s -nodeReuse:false -p:UseSharedCompilation=false %s" command args)
 
-    try
-        // -nodeReuse:false / UseSharedCompilation=false: MSBuild worker nodes and
-        // the shared compiler server outlive the build and inherit the redirected
-        // stdout/stderr descriptors, so ReadToEndAsync never sees EOF even after
-        // `dotnet build` itself has exited (observed in CI hang dumps as a thread
-        // parked forever in Task.GetResultCore inside this function).
-        let psi =
-            ProcessStartInfo("dotnet", sprintf "%s -nodeReuse:false -p:UseSharedCompilation=false %s" command args)
+    psi.WorkingDirectory <- dir
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    psi.UseShellExecute <- false
 
-        psi.WorkingDirectory <- dir
-        psi.RedirectStandardOutput <- true
-        psi.RedirectStandardError <- true
-        psi.UseShellExecute <- false
+    let proc =
+        match Process.Start(psi) with
+        | null -> failwithf "Failed to start dotnet %s process" command
+        | p -> p
 
-        let proc =
-            match Process.Start(psi) with
-            | null -> failwithf "Failed to start dotnet %s process" command
-            | p -> p
+    use _ = proc
+    // Read stdout/stderr asynchronously to prevent deadlocks when pipe buffers fill up.
+    let stdoutTask = proc.StandardOutput.ReadToEndAsync()
+    let stderrTask = proc.StandardError.ReadToEndAsync()
 
-        use _ = proc
-        // Read stdout/stderr asynchronously to prevent deadlocks when pipe buffers fill up.
-        let stdoutTask = proc.StandardOutput.ReadToEndAsync()
-        let stderrTask = proc.StandardError.ReadToEndAsync()
+    let exited = proc.WaitForExit(120_000)
 
-        let exited = proc.WaitForExit(120_000)
+    if not exited then
+        // Kill BEFORE reading the output tasks: reading first would block on
+        // a hung build and the kill would never run.
+        proc.Kill(entireProcessTree = true)
+        proc.WaitForExit()
 
-        if not exited then
-            // Kill BEFORE reading the output tasks: reading first would block on
-            // a hung build, the kill would never run and dotnetBuildSemaphore
-            // would be held for the rest of the run.
-            proc.Kill(entireProcessTree = true)
-            proc.WaitForExit()
+    // Belt and braces: even with the flags above, never block forever on a
+    // pipe some straggler child may still hold open.
+    let readOrGiveUp (t: Task<string>) =
+        if t.Wait(30_000) then
+            t.Result
+        else
+            "(build output unavailable: the pipe is still held open by a child process)"
 
-        // Belt and braces: even with the flags above, never block forever on a
-        // pipe some straggler child may still hold open.
-        let readOrGiveUp (t: Task<string>) =
-            if t.Wait(30_000) then
-                t.Result
-            else
-                "(build output unavailable: the pipe is still held open by a child process)"
+    let stdout = readOrGiveUp stdoutTask
+    let stderr = readOrGiveUp stderrTask
 
-        let stdout = readOrGiveUp stdoutTask
-        let stderr = readOrGiveUp stderrTask
+    if not exited then
+        failwithf "dotnet %s timed out after 120 seconds\nstdout:\n%s\nstderr:\n%s" command stdout stderr
 
-        if not exited then
-            failwithf "dotnet %s timed out after 120 seconds\nstdout:\n%s\nstderr:\n%s" command stdout stderr
-
-        proc.ExitCode, stdout, stderr
-    finally
-        dotnetBuildSemaphore.Release() |> ignore
+    proc.ExitCode, stdout, stderr
 
 /// Run `dotnet build` in <paramref name="dir"/>.  Returns (exitCode, stdout, stderr).
 let runDotnetBuild (dir: string) = runDotnetCommand "build" "" dir
