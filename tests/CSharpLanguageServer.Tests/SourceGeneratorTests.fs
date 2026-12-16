@@ -66,19 +66,98 @@ let private expectedGeneratedUri = expectedGeneratedUriFor "Generated.g.cs"
 // "Hs" starts at character 32. The SDK's Regex generator writes its implementing part.
 let private partialRegexPosition: Position = { Line = 6u; Character = 32u }
 
+/// Windows Restart Manager: which processes hold a file open. Used only to explain a
+/// failure of the DLL locking test below.
+module private RestartManager =
+    open System.Runtime.InteropServices
+
+    [<Struct; StructLayout(LayoutKind.Sequential)>]
+    type RM_UNIQUE_PROCESS =
+        val mutable dwProcessId: int
+        val mutable ProcessStartTime: System.Runtime.InteropServices.ComTypes.FILETIME
+
+    [<Struct; StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)>]
+    type RM_PROCESS_INFO =
+        val mutable Process: RM_UNIQUE_PROCESS
+
+        [<MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)>]
+        val mutable strAppName: string
+
+        [<MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)>]
+        val mutable strServiceShortName: string
+
+        val mutable ApplicationType: int
+        val mutable AppStatus: uint32
+        val mutable TSSessionId: uint32
+
+        [<MarshalAs(UnmanagedType.Bool)>]
+        val mutable bRestartable: bool
+
+    [<DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)>]
+    extern int RmStartSession(uint32& pSessionHandle, int dwSessionFlags, char[] strSessionKey)
+
+    [<DllImport("rstrtmgr.dll")>]
+    extern int RmEndSession(uint32 pSessionHandle)
+
+    [<DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)>]
+    extern int RmRegisterResources(
+        uint32 pSessionHandle,
+        uint32 nFiles,
+        string[] rgsFilenames,
+        uint32 nApplications,
+        nativeint rgApplications,
+        uint32 nServices,
+        nativeint rgsServiceNames
+    )
+
+    [<DllImport("rstrtmgr.dll")>]
+    extern int RmGetList(
+        uint32 dwSessionHandle,
+        uint32& pnProcInfoNeeded,
+        uint32& pnProcInfo,
+        [<In; Out>] RM_PROCESS_INFO[] rgAffectedApps,
+        uint32& lpdwRebootReasons
+    )
+
+    /// "<pid> <app name>" for each process holding `path` open, or why that couldn't be found.
+    let processesHolding (path: string) : string list =
+        let mutable session = 0u
+        let key = Guid.NewGuid().ToString("N").ToCharArray() |> Array.append <| [| char 0 |]
+
+        match RmStartSession(&session, 0, key) with
+        | 0 ->
+            try
+                match RmRegisterResources(session, 1u, [| path |], 0u, 0n, 0u, 0n) with
+                | 0 ->
+                    let mutable needed = 0u
+                    let mutable count = 16u
+                    let mutable reasons = 0u
+                    let infos = Array.zeroCreate<RM_PROCESS_INFO> 16
+
+                    match RmGetList(session, &needed, &count, infos, &reasons) with
+                    | 0 ->
+                        [ for i in 0 .. int count - 1 ->
+                              sprintf "%d %s" infos[i].Process.dwProcessId infos[i].strAppName ]
+                    | err -> [ sprintf "RmGetList failed: %d (%d needed)" err needed ]
+                | err -> [ sprintf "RmRegisterResources failed: %d" err ]
+            finally
+                RmEndSession session |> ignore
+        | err -> [ sprintf "RmStartSession failed: %d" err ]
+
 /// Regression guard for issue #312 (generator DLL locking on Windows).
 ///
 /// Older Roslyn versions (≤4.13) locked analyzer/generator DLLs via
 /// DefaultAnalyzerAssemblyLoader, preventing rebuilds while the server was running.
-/// Roslyn 5.3.0 (used by this project) shadow-copies by default via
-/// ShadowCopyAnalyzerPathResolver, so the bug no longer manifests — this test
-/// passes today and serves as a guard against future regressions.
+/// Roslyn shadow-copies analyzers on Windows (`ShadowCopyAnalyzerAssemblyLoader`), but
+/// whether the server's workspace uses that loader is what this test checks.
 ///
 /// Test sequence:
-///   1. Pre-build the generator so the DLL exists on disk
+///   1. Put the built generator DLL in place
 ///   2. Start the server (loads the DLL as an analyzer reference)
 ///   3. Hover on a generated symbol to force GetCompilationAsync (loads the DLL)
-///   4. Rebuild the generator — succeeds only if the DLL is not locked
+///   4. Change the generator's source and rebuild it — the build must overwrite the DLL
+///      (unchanged sources would leave it alone and pass without testing anything), which
+///      succeeds only if the DLL is not locked
 [<Test>]
 let ``rebuilding a loaded source generator does not fail due to DLL locking`` () =
     // On Linux/macOS file replacement works even with memory-mapped files, so the
@@ -99,18 +178,29 @@ let ``rebuilding a loaded source generator does not fail due to DLL locking`` ()
 
     let _: Hover option = client.Request("textDocument/hover", hoverParams)
 
-    // Attempt to rebuild the generator. Without shadow-copying this would fail on
-    // Windows with an IOException (file in use).
+    // Change the generator, then rebuild it. Without shadow-copying this fails on Windows
+    // with an IOException (file in use) when the build overwrites bin/…/Generator.dll.
     let generatorDir = Path.Combine(client.SolutionDir, "Generator")
+    let generatorSource = Path.Combine(generatorDir, "Generator.cs")
+    File.AppendAllText(generatorSource, "\n// changed, so the rebuild must write a new DLL\n")
 
     let exitCode, stdout, stderr = runDotnetBuild generatorDir
+
+    let holders =
+        match exitCode with
+        | 0 -> []
+        | _ ->
+            Directory.GetFiles(Path.Combine(generatorDir, "bin"), "Generator.dll", SearchOption.AllDirectories)
+            |> List.ofArray
+            |> List.collect RestartManager.processesHolding
 
     Assert.That(
         exitCode,
         Is.EqualTo(0),
         sprintf
-            "dotnet build failed (exit %d) — generator DLL is likely locked:\nstdout:\n%s\nstderr:\n%s"
+            "dotnet build failed (exit %d) — generator DLL is likely locked; held by: %A\nstdout:\n%s\nstderr:\n%s"
             exitCode
+            holders
             stdout
             stderr
     )
