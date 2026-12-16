@@ -46,6 +46,18 @@ generic: nothing about reset or stdio.
     O(n²). Fixed: reschedule only when the call added or removed has a deadline (calls
     without one can't move it). Timed calls still scan; a `Set` of deadlines would make that
     O(log n) too, not needed while few timed calls are in flight.
+11. **Large messages are copied several times, into unpooled arrays.** Found by profiling
+    large documents (see "Profiling large documents" below). Per message: the reader copies
+    the body with `ToArray()`; `makePayload` grows an `ArrayBufferWriter` by doubling (256 B
+    to 2 MB for a 1 MB message) and the `JsonDocument` keeps the last array; the frame writer
+    serialises into its scratch buffer, then `PipeWriter.Write(span)` splits it into 4 KB
+    segments (256 `BufferSegment`s for 1 MB). Every array of 85 KB and more lands on the LOH,
+    so large messages drive gen2 GCs, and zeroing new arrays shows up as CPU.
+12. **Strings are escaped twice.** `JsonElement.WriteTo` unescapes each string and escapes it
+    again (`TryUnescape` + `WriteStringEscapeValue`). It runs in `makePayload` (params,
+    results) and again in the frame writer, though the bytes are already valid JSON.
+13. **Header parsing allocates.** `parseContentLength` decodes the headers to a `string`,
+    then `Split`, `Array.choose`, tuples and `Substring` per frame. Small, but per message.
 
 ## API
 
@@ -200,6 +212,65 @@ Commits on this branch, each green and reviewed before the next; plan updates in
 "All at once" was 6× slower than one at a time: 10k calls queue up on the client. Step 5
 removed the quadratic write queue (8), 1.6× faster; the rest was the quadratic call timer
 (10). With both fixed it is faster than one at a time, as calls overlap: 45× the baseline.
+
+### Profiling large documents
+
+Release build, the benchmark traced with EventPipe (`DOTNET_EnableEventPipe=1`, CPU sampling
+plus `GCAllocationTick`), analysed with TraceEvent in an F# script (CPU samples with blocked
+threads filtered out, sampled allocations by type and by first `JsonRpc` frame). Benchmark
+columns now include process CPU, allocation per message and GCs per generation (both
+transports share the process). Before fixes, M1 Pro:
+
+| Params | Case | ms | CPU ms | KB alloc/msg | GCs 0/1/2 |
+|---|---|---|---|---|---|
+| 78 B ×10k | notifications | 209 | 1372 | 7.7 | 12/0/0 |
+| 78 B ×10k | calls, one at a time | 870 | 3228 | 13.0 | 21/0/0 |
+| 12 KB ×5k | notifications | 533 | 2299 | 32.8 | 33/0/0 |
+| 12 KB ×5k | calls, one at a time | 1149 | 3307 | 72.9 | 71/0/0 |
+| 118 KB ×1k | notifications | 475 | 1379 | 366 | 28/16/9 |
+| 118 KB ×1k | calls, one at a time | 1629 | 2568 | 622 | 48/41/41 |
+| 1.2 MB ×100 | notifications | 406 | 1304 | 4387 | 16/8/3 |
+| 1.2 MB ×100 | calls, one at a time | 1393 | 2382 | 6118 | 7/2/2 |
+
+A large notification allocates ~3.7× its size, a large echo call ~5×.
+
+Where the on-CPU time goes: ~55% in native runtime frames and ~12% `Buffer.ZeroMemoryInternal`
+(GC and zeroing new arrays); ~25% inside `JsonDocument.WriteElementTo`, of which ~13% is
+the double escaping (12); ~7% `JsonDocument.Parse`, which is the work that has to happen.
+
+Sampled allocations, whole run (~5.3 GB, ~3.7 GB of it `byte[]`):
+
+| Site | Sampled | What |
+|---|---|---|
+| `Framing.parseBody` | ~1.44 GB | `body.ToArray()` per inbound message |
+| `Transport.makePayload` (sends, handler replies) | ~1.35 GB | doubling `ArrayBufferWriter`, last array kept by the document |
+| `Transport.handleInboundResponse` | 618 MB | `result.Clone()`, needed: the result outlives the response document |
+| frame writer, `PipeWriter.Write(span)` | ~460 MB | 4 KB `BufferSegment`s for a large body |
+| header parsing | ~100 MB | strings, `Split`, tuples (13) |
+
+Small messages also show thread-pool spinning; that is the benchmark's own
+`Async.RunSynchronously` per message, not the transport.
+
+### Fixes for 11–13
+
+One commit each, benchmark re-run after each and recorded here:
+
+1. **Writer writes the raw bytes** (11, 12): `JsonMarshal.GetRawUtf8Value(doc.RootElement)`
+   (.NET 9+) gives the document's UTF-8 without a copy; write the header and those bytes
+   into one `output.GetSpan(n)` / `Advance(n)`. No scratch buffer, no re-escaping, no 4 KB
+   segment split.
+2. **`makePayload` writes params and results raw, into a buffer sized up front** (11, 12):
+   `WriteRawValue(GetRawUtf8Value el, skipInputValidation = true)`, buffer sized to the raw
+   length plus the envelope. No doubling, no re-escaping.
+3. **Reader parses into a pooled buffer** (11): parse so the document rents its buffer from
+   `ArrayPool` and returns it on `Dispose` (as `JsonDocument.Parse(Stream)` does), instead of
+   `ToArray()`. Inbound requests and notifications then allocate no new arrays.
+4. **Headers parsed from the span** (13): find `Content-Length` and parse the number with
+   `Utf8Parser`, no strings.
+5. Keep the reply `Clone()`: one copy for a value the caller keeps is the honest cost.
+
+Expected: a large notification allocates ~1× its size (the outbound payload), most gen2
+GCs go away, the double-escaping CPU disappears.
 
 ## Docs
 
