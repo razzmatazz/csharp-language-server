@@ -13,11 +13,10 @@ open JsonRpc.Transport
 
 /// Throughput benchmark for the transport, run by hand before/after transport changes:
 ///   dotnet test tests/JsonRpc.Tests --filter FullyQualifiedName~Benchmarks --logger "console;verbosity=detailed"
-/// A client and a server transport talk over two OS pipes, as over stdio.
+/// A client and a server transport talk over two OS pipes, as over stdio, with params from
+/// a small position up to a 1 MB document.
 [<Test; Explicit>]
 let benchmarkTransportThroughput () =
-    let messageCount = 10_000
-
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
@@ -30,7 +29,7 @@ let benchmarkTransportThroughput () =
     use clientInput =
         new IO.Pipes.AnonymousPipeClientStream(IO.Pipes.PipeDirection.In, serverToClient.ClientSafePipeHandle)
 
-    let notificationsReceived = new CountdownEvent(messageCount)
+    let notificationsReceived = new CountdownEvent(1)
 
     let echo (ctx: JsonRpcRequestContext) = async {
         return Ok(ctx.Params |> Option.defaultValue (JsonSerializer.SerializeToElement(null)))
@@ -53,49 +52,72 @@ let benchmarkTransportThroughput () =
     let client =
         startJsonRpcTransport clientInputFrames clientToServerFrames None (fun _ -> Map.empty, Map.empty)
 
-    let payload =
-        JsonSerializer.SerializeToElement(
-            {| uri = "file:///src/Project/Program.cs"
-               position = {| line = 12; character = 34 |} |}
-        )
+    // a line of C# with quotes and a newline, so large payloads exercise string escaping
+    let csharpLine = "        var message = \"hello, world\"; // a typical line of C#\n"
+
+    /// Params of about `size` bytes: a small position for 0, else a `didOpen`-like document.
+    let makeParams (size: int) =
+        match size with
+        | 0 ->
+            JsonSerializer.SerializeToElement(
+                {| uri = "file:///src/Project/Program.cs"
+                   position = {| line = 12; character = 34 |} |}
+            )
+        | _ ->
+            let text = String.replicate (size / csharpLine.Length + 1) csharpLine
+
+            JsonSerializer.SerializeToElement(
+                {| textDocument =
+                    {| uri = "file:///src/Project/Program.cs"
+                       languageId = "csharp"
+                       version = 1
+                       text = text.Substring(0, size) |} |}
+            )
 
     // warm up JIT and pipes
     for _ in 1..200 do
-        sendJsonRpcCall client "bench/echo" payload |> Async.RunSynchronously |> ignore
-
-    let sw = Diagnostics.Stopwatch.StartNew()
-
-    for _ in 1..messageCount do
-        sendJsonRpcNotification client "bench/notify" payload |> Async.RunSynchronously
-
-    Assert.That(notificationsReceived.Wait(TimeSpan.FromSeconds 60.0), Is.True, "all notifications received")
-    let notificationsMs = sw.ElapsedMilliseconds
-
-    sw.Restart()
-
-    for _ in 1..messageCount do
-        sendJsonRpcCall client "bench/echo" payload |> Async.RunSynchronously |> ignore
-
-    let sequentialCallsMs = sw.ElapsedMilliseconds
-
-    sw.Restart()
-
-    let replies =
-        [ for _ in 1..messageCount -> sendJsonRpcCall client "bench/echo" payload ]
-        |> Async.Parallel
+        sendJsonRpcCall client "bench/echo" (makeParams 0)
         |> Async.RunSynchronously
+        |> ignore
 
-    let concurrentCallsMs = sw.ElapsedMilliseconds
+    let measure (name: string) (messageCount: int) (run: unit -> unit) =
+        let sw = Diagnostics.Stopwatch.StartNew()
+        run ()
+        let ms = sw.ElapsedMilliseconds
+        let rate = float messageCount / (float ms / 1000.0)
+        printfn "  %-31s %6d ms  (%8.0f msg/s)" name ms rate
 
-    Assert.That(replies |> Array.forall Result.isOk, Is.True, "all calls succeeded")
+    // the small case keeps 10k messages, so numbers stay comparable with earlier runs
+    let cases =
+        [ 0, 10_000 // a position: most LSP traffic
+          10_000, 5_000
+          100_000, 1_000
+          1_000_000, 100 ] // a big file opened
 
-    let rate ms =
-        float messageCount / (float ms / 1000.0)
+    for size, messageCount in cases do
+        let payload = makeParams size
 
-    printfn "transport throughput, %d messages each:" messageCount
-    printfn "  notifications client -> server: %6d ms  (%8.0f msg/s)" notificationsMs (rate notificationsMs)
-    printfn "  calls, one at a time:           %6d ms  (%8.0f msg/s)" sequentialCallsMs (rate sequentialCallsMs)
-    printfn "  calls, all at once:             %6d ms  (%8.0f msg/s)" concurrentCallsMs (rate concurrentCallsMs)
+        printfn "transport throughput, params of %d bytes, %d messages each:" (payload.GetRawText().Length) messageCount
+
+        notificationsReceived.Reset(messageCount)
+
+        measure "notifications client -> server:" messageCount (fun () ->
+            for _ in 1..messageCount do
+                sendJsonRpcNotification client "bench/notify" payload |> Async.RunSynchronously
+
+            Assert.That(notificationsReceived.Wait(TimeSpan.FromSeconds 120.0), Is.True, "all notifications received"))
+
+        measure "calls, one at a time:" messageCount (fun () ->
+            for _ in 1..messageCount do
+                sendJsonRpcCall client "bench/echo" payload |> Async.RunSynchronously |> ignore)
+
+        measure "calls, all at once:" messageCount (fun () ->
+            let replies =
+                [ for _ in 1..messageCount -> sendJsonRpcCall client "bench/echo" payload ]
+                |> Async.Parallel
+                |> Async.RunSynchronously
+
+            Assert.That(replies |> Array.forall Result.isOk, Is.True, "all calls succeeded"))
 
     shutdownJsonRpcTransport client |> Async.RunSynchronously
     shutdownJsonRpcTransport server |> Async.RunSynchronously
