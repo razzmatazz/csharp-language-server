@@ -39,8 +39,9 @@ background CPU on large solutions. Fix idea: cache server-side the project versi
 
 ## JSON-RPC transport rework
 
-See `plans/jsonrpc-transport-rework.md`: the transport reads and writes frames through
-channels instead of streams, with buffered framing; fixes shutdown not flushing writes, bad
+See `plans/jsonrpc-transport-rework.md`: an idiomatic library shape (namespace, opaque
+`Transport`, signature files), then the transport reads and writes frames through channels
+instead of streams, with buffered framing; fixes shutdown not flushing writes, bad
 `Content-Length` treated as EOF, read errors spinning, strict header parsing, silent
 notification handler failures and a quadratic write queue; lets a process carry several
 sessions on the same streams (needed for reusing server processes in tests, #454).

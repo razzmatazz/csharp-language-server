@@ -1,16 +1,17 @@
 # JSON-RPC transport rework
 
-Status: **planned**. One PR: `src/JsonRpc`, plus its callers moving to the new API.
+Status: **in progress**. One PR: `src/JsonRpc`, plus its callers moving to the new API.
 
 ## Goal
 
-The transport reads and writes frames through channels instead of streams. This fixes the
-problems found in `JsonRpc.fs`, makes I/O faster, and lets a transport be shut down without
-losing input or output so a new one can be started on the same channels. The latter is
-needed to reuse a server process across LSP sessions (#454, branch
-`reuse-server-process-in-tests`: reset handshake, test process pool, ~3× faster suite).
-Reset protocol and server/test reuse are out of scope here. The library stays generic:
-nothing about reset or stdio.
+Give `src/JsonRpc` an idiomatic F# library shape (namespace, opaque transport, small public
+surface), then have the transport read and write frames through channels instead of
+streams. This fixes the problems found in `JsonRpc.fs`, makes I/O faster, and lets a
+transport be shut down without losing input or output so a new one can be started on the
+same channels. The latter is needed to reuse a server process across LSP sessions (#454,
+branch `reuse-server-process-in-tests`: reset handshake, test process pool, ~3× faster
+suite). Reset protocol and server/test reuse are out of scope here. The library stays
+generic: nothing about reset or stdio.
 
 ## Problems
 
@@ -37,21 +38,71 @@ nothing about reset or stdio.
 8. **Quadratic write queue.** `enqueueOutboundMessage` appends with `WriteQueue @ [msg]`,
    O(n) per message, so a slow peer (e.g. a diagnostics or log flood) makes queuing
    quadratic. Every write is also flushed on its own.
+9. **Not a library shape.** One top-level `module JsonRpc` with everything public: the
+   transport's state, events, `processEvent` and read helpers are all API. The handle is a
+   `MailboxProcessor<JsonRpcTransportEvent>`, so the event type has to be public too. Names
+   carry a `JsonRpc` prefix instead of living in a namespace.
 
-## Design
+## API
+
+Following the [F# component design guidelines](https://learn.microsoft.com/dotnet/fsharp/style-guide/component-design-guidelines)
+and FSharp.Core's own pattern (`List` + `List.map`): a namespace, a type plus a module of the
+same name, qualified short names, signature files for the public surface.
 
 ```fsharp
-startJsonRpcTransport (input: ChannelReader<JsonRpcFrame>) (output: ChannelWriter<byte[]>) …
+namespace JsonRpc
 
-// Framing.fs: bytes <-> frames
-startJsonRpcFrameReader : PipeReader -> ChannelReader<JsonRpcFrame>
-startJsonRpcFrameWriter : PipeWriter -> ChannelWriter<byte[]> * Task   // Task: writer loop done
+// Types.fs — shared, public
+type Frame = Body of byte[] | Malformed of reason: string
+[<RequireQualifiedAccess>]
+type LogEntry = Read of JsonElement | Write of JsonElement | Error of string | Warn of string | Debug of string
+type RequestContext = { … }                     // as today
+type CallHandler = RequestContext -> Async<Result<JsonElement, JsonElement>>
+type NotificationHandler = RequestContext -> Async<unit>
+type TransportStats = { … }                     // as today
+
+// HeaderDelimited.fsi — Content-Length framing over pipes
+[<RequireQualifiedAccess>]
+module HeaderDelimited =
+    val startReader : PipeReader -> ChannelReader<Frame>
+    val startWriter : PipeWriter -> ChannelWriter<byte[]> * Task   // Task: writer loop done
+
+// Transport.fsi — opaque handle + its functions
+type Transport
+[<RequireQualifiedAccess>]
+module Transport =
+    val start : input: ChannelReader<Frame> -> output: ChannelWriter<byte[]>
+                -> log: (LogEntry -> unit) option
+                -> configure: (Transport -> Map<string, CallHandler> * Map<string, NotificationHandler>)
+                -> Transport
+    val sendNotification    : Transport -> method: string -> JsonElement -> Async<unit>
+    val sendCall            : Transport -> method: string -> JsonElement -> Async<Result<JsonElement, JsonElement>>
+    val sendCallWithTimeout : Transport -> method: string -> JsonElement -> TimeSpan option -> Async<…>
+    val shutdown            : Transport -> Async<unit>
+    val awaitShutdown       : Transport -> Async<unit>
+    val getStats            : Transport -> Async<TransportStats>
 ```
 
-No `Stream` in the API. Callers mount one with `PipeReader.Create(stream)` /
-`PipeWriter.Create(stream)`; callers already on `System.IO.Pipelines` (sockets, an in-memory
-`Pipe()` in tests) plug in directly. Pipes parse bytes into frames; channels hand frames
-around.
+| Today | New |
+|---|---|
+| `module JsonRpc` (top-level) | `namespace JsonRpc` |
+| `MailboxProcessor<JsonRpcTransportEvent>` | `Transport` (opaque) |
+| `startJsonRpcTransport`, `sendJsonRpcNotification`, `sendJsonRpcCall`, `sendJsonRpcCallWithTimeout`, `shutdownJsonRpcTransport`, `awaitJsonRpcTransportShutdown`, `getJsonRpcStats` | `Transport.start`, `.sendNotification`, `.sendCall`, `.sendCallWithTimeout`, `.shutdown`, `.awaitShutdown`, `.getStats` |
+| `JsonRpcLogEntry` (`RpcRead`, `RpcError`, …) | `LogEntry` (`LogEntry.Read`, `LogEntry.Error`, …; qualified, so `Error` doesn't clash with `Result.Error`) |
+| `JsonRpcRequestContext`, `JsonRpcCallHandler`, `JsonRpcNotificationHandler`, `JsonRpcStats` | `RequestContext`, `CallHandler`, `NotificationHandler`, `TransportStats` |
+| `JsonRpcCallHandlerMap`, `JsonRpcNotificationHandlerMap` | dropped: `Map<string, CallHandler>` etc. |
+| state, events, `processEvent`, `readMessage`, `nullJE`, … | not in the `.fsi`: invisible outside the library |
+
+Files, in compile order: `Types.fs`, `HeaderDelimited.fsi`/`.fs`, `Transport.fsi`/`.fs`.
+`Frame` lives in `Types.fs`, not `HeaderDelimited`, so another framing (e.g.
+`NewlineDelimited`, WebSocket messages) can produce it without depending on this one.
+Consumers write only `open JsonRpc` and call through the module name
+(`Transport.sendCall t …`, `HeaderDelimited.startReader …`). As with FSharp.Core's
+`List`/`Option`/`Result`, both modules are `[<RequireQualifiedAccess>]`: generic names like
+`start`/`shutdown`/`startReader` never land in a caller's scope, and call sites read the same
+everywhere.
+
+## Design
 
 - **Transport input (1):** waits with `WaitToReadAsync()` (takes nothing) and calls
   `TryRead()` only while `Active`. During shutdown the frame stays in the channel for the
@@ -59,23 +110,26 @@ around.
 - **Transport output (2, 8):** serialises each message and `TryWrite`s it to an unbounded
   channel, in order. The channel replaces `WriteQueue`, `PendingWrite` and
   `MessageWriteComplete`. A completed channel (the writer failed) shuts the transport down,
-  as a write error does today. `sendJsonRpcNotification` returns once the message is queued.
+  as a write error does today. `Transport.sendNotification` returns once the message is
+  queued.
 - **One transport at a time** per pair of channels, started after the previous one has
   stopped. Each has its own request ids (from 1), handlers and state. Between transports
   the owner may read and write frames on the channels directly (e.g. a reset handshake):
   a stopped transport never takes input, so nothing races it.
 - **Disposal:** a stopped transport's actor is disposed, so a process carrying many sessions
   doesn't keep one actor per past session (optional, small).
-- **Guarantee:** once `shutdownJsonRpcTransport` returns, every message the transport
-  produced is in the output channel, after everything earlier and before anything a later
-  transport writes, and every unhandled frame is still in the input channel. To flush on
-  exit, the owner completes the output channel and awaits the writer's `Task`.
-- **Frames:** `JsonRpcFrame = Body of byte[] | Malformed of reason` (3: logged and skipped).
-  The input channel completing = EOF; completing with an exception = read error, logged and
-  treated as EOF (4).
-- **Framing (3, 4, 5, 7, 8):** the two loops are the LSP framing every client needs, not
-  convenience wrappers. Clients with other sources or sinks (WebSocket messages, tests) use
-  channels directly.
+- **Guarantee:** once `Transport.shutdown` returns, every message the transport produced is
+  in the output channel, after everything earlier and before anything a later transport
+  writes, and every unhandled frame is still in the input channel. To flush on exit, the
+  owner completes the output channel and awaits the writer's `Task`.
+- **Frames:** `Malformed` frames (3) are logged and skipped. The input channel completing =
+  EOF; completing with an exception = read error, logged and treated as EOF (4).
+- **`HeaderDelimited` (3, 4, 5, 7, 8):** the two loops are the LSP framing every client
+  needs, not convenience wrappers. No `Stream` in the API: callers mount one with
+  `PipeReader.Create(stream)` / `PipeWriter.Create(stream)`; callers already on
+  `System.IO.Pipelines` (sockets, an in-memory `Pipe()` in tests) plug in directly. Pipes
+  parse bytes into frames; channels hand frames around. Both ship in the base runtime, no
+  package needed.
   - Reader: one loop over the `PipeReader`, parsing headers from its buffer (split on the
     first `:`, value trimmed, names case-insensitive), copying the body out, and
     `AdvanceTo` past the frame; a partial frame is left unconsumed until more bytes arrive.
@@ -92,11 +146,12 @@ around.
   request. Concurrency limits belong above the transport (csharp-ls has
   `RequestScheduling.fs`). Output is unbounded, as today: the actor can't wait on a full
   channel.
-- **Notification failures (6):** log `RpcError` with the method name and exception, as for
-  calls. Once fixed, drop the workaround paragraph from `AGENTS.md`.
-- **Callers:** `Lsp/Server.fs`, the test client (`Tooling.fs`) and `JsonRpc.Tests` mount
-  their streams with `PipeReader.Create` / `PipeWriter.Create`, start a frame reader and
-  writer and pass the channels; the server completes the output channel and awaits the
+- **Notification failures (6):** log `LogEntry.Error` with the method name and exception, as
+  for calls. Once fixed, drop the workaround paragraph from `AGENTS.md`.
+- **Callers:** `Lsp/Server.fs`, `Program.fs`, `Runtime/ServerStateLoop.fs`,
+  `Runtime/DebugInfo.fs`, the test client (`Tooling.fs`) and `JsonRpc.Tests` move to the new
+  names (step 2), then mount their streams with `PipeReader.Create` / `PipeWriter.Create`
+  and pass channels (steps 4–5); the server completes the output channel and awaits the
   writer before exiting. New framing tests use an in-memory `Pipe()`; the benchmark keeps
   OS pipes (mounted the same way) so numbers stay comparable.
 
@@ -115,22 +170,34 @@ around.
 - an input that throws stops the transport once, without spinning
 - `Content-Length:123` without a space is accepted; frames split across reads and several
   frames in one read are parsed correctly
-- a throwing notification handler produces an `RpcError` log entry
+- a throwing notification handler produces a `LogEntry.Error`
 - before/after: time to push ~10k small messages through a transport pair (recorded in the
   PR, not a test)
 
 ## Steps
 
-Commits on this branch, each green and reviewed before the next.
+Commits on this branch, each green and reviewed before the next; plan updates in their own
+`docs(plans)` commits.
 
-0. ✅ **Baseline:** `benchmarkTransportThroughput` (`[<Explicit>]`, `tests/JsonRpc.Tests/Benchmarks.fs`) — client
-   and server transports over two OS pipes, 10k messages per case.
+0. ✅ **Baseline:** `benchmarkTransportThroughput` (`[<Explicit>]`,
+   `tests/JsonRpc.Tests/Benchmarks.fs`) — client and server transports over two OS pipes,
+   10k messages per case.
 1. ✅ **Notification failures logged** (6), drop the `AGENTS.md` workaround.
-2. **Frame reader** in `Framing.fs`, tested on its own; transport untouched (3, 4, 5, 7).
-3. **Transport input from the channel** (1); callers updated in a separate commit.
-4. **Frame writer and output channel** (2, 8); server flushes the writer on exit.
-5. **Polish:** actor disposal, README, CHANGELOG, mark ready.
-6. *(optional, local only)* rebase #454's handshake and test pool onto the new API and run
+2. **Library shape** (9), no behaviour change; three commits:
+   1. `JsonRpc.fs` → `Transport.fs` with `namespace JsonRpc` + `[<AutoOpen>] module
+      Transport` as a stopgap, so callers compile unchanged; shared types move to
+      `Types.fs`.
+   2. Opaque `Transport` type + module, the renames above, `AutoOpen` removed; callers
+      updated.
+   3. `Transport.fsi`: only the API above is public. Tests stop using `readMessage`
+      (test-local frame decoding instead).
+3. **`HeaderDelimited.startReader`**, tested on its own with an in-memory `Pipe()`;
+   transport untouched (3, 4, 5, 7).
+4. **Transport input from the channel** (1); callers updated in a separate commit.
+5. **`HeaderDelimited.startWriter` and the output channel** (2, 8); server flushes the
+   writer on exit.
+6. **Polish:** actor disposal, README, CHANGELOG, mark ready.
+7. *(optional, local only)* rebase #454's handshake and test pool onto the new API and run
    the suite, to validate the design.
 
 ### Benchmark
@@ -138,7 +205,7 @@ Commits on this branch, each green and reviewed before the next.
 `dotnet test tests/JsonRpc.Tests --filter FullyQualifiedName~Benchmarks --logger "console;verbosity=detailed"`
 — milliseconds for 10k messages, median of 3 runs, M1 Pro, SDK 11.0.100:
 
-| Case | Baseline | After 3 | After 4 |
+| Case | Baseline | After 4 | After 5 |
 |---|---|---|---|
 | notifications client → server | 614 | | |
 | calls, one at a time | 1418 | | |
@@ -149,7 +216,8 @@ queue up on the client.
 
 ## Docs
 
-README: channel I/O, "mounting a `Stream`" example (`PipeReader.Create` / `PipeWriter.Create`,
-frame reader and writer, flushing on exit), using channels with other sources, the shutdown guarantee, backpressure, and read
+README: the namespace and `Transport` API, channel I/O, "mounting a `Stream`" example
+(`PipeReader.Create` / `PipeWriter.Create`, `HeaderDelimited` reader and writer, flushing on
+exit), using channels with other sources, the shutdown guarantee, backpressure, and read
 errors now ending the input (it currently says they're retried). CHANGELOG: one `Fixed` line
-for the transport fixes.
+for the transport fixes (the API change isn't user-visible).
