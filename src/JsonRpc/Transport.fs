@@ -1,7 +1,8 @@
 /// JSON-RPC 2.0 transport implementation for the Language Server Protocol.
 /// This module is JSON-RPC 2.0 only — JSON-RPC 1.0 messages are not supported.
 /// LSP mandates JSON-RPC 2.0 exclusively, so no 1.0 compatibility is needed or provided.
-module JsonRpc
+[<AutoOpen>]
+module JsonRpc.Transport
 
 open System
 open System.Buffers

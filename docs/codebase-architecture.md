@@ -19,7 +19,7 @@ csharp-language-server/
 ├── docs/
 │
 ├── src/JsonRpc/                     # ── JSON-RPC 2.0 transport library (no server deps) ──
-│   ├── JsonRpc.fs                   # Custom JSON-RPC 2.0 over an input/output stream pair (MailboxProcessor)
+│   ├── Transport.fs                 # Custom JSON-RPC 2.0 over an input/output stream pair (MailboxProcessor)
 │   └── README.md                    # Transport API documentation
 │
 ├── src/CSharpLanguageServer/        # ── Main server project ──
@@ -105,7 +105,7 @@ Program.fs  →  Server.startCore (Lsp/Server.fs)
                 └─ JsonRpcTransport reads/writes JSON-RPC over stdin/stdout
 ```
 
-### 3.2 JSON-RPC Transport (`src/JsonRpc/JsonRpc.fs`)
+### 3.2 JSON-RPC Transport (`src/JsonRpc/`)
 
 See [src/JsonRpc/README.md](../src/JsonRpc/README.md) for full API documentation.
 
@@ -396,7 +396,7 @@ Tests do **not** use in-process hosting. Instead:
    `CSharpLanguageServer` executable relative to the test assembly, creates a
    `ProcessStartInfo` with `RedirectStandardInput/Output/Error = true`
 
-2. **Communicates via stdin/stdout using `JsonRpc.fs`** — `LoadSolution` calls
+2. **Communicates via stdin/stdout using `src/JsonRpc`** — `LoadSolution` calls
    `startJsonRpcTransport` on the server's stdio streams, registering handlers for all
    server→client calls and notifications. A thin `MailboxProcessor<LspClientEvent>` (the
    "state actor") holds observable state (`RpcLog`, `PushDiagnostics`, etc.); the transport
