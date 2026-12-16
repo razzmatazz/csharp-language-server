@@ -820,7 +820,18 @@ let processEvent postEvent ev state =
             let wireId = ctx |> Option.bind _.WireId
 
             match wireId with
-            | None -> newState
+            | None ->
+                // a notification: no reply to send, but a failure must not go unnoticed
+                match outcome, ctx with
+                | HandlerFailed ex, Some ctx ->
+                    log (
+                        RpcError(
+                            sprintf "processEvent: handler failed for notification '%s': %s" ctx.MethodName (string ex)
+                        )
+                    )
+                | _ -> ()
+
+                newState
             | Some wireId ->
                 let responsePayload =
                     match outcome with

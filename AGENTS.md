@@ -35,11 +35,9 @@ dispose and often pinpoints the problem without any code changes.  Key fields:
 `requestQueue.stats` (suspiciously short `avgDurationMs` on a notification = it crashed
 silently before doing any work), `workspace.folders` (empty = no solution loaded).
 
-**Silent notification failures:** notification handlers (`initialized`, `textDocument/didOpen`,
-…) throw into `Async.StartWithContinuations` in `JsonRpc.fs`, which discards the
-exception — no wire error is sent.  If the crash happens inside `deserialize` (e.g. a new
-STJ path that can't round-trip `unit` or an array-typed erased-union case), wrap it in
-`try`/`catch` + `eprintfn` + `reraise()` in `wrapHandler` (`Lsp/Server.fs`) to surface it.
+**Notification failures:** notification handlers (`initialized`, `textDocument/didOpen`,
+…) have no reply, so a crash sends no wire error. It is logged instead, as
+`RPC error: processEvent: handler failed for notification '<method>'` on server stderr.
 
 ## Iteration Style
 
