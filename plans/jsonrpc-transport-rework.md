@@ -111,6 +111,34 @@ startJsonRpcFrameWriter : Stream -> ChannelWriter<byte[]> * Task   // Task: writ
 - before/after: time to push ~10k small messages through a transport pair (recorded in the
   PR, not a test)
 
+## Steps
+
+Commits on this branch, each green and reviewed before the next.
+
+0. ✅ **Baseline:** `benchmarkTransportThroughput` (`[<Explicit>]`, `tests/JsonRpc.Tests/Benchmarks.fs`) — client
+   and server transports over two OS pipes, 10k messages per case.
+1. **Notification failures logged** (6), drop the `AGENTS.md` workaround.
+2. **Frame reader** in `Framing.fs`, tested on its own; transport untouched (3, 4, 5, 7).
+3. **Transport input from the channel** (1); callers updated in a separate commit.
+4. **Frame writer and output channel** (2, 8); server flushes the writer on exit.
+5. **Polish:** actor disposal, README, CHANGELOG, mark ready.
+6. *(optional, local only)* rebase #454's handshake and test pool onto the new API and run
+   the suite, to validate the design.
+
+### Benchmark
+
+`dotnet test tests/JsonRpc.Tests --filter FullyQualifiedName~Benchmarks --logger "console;verbosity=detailed"`
+— milliseconds for 10k messages, median of 3 runs, M1 Pro, SDK 11.0.100:
+
+| Case | Baseline | After 3 | After 4 |
+|---|---|---|---|
+| notifications client → server | 614 | | |
+| calls, one at a time | 1418 | | |
+| calls, all at once | 8904 | | |
+
+"All at once" being 6× slower than one at a time is the quadratic write queue (8): 10k calls
+queue up on the client.
+
 ## Docs
 
 README: channel I/O, "mounting a `Stream`" example (frame reader and writer, flushing on

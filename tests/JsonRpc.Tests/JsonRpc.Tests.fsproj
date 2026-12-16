@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="AssemblyInfo.fs" />
     <Compile Include="JsonRpcTests.fs" />
+    <Compile Include="Benchmarks.fs" />
   </ItemGroup>
 
   <ItemGroup>
