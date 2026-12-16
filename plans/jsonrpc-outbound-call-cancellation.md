@@ -27,7 +27,7 @@ by hand.
 4. Test client: let `Request` take a `CancellationToken` (or add `RequestAsync`), then
    switch the held-poll cancellation test in `DiagnosticTests.fs` to it.
 
-## Tests (`JsonRpcTests.fs`)
+## Tests (`TransportTests.fs`)
 
 - Cancelling a pending call sends `$/cancelRequest` with its id and fails the call with
   -32800.
