@@ -245,6 +245,14 @@ let rescheduleTimer (postEvent: JsonRpcTransportEvent -> unit) state =
             let t = new Threading.Timer(cb, null, delayMs, Threading.Timeout.Infinite)
             { state with Timer = Some t }
 
+/// Reschedule the timer only when a call with a deadline was added or removed: calls without
+/// one don't move the earliest deadline, and rescheduling scans every pending call, which
+/// made many calls in flight quadratic.
+let rescheduleTimerForDeadline (deadline: DateTimeOffset option) postEvent state =
+    match deadline with
+    | Some _ -> rescheduleTimer postEvent state
+    | None -> state
+
 let makeErrorPayload (id: JsonElement) (error: JsonElement) : JsonDocument =
     makePayload (fun w ->
         w.WriteStartObject()
@@ -473,7 +481,7 @@ let handleInboundResponse postEvent (payload: JsonDocument) state =
             { state with
                 PendingOutboundCalls = state.PendingOutboundCalls |> Map.remove idVal }
 
-        newState |> rescheduleTimer postEvent
+        newState |> rescheduleTimerForDeadline pending.Deadline postEvent
 
     | None ->
         payload.Dispose()
@@ -693,7 +701,7 @@ let processEvent postEvent ev state =
                 postEvent
                 { Payload = payload
                   CompletionRC = None }
-            |> rescheduleTimer postEvent
+            |> rescheduleTimerForDeadline pendingCall.Deadline postEvent
 
     | HandlerTerminated(ordinal, outcome) ->
         let ctx = state.RunningInboundHandlers |> Map.tryFind ordinal
