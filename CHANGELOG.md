@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 * Files open in the editor are owned by the editor and no longer reloaded or removed when they change on disk
   - Reported by @rivalth in https://github.com/razzmatazz/csharp-language-server/issues/462, fixed by @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/463
-* The server's last messages are no longer lost on exit, a malformed message header is skipped instead of ending the session, and stdio is read and written faster
+* The server's last messages are no longer lost on exit, a malformed message header is skipped instead of ending the session, a message that isn't valid JSON gets a parse error reply, and stdio is read and written faster
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/464
 
 ## [0.30.0] - 2026-12-14

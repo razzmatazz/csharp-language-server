@@ -611,8 +611,16 @@ let processEvent postEvent ev state =
                         log (RpcRead payload.RootElement)
                         state |> handleInboundMessagePayload postEvent payload
                     | Error ex ->
-                        log (RpcError(sprintf "InputReady: invalid JSON (skipping): %s" (string ex)))
+                        // the id can't be read from invalid JSON, so the reply has a null id
+                        log (RpcError(sprintf "InputReady: invalid JSON, replying with a parse error: %s" (string ex)))
+
+                        let errorResponse = makeErrorPayload nullJE (makeError -32700 "Parse error")
+
                         state
+                        |> enqueueOutboundMessage
+                            postEvent
+                            { Payload = errorResponse
+                              CompletionRC = None }
                 | true, Malformed reason ->
                     log (RpcError(sprintf "InputReady: malformed frame (skipping): %s" reason))
                     state

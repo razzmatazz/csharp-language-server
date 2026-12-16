@@ -3029,7 +3029,7 @@ let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
     shutdownJsonRpcTransport transport2 |> Async.RunSynchronously
 
 [<Test>]
-let testMalformedFrameAndInvalidJsonAreLoggedAndSkipped () =
+let testMalformedFrameIsSkippedAndInvalidJsonGetsParseError () =
     let input = Channel.CreateUnbounded<FrameRead>()
     let logEntries = Collections.Concurrent.ConcurrentQueue<JsonRpcLogEntry>()
     let echo _ctx = async { return Ok(JsonSerializer.SerializeToElement("pong")) }
@@ -3051,10 +3051,15 @@ let testMalformedFrameAndInvalidJsonAreLoggedAndSkipped () =
     )
     |> ignore
 
-    let response = waitForResponse output 5000 |> Async.RunSynchronously
+    let responses = waitForMessages output 2 5000
 
-    Assert.That(response.IsSome, Is.True, "the frame after the bad ones is handled")
-    Assert.That(response.Value.GetProperty("id").GetInt32(), Is.EqualTo(1))
+    Assert.That(responses.Length, Is.EqualTo(2), "a parse error reply, then the echo reply")
+
+    let parseError = responses[0]
+    Assert.That(parseError.GetProperty("id").ValueKind, Is.EqualTo(JsonValueKind.Null))
+    Assert.That(parseError.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32700))
+
+    Assert.That(responses[1].GetProperty("id").GetInt32(), Is.EqualTo(1), "the frame after the bad ones is handled")
 
     let errors =
         logEntries
