@@ -10,6 +10,9 @@ open System.Text
 open System.Text.Json
 open System.Text.Json.Nodes
 open System.Threading
+open System.Threading.Channels
+
+open JsonRpc.Framing
 
 type JsonRpcLogEntry =
     | RpcRead of JsonElement
@@ -60,9 +63,8 @@ type PendingCall =
 
 type JsonRpcTransportState =
     {
-        Input: Stream option
+        Input: ChannelReader<Frame> option
         Output: Stream option
-        PendingRead: Async<unit> option
         PendingWrite: Async<unit> option
         WriteQueue: OutboundMessage list
         CallHandlers: JsonRpcCallHandlerMap
@@ -92,7 +94,6 @@ type JsonRpcTransportState =
 let emptyTransportState =
     { Input = None
       Output = None
-      PendingRead = None
       PendingWrite = None
       WriteQueue = []
       CallHandlers = Map.empty
@@ -114,10 +115,16 @@ type HandlerOutcome =
     | HandlerFailed of exn
     | HandlerCancelled
 
+/// What the input channel has to report, see `notifyWhenInputReady`.
+type InputState =
+    | InputFrameAvailable
+    | InputEnded
+    | InputFailed of exn
+
 type JsonRpcTransportEvent =
-    | Start of Stream * Stream * Map<string, JsonRpcCallHandler> * Map<string, JsonRpcNotificationHandler>
+    | Start of ChannelReader<Frame> * Stream * Map<string, JsonRpcCallHandler> * Map<string, JsonRpcNotificationHandler>
     | Shutdown of AsyncReplyChannel<unit>
-    | InboundMessage of Result<JsonDocument option, Exception> // JsonDocument should be disposed by the handler
+    | InputReady of InputState
     | MessageWriteComplete of success: bool * message: OutboundMessage
     | SendNotification of methodName: string * methodParams: JsonElement * AsyncReplyChannel<unit>
     | SendCall of
@@ -135,23 +142,23 @@ let nullJE =
     use nullDoc = JsonDocument.Parse("null")
     nullDoc.RootElement.Clone()
 
-let startInboundMessageRead log postEvent (input: Stream) =
-    let readOp = async {
-        try
-            let! msg = Framing.readMessage input
+/// Returns at once; when `input` has a frame, ends or fails, posts `InputReady`. Takes
+/// nothing from the channel: the frame is taken by the InputReady arm, only while the
+/// transport is still Active.
+let notifyWhenInputReady postEvent (input: ChannelReader<Frame>) =
+    task {
+        let! inputState = task {
+            try
+                match! input.WaitToReadAsync() with
+                | true -> return InputFrameAvailable
+                | false -> return InputEnded
+            with ex ->
+                return InputFailed ex
+        }
 
-            let doc =
-                msg |> Option.map (fun msg -> JsonDocument.Parse(ReadOnlyMemory<byte>(msg)))
-
-            doc |> Option.iter (fun doc -> log (RpcRead doc.RootElement))
-
-            postEvent (InboundMessage(Ok doc))
-        with ex ->
-            postEvent (InboundMessage(Error ex))
+        postEvent (InputReady inputState)
     }
-
-    Async.Start readOp
-    readOp
+    |> ignore
 
 let writeMessage log postEvent (output: Stream) msg = async {
     try
@@ -545,7 +552,6 @@ let beginShutdown postEvent (shutdownWaiter: AsyncReplyChannel<unit> option) sta
 
     { state with
         Input = None
-        PendingRead = None
         PendingOutboundCalls = Map.empty
         Timer = None
         Phase = ShuttingDown
@@ -568,14 +574,13 @@ let processEvent postEvent ev state =
 
     match ev with
     | Start(input, output, callHandlers, notificationHandlers) ->
-        let readOp = input |> startInboundMessageRead log postEvent
+        notifyWhenInputReady postEvent input
 
         { state with
             Input = Some input
             Output = Some output
             CallHandlers = callHandlers
-            NotificationHandlers = notificationHandlers
-            PendingRead = Some readOp }
+            NotificationHandlers = notificationHandlers }
 
     | MessageWriteComplete(success, msg) ->
         msg.Payload.Dispose()
@@ -602,31 +607,49 @@ let processEvent postEvent ev state =
             |> beginShutdown postEvent None
             |> tryFireShutdownWaiters
 
-    | InboundMessage result ->
-        match result with
-        | Ok payload ->
-            match payload with
-            | Some payload ->
-                let newState = state |> handleInboundMessagePayload postEvent payload
+    | InputReady inputState ->
+        match state.Phase, inputState, state.Input with
+        | Active, InputFrameAvailable, Some input ->
+            let taken = input.TryRead()
 
-                let pendingRead =
-                    newState.Input |> Option.map (startInboundMessageRead log postEvent)
+            let state =
+                match taken with
+                | true, Body body ->
+                    let payload =
+                        try
+                            Ok(JsonDocument.Parse(ReadOnlyMemory<byte>(body)))
+                        with ex ->
+                            Error ex
 
-                { newState with
-                    PendingRead = pendingRead }
+                    match payload with
+                    | Ok payload ->
+                        log (RpcRead payload.RootElement)
+                        state |> handleInboundMessagePayload postEvent payload
+                    | Error ex ->
+                        log (RpcError(sprintf "InputReady: invalid JSON (skipping): %s" (string ex)))
+                        state
+                | true, Malformed reason ->
+                    log (RpcError(sprintf "InputReady: malformed frame (skipping): %s" reason))
+                    state
+                | false, _ -> state // taken by another reader
 
-            | None ->
-                // EOF on input — full shutdown: fail pending outbound calls, cancel all
-                // running inbound handlers, move to ShuttingDown, then drain.
-                // Unlike explicit Shutdown there is no reply channel to push, but any
-                // existing AwaitShutdown waiters will be fired once the map empties.
-                state |> beginShutdown postEvent None |> tryFireShutdownWaiters
+            notifyWhenInputReady postEvent input
+            state
 
-        | Error ex ->
-            log (RpcError(sprintf "InboundMessage: read error (retrying): %s" (string ex)))
-            let pendingRead = state.Input |> Option.map (startInboundMessageRead log postEvent)
+        | Active, InputEnded, _ ->
+            // EOF on input — full shutdown: fail pending outbound calls, cancel all
+            // running inbound handlers, move to ShuttingDown, then drain.
+            // Unlike explicit Shutdown there is no reply channel to push, but any
+            // existing AwaitShutdown waiters will be fired once the map empties.
+            state |> beginShutdown postEvent None |> tryFireShutdownWaiters
 
-            { state with PendingRead = pendingRead }
+        | Active, InputFailed ex, _ ->
+            log (RpcError(sprintf "InputReady: read error, stopping: %s" (string ex)))
+            state |> beginShutdown postEvent None |> tryFireShutdownWaiters
+
+        | _ ->
+            // shutting down or stopped (or no input): leave any frame for the next reader
+            state
 
     | Shutdown rc ->
         // Fail pending calls, cancel all running handlers, move to ShuttingDown.
@@ -872,7 +895,7 @@ let eventLoop (initialState: JsonRpcTransportState) (inbox: MailboxProcessor<Jso
     loop initialState
 
 let startJsonRpcTransport
-    (input: Stream)
+    (input: ChannelReader<Frame>)
     (output: Stream)
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (configure: MailboxProcessor<JsonRpcTransportEvent> -> JsonRpcCallHandlerMap * JsonRpcNotificationHandlerMap)

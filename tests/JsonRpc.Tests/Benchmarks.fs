@@ -2,11 +2,13 @@ module JsonRpc.Tests.Benchmarks
 
 open System
 open System.IO
+open System.IO.Pipelines
 open System.Text.Json
 open System.Threading
 
 open NUnit.Framework
 
+open JsonRpc.Framing
 open JsonRpc.Transport
 
 /// Throughput benchmark for the transport, run by hand before/after transport changes:
@@ -36,12 +38,16 @@ let benchmarkTransportThroughput () =
 
     let count (_: JsonRpcRequestContext) = async { notificationsReceived.Signal() |> ignore }
 
+    let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
+
     let server =
-        startJsonRpcTransport serverInput serverToClient None (fun _ ->
+        startJsonRpcTransport serverInputFrames serverToClient None (fun _ ->
             Map.ofList [ "bench/echo", echo ], Map.ofList [ "bench/notify", count ])
 
+    let clientInputFrames = startFrameReader (PipeReader.Create clientInput)
+
     let client =
-        startJsonRpcTransport clientInput clientToServer None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport clientInputFrames clientToServer None (fun _ -> Map.empty, Map.empty)
 
     let payload =
         JsonSerializer.SerializeToElement(

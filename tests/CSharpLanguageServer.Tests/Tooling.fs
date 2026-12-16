@@ -4,6 +4,7 @@ open System
 open System.Collections.Generic
 open System.Diagnostics
 open System.IO
+open System.IO.Pipelines
 open System.Reflection
 open System.Runtime.InteropServices
 open System.Text
@@ -16,6 +17,7 @@ open NUnit.Framework
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.Server
 
+open JsonRpc.Framing
 open JsonRpc.Transport
 open CSharpLanguageServer.Runtime.DebugInfo
 open CSharpLanguageServer.Types
@@ -833,9 +835,12 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
 
         // wire up the JSON-RPC transport on top of the process stdio
         // server→client direction: we read from server's stdout, write to server's stdin
+        let serverOutputFrames =
+            startFrameReader (PipeReader.Create state.ServerProcess.Value.StandardOutput.BaseStream)
+
         let transport =
             startJsonRpcTransport
-                state.ServerProcess.Value.StandardOutput.BaseStream
+                serverOutputFrames
                 state.ServerProcess.Value.StandardInput.BaseStream
                 (Some(makeRpcLogCallback client.Post))
                 (configureRpcTransport clientProfile client.Post)
