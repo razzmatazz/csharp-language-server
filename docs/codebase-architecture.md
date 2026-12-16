@@ -19,6 +19,7 @@ csharp-language-server/
 ├── docs/
 │
 ├── src/JsonRpc/                     # ── JSON-RPC 2.0 transport library (no server deps) ──
+│   ├── Framing.fs                   # Content-Length message framing (read/write one message)
 │   ├── Transport.fs                 # Custom JSON-RPC 2.0 over an input/output stream pair (MailboxProcessor)
 │   └── README.md                    # Transport API documentation
 │
@@ -627,7 +628,7 @@ let testSomething () =
 
 | Category | File | How it works |
 |----------|------|-------------|
-| JSON-RPC transport unit tests | `tests/JsonRpc.Tests/JsonRpcTests.fs` | Calls `startJsonRpcTransport` with in-memory streams (no process) — see [src/JsonRpc/README.md](../src/JsonRpc/README.md) |
+| JSON-RPC transport unit tests | `tests/JsonRpc.Tests/TransportTests.fs` | Calls `startJsonRpcTransport` with in-memory streams (no process) — see [src/JsonRpc/README.md](../src/JsonRpc/README.md) |
 | Progress reporter unit tests | `ProgressReporterTests.fs` | Uses a `TrackingLspClientStub` mock |
 | CLI diagnose command tests | `DiagnoseCommandTests.fs` | Spawns process with `--diagnose` flag |
 | Request scheduling unit tests | `RequestSchedulingTests.fs` | Tests `RequestQueue` directly with no server process |

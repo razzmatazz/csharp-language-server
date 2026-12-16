@@ -15,7 +15,7 @@ open CSharpLanguageServer.Types
 open CSharpLanguageServer.Handlers
 open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Runtime
-open JsonRpc
+open JsonRpc.Transport
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Runtime.ServerStateLoop
 open CSharpLanguageServer.Lsp.Client
