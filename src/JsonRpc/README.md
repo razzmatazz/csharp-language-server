@@ -13,7 +13,7 @@ The library has two modules:
 
 The transport runs as a `MailboxProcessor` actor. All I/O and state transitions go through this single actor, keeping state mutation serialised without manual locking. Inbound request and notification handlers run on the thread pool and report back to the actor via events when complete.
 
-Inbound frames arrive on a `ChannelReader<FrameRead>`. The transport waits for one without taking it, and takes it only while it is `Active`, so a frame that arrives during shutdown stays in the channel for whoever reads it next. Each frame body is parsed as JSON; a malformed frame or invalid JSON is logged as `RpcError` and skipped. When the input channel completes, that is end of input; if it completes with an error (the frame reader failed), the error is logged once and treated as end of input.
+Inbound frames arrive on a `ChannelReader<FrameRead>`. The transport waits for one without taking it, and takes it only while it is `Active`, so a frame that arrives during shutdown stays in the channel for whoever reads it next. Each frame body is parsed as JSON; a malformed frame is logged as `RpcError` and skipped, and invalid JSON is logged as `RpcError` and answered with `-32700 Parse error` (with a `null` id, as the id can't be read). When the input channel completes, that is end of input; if it completes with an error (the frame reader failed), the error is logged once and treated as end of input.
 
 Outbound messages are serialised and written to a `ChannelWriter<Frame>` in the order they are produced; whoever owns the channel (normally a frame writer) writes them out.
 
@@ -275,6 +275,7 @@ let transport =
 
 | Code    | Meaning             | When sent                                                                                         |
 |---------|---------------------|---------------------------------------------------------------------------------------------------|
+| -32700  | Parse error         | Inbound frame body that is not valid JSON; the reply's `id` is `null`                            |
 | -32600  | Invalid Request     | Inbound message with a missing or non-`"2.0"` `jsonrpc` field (request-shaped, i.e. has `id`)    |
 | -32099  | Transport shut down | Pending `sendJsonRpcCall` on shutdown or end of input; late `sendJsonRpcCall` in `ShuttingDown`/`Stopped` |
 | -32601  | Method not found    | Inbound request for an unregistered method                                                        |
