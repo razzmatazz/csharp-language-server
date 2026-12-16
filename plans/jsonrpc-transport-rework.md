@@ -52,7 +52,7 @@ same name, qualified short names, signature files for the public surface.
 ```fsharp
 namespace JsonRpc
 
-// Types.fs — shared, public
+// Transport.fsi — shared types
 type Frame = Body of byte[] | Malformed of reason: string
 [<RequireQualifiedAccess>]
 type LogEntry = Read of JsonElement | Write of JsonElement | Error of string | Warn of string | Debug of string
@@ -93,9 +93,10 @@ module Transport =
 | `JsonRpcCallHandlerMap`, `JsonRpcNotificationHandlerMap` | dropped: `Map<string, CallHandler>` etc. |
 | state, events, `processEvent`, `readMessage`, `nullJE`, … | not in the `.fsi`: invisible outside the library |
 
-Files, in compile order: `Types.fs`, `HeaderDelimited.fsi`/`.fs`, `Transport.fsi`/`.fs`.
-`Frame` lives in `Types.fs`, not `HeaderDelimited`, so another framing (e.g.
-`NewlineDelimited`, WebSocket messages) can produce it without depending on this one.
+Files, in compile order: `Transport.fsi`/`.fs` (shared types, the transport and its
+actor), then `HeaderDelimited.fsi`/`.fs`. `Frame` lives in `Transport.fs`, not
+`HeaderDelimited`, so another framing (e.g. `NewlineDelimited`, WebSocket messages) can
+produce it without depending on this one.
 Consumers write only `open JsonRpc` and call through the module name
 (`Transport.sendCall t …`, `HeaderDelimited.startReader …`). As with FSharp.Core's
 `List`/`Option`/`Result`, both modules are `[<RequireQualifiedAccess>]`: generic names like
@@ -183,13 +184,14 @@ Commits on this branch, each green and reviewed before the next; plan updates in
    `tests/JsonRpc.Tests/Benchmarks.fs`) — client and server transports over two OS pipes,
    10k messages per case.
 1. ✅ **Notification failures logged** (6), drop the `AGENTS.md` workaround.
-2. **Library shape** (9), no behaviour change; three commits:
-   1. `JsonRpc.fs` → `Transport.fs` with `namespace JsonRpc` + `[<AutoOpen>] module
-      Transport` as a stopgap, so callers compile unchanged; shared types move to
-      `Types.fs`.
-   2. Opaque `Transport` type + module, the renames above, `AutoOpen` removed; callers
-      updated.
-   3. `Transport.fsi`: only the API above is public. Tests stop using `readMessage`
+2. **Library shape** (9), no behaviour change; four commits:
+   1. `JsonRpc.fs` → `Transport.fs` as `[<AutoOpen>] module JsonRpc.Transport` (a pure
+      rename; callers compile unchanged).
+   2. `namespace JsonRpc`, with the transport internals indented under a module —
+      whitespace only (`git diff -w` is empty apart from the header).
+   3. Opaque `Transport` type + `[<RequireQualifiedAccess>] module Transport`, the renames
+      above, `AutoOpen` removed; callers updated.
+   4. `Transport.fsi`: only the API above is public. Tests stop using `readMessage`
       (test-local frame decoding instead).
 3. **`HeaderDelimited.startReader`**, tested on its own with an in-memory `Pipe()`;
    transport untouched (3, 4, 5, 7).
