@@ -132,7 +132,7 @@ Three patterns account for nearly all the wasted time:
 The infrastructure for condition-based waiting already exists:
 
 - `waitUntilOrTimeout` in `Tooling.fs` — polls a predicate every 50 ms up to a timeout
-- `waitUntil` in `JsonRpcTests.fs` — polls a condition every 50 ms with a deadline
+- `waitUntil` in `TransportTests.fs` — polls a condition every 50 ms with a deadline
 
 > **Note:** `WaitForProgressEnd` does **not** exist in the codebase — references to it in
 > earlier drafts of this plan were incorrect. The equivalent is `waitUntilOrTimeout` plus
@@ -227,9 +227,9 @@ loading completes, then pick the appropriate predicate.
 The underlying race condition should also be understood: if `activateFixture` / `client.Open`
 can be extended to wait for Razor readiness, the per-test sleep would be unnecessary entirely.
 
-### 5. (Minor) Reduce flush-guard sleeps in `JsonRpcTests.fs`
+### 5. (Minor) Reduce flush-guard sleeps in `TransportTests.fs`
 
-**File:** `tests/CSharpLanguageServer.Tests/JsonRpcTests.fs`
+**File:** `tests/JsonRpc.Tests/TransportTests.fs`
 
 - Lines 849 and 1058: `Thread.Sleep(200)` used as unconditional race guards before
   checking actor state. These could be replaced with short `waitUntil` polls on the
@@ -249,7 +249,7 @@ can be extended to wait for Razor readiness, the per-test sleep would be unneces
 | Fix `testWorkspaceDiagnosticsWorkWithStreaming` sleep | ~1 s | ✅ Done | **~1 s** |
 | Fix `DocumentSyncTests.fs` 250 ms sleeps | ~2 s | pending | — |
 | Fix Razor race sleeps (×6 tests) | ~0.5 s | pending | — |
-| Fix `JsonRpcTests.fs` race guards | ~0.5 s | pending | — |
+| Fix `TransportTests.fs` race guards | ~0.5 s | pending | — |
 | **Total remaining** | **~3 s** | | |
 
 **Baseline: 46.85 s → current best: 40 s** (after two fixes, target ~36 s)
