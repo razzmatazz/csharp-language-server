@@ -155,11 +155,16 @@ module Workspace =
                 | Some wf, ".cs" ->
                     let currentWf = currentWfByUri |> Map.tryFind wf.Uri |> Option.defaultValue wf
 
+                    // the client owns the content of an open document (LSP 3.17, textDocument/didOpen);
+                    // didChange brings its edits and didClose syncs it with disk again
+                    let docIsOpen = currentWf.OpenDocs |> Map.containsKey change.Uri
+
                     let wfUpdates =
-                        match change.Type with
-                        | FileChangeType.Created -> tryReloadDocumentOnUri logger currentWf change.Uri
-                        | FileChangeType.Changed -> tryReloadDocumentOnUri logger currentWf change.Uri
-                        | FileChangeType.Deleted -> removeDocument currentWf change.Uri
+                        match docIsOpen, change.Type with
+                        | true, _ -> []
+                        | false, FileChangeType.Created
+                        | false, FileChangeType.Changed -> tryReloadDocumentOnUri logger currentWf change.Uri
+                        | false, FileChangeType.Deleted -> removeDocument currentWf change.Uri
                         | _ -> []
 
                     let updatedWf = wfUpdates |> List.fold (|>) currentWf
@@ -170,11 +175,16 @@ module Workspace =
                 | Some wf, ".cshtml" ->
                     let currentWf = currentWfByUri |> Map.tryFind wf.Uri |> Option.defaultValue wf
 
+                    // the client owns the content of an open document (LSP 3.17, textDocument/didOpen);
+                    // didChange brings its edits and didClose syncs it with disk again
+                    let docIsOpen = currentWf.OpenDocs |> Map.containsKey change.Uri
+
                     let wfUpdates =
-                        match change.Type with
-                        | FileChangeType.Created -> tryReloadCshtmlDocumentOnUri currentWf change.Uri
-                        | FileChangeType.Changed -> tryReloadCshtmlDocumentOnUri currentWf change.Uri
-                        | FileChangeType.Deleted -> removeCshtmlDocument currentWf change.Uri
+                        match docIsOpen, change.Type with
+                        | true, _ -> []
+                        | false, FileChangeType.Created
+                        | false, FileChangeType.Changed -> tryReloadCshtmlDocumentOnUri currentWf change.Uri
+                        | false, FileChangeType.Deleted -> removeCshtmlDocument currentWf change.Uri
                         | _ -> []
 
                     let updatedWf = wfUpdates |> List.fold (|>) currentWf
