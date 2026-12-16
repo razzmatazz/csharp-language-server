@@ -49,13 +49,14 @@ One module per file, in `namespace JsonRpc` (via dotted module names), compile o
 ```fsharp
 // Framing.fs — Content-Length framing (LSP base protocol; JSON-RPC 2.0 defines none)
 module JsonRpc.Framing
-type Frame = Body of byte[] | Malformed of reason: string
-val startFrameReader : PipeReader -> ChannelReader<Frame>
-val startFrameWriter : PipeWriter -> ChannelWriter<byte[]> * Task   // Task: writer loop done
+type Frame = Frame of body: byte[]                               // one message body, either way
+type FrameRead = Received of Frame | Malformed of reason: string  // what the reader found
+val startFrameReader : PipeReader -> ChannelReader<FrameRead>
+val startFrameWriter : PipeWriter -> ChannelWriter<Frame> * Task  // Task: writer loop done
 
 // Transport.fs — the transport; callers `open JsonRpc.Transport` explicitly (no AutoOpen)
 module JsonRpc.Transport
-val startJsonRpcTransport : ChannelReader<Frame> -> ChannelWriter<byte[]> -> log -> configure -> …
+val startJsonRpcTransport : ChannelReader<FrameRead> -> ChannelWriter<Frame> -> log -> configure -> …
 // send/shutdown/stats functions as today
 ```
 
@@ -78,9 +79,11 @@ as they are until the API cleanup (step 6):
   next transport — nothing to cancel or hand back.
 - **Transport output (2, 8):** serialises each message and `TryWrite`s it to an unbounded
   channel, in order. The channel replaces `WriteQueue`, `PendingWrite` and
-  `MessageWriteComplete`. A completed channel (the writer failed) shuts the transport down,
-  as a write error does today. `Transport.sendNotification` returns once the message is
-  queued.
+  `MessageWriteComplete`. If the frame writer fails, it completes the channel with the error;
+  the transport notices on its next `TryWrite` (posts `OutputClosed`) and shuts down. Owners
+  that want to react sooner await the writer's `Task`. In practice a broken output means the
+  peer is gone and end of input follows. `sendJsonRpcNotification` returns once the message
+  is queued.
 - **One transport at a time** per pair of channels, started after the previous one has
   stopped. Each has its own request ids (from 1), handlers and state. Between transports
   the owner may read and write frames on the channels directly (e.g. a reset handshake):
@@ -162,7 +165,7 @@ Commits on this branch, each green and reviewed before the next; plan updates in
    an in-memory `Pipe()`; transport untouched (3, 4, 5, 7).
 4. ✅ **Transport input from the channel** (1); old read helpers removed; callers updated in a
    separate commit.
-5. **`startFrameWriter` and the output channel** (2, 8); server flushes the writer on
+5. ✅ **`startFrameWriter` and the output channel** (2, 8); server flushes the writer on
    exit.
 6. **Polish:** actor disposal, README, CHANGELOG; API cleanup per the table above (9) here
    or as a follow-up PR; mark ready.
@@ -176,12 +179,14 @@ Commits on this branch, each green and reviewed before the next; plan updates in
 
 | Case | Baseline | After 4 | After 5 |
 |---|---|---|---|
-| notifications client → server | 614 | 311 | |
-| calls, one at a time | 1418 | 868 | |
-| calls, all at once | 8904 | 8957 | |
+| notifications client → server | 614 | 311 | 245 |
+| calls, one at a time | 1418 | 868 | 845 |
+| calls, all at once | 8904 | 8957 | 5470 |
 
-"All at once" being 6× slower than one at a time is the quadratic write queue (8): 10k calls
-queue up on the client.
+"All at once" was 6× slower than one at a time because of the quadratic write queue (8): 10k
+calls queue up on the client. Step 5 removed the queue (1.6× faster), but it is still ~6×
+slower than one at a time, so something else scales badly with 10k calls in flight: to look
+into.
 
 ## Docs
 
