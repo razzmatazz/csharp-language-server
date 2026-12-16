@@ -80,12 +80,38 @@ let benchmarkTransportThroughput () =
         |> Async.RunSynchronously
         |> ignore
 
+    let proc = Diagnostics.Process.GetCurrentProcess()
+
+    /// Wall time, then process-wide CPU time, allocation and GCs: both transports run in this
+    /// process, so these cover the client and the server side together.
     let measure (name: string) (messageCount: int) (run: unit -> unit) =
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
+        proc.Refresh()
+        let cpuBefore = proc.TotalProcessorTime
+        let allocatedBefore = GC.GetTotalAllocatedBytes(true)
+        let gcsBefore = [| for gen in 0..2 -> GC.CollectionCount gen |]
         let sw = Diagnostics.Stopwatch.StartNew()
+
         run ()
+
         let ms = sw.ElapsedMilliseconds
+        proc.Refresh()
+        let cpuMs = (proc.TotalProcessorTime - cpuBefore).TotalMilliseconds
+        let allocatedKb = float (GC.GetTotalAllocatedBytes(true) - allocatedBefore) / 1024.0
+        let gcs = [| for gen in 0..2 -> GC.CollectionCount gen - gcsBefore[gen] |]
         let rate = float messageCount / (float ms / 1000.0)
-        printfn "  %-31s %6d ms  (%8.0f msg/s)" name ms rate
+
+        printfn
+            "  %-31s %6d ms  (%8.0f msg/s)  cpu %6.0f ms  alloc %8.1f KB/msg  gc %d/%d/%d"
+            name
+            ms
+            rate
+            cpuMs
+            (allocatedKb / float messageCount)
+            gcs[0]
+            gcs[1]
+            gcs[2]
 
     // the small case keeps 10k messages, so numbers stay comparable with earlier runs
     let cases =
