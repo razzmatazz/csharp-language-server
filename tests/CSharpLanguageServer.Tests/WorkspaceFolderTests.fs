@@ -8,6 +8,9 @@ open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.Text
 open NUnit.Framework
 
+open Ionide.LanguageServerProtocol.Types
+
+open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 
 let private testFilePath name =
@@ -209,3 +212,24 @@ let ``workspace folder routing matches a differently cased uri on windows`` () =
             Is.True,
             "path casing is significant on non-windows filesystems, so routing should not match"
         )
+
+[<Test>]
+let testWorkspaceFolderRoutingUsesContainmentAndLongestRoot () =
+    let workspaceFolders =
+        [ { Name = "sibling-prefix"
+            Uri = "file:///workspace/app" }
+          { Name = "parent"
+            Uri = "file:///workspace/application" }
+          { Name = "nested"
+            Uri = "file:///workspace/application/src" } ]
+
+    let workspace = LspWorkspace.Empty |> workspaceFoldersReplaced workspaceFolders
+
+    let sibling =
+        workspace |> workspaceFolder "file:///workspace/application/Program.cs"
+
+    let nested =
+        workspace |> workspaceFolder "file:///workspace/application/src/Program.cs"
+
+    Assert.That(sibling |> Option.map _.Name, Is.EqualTo(Some "parent"))
+    Assert.That(nested |> Option.map _.Name, Is.EqualTo(Some "nested"))
