@@ -19,8 +19,8 @@ csharp-language-server/
 ├── docs/
 │
 ├── src/JsonRpc/                     # ── JSON-RPC 2.0 transport library (no server deps) ──
-│   ├── Framing.fs                   # Content-Length message framing (read/write one message)
-│   ├── Transport.fs                 # Custom JSON-RPC 2.0 over an input/output stream pair (MailboxProcessor)
+│   ├── Framing.fs                   # Content-Length framing: pipes <-> frame channels
+│   ├── Transport.fs                 # Custom JSON-RPC 2.0 over frame channels (MailboxProcessor)
 │   └── README.md                    # Transport API documentation
 │
 ├── src/CSharpLanguageServer/        # ── Main server project ──
@@ -112,8 +112,9 @@ See [src/JsonRpc/README.md](../src/JsonRpc/README.md) for full API documentation
 
 A hand-rolled JSON-RPC 2.0 transport implemented as an **F# `MailboxProcessor<JsonRpcTransportEvent>`**:
 
-- **Inbound:** Reads `Content-Length`-framed messages from stdin, deserializes JSON, dispatches by looking up `method` in the `callHandlers` or `notificationHandlers` maps.
-- **Outbound:** Writes `Content-Length`-framed JSON to stdout.
+- **Framing:** `Framing.startFrameReader` / `startFrameWriter` turn stdin/stdout (mounted as `PipeReader`/`PipeWriter`) into channels of frames; the transport itself never touches a stream.
+- **Inbound:** Takes frames from the input channel (only while active), deserializes JSON, dispatches by looking up `method` in the `callHandlers` or `notificationHandlers` maps.
+- **Outbound:** Queues serialised messages on the output channel; the frame writer adds the `Content-Length` header and flushes. The server completes the output channel and waits for the flush before exiting.
 - **Cancellation:** Handles `$/cancelRequest` natively via `CancellationTokenSource` keyed by request ID.
 - **Server→Client calls:** Manages `PendingOutboundCalls` keyed by request ID for round-trip server→client requests.
 
@@ -628,7 +629,8 @@ let testSomething () =
 
 | Category | File | How it works |
 |----------|------|-------------|
-| JSON-RPC transport unit tests | `tests/JsonRpc.Tests/TransportTests.fs` | Calls `startJsonRpcTransport` with in-memory streams (no process) — see [src/JsonRpc/README.md](../src/JsonRpc/README.md) |
+| JSON-RPC transport unit tests | `tests/JsonRpc.Tests/TransportTests.fs` | Calls `startJsonRpcTransport` on in-memory streams or channels (no process) — see [src/JsonRpc/README.md](../src/JsonRpc/README.md) |
+| JSON-RPC framing unit tests | `tests/JsonRpc.Tests/FramingTests.fs` | Feeds bytes through an in-memory `Pipe()` into `startFrameReader` |
 | Progress reporter unit tests | `ProgressReporterTests.fs` | Uses a `TrackingLspClientStub` mock |
 | CLI diagnose command tests | `DiagnoseCommandTests.fs` | Spawns process with `--diagnose` flag |
 | Request scheduling unit tests | `RequestSchedulingTests.fs` | Tests `RequestQueue` directly with no server process |
