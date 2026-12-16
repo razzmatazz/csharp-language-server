@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        os: [windows-latest, ubuntu-26.04]
         dotnet: [11.0.x]
       fail-fast: false
 
@@ -33,6 +33,7 @@ jobs:
         run: dotnet tool restore
 
       - name: Run Build
+        id: build
         run: dotnet build -c Debug
 
       # The server restores the (unrestored) fixtures as it loads them, so a cold NuGet cache
@@ -53,11 +54,15 @@ jobs:
           dotnet restore "$fixtures/genericProject/Project/Project.csproj" -p:TargetFramework=net8.0 -nodeReuse:false > /dev/null \
             || echo "warm-up restore failed: genericProject (net8.0)"
 
+      - name: Run JsonRpc Tests
+        run: dotnet test tests/JsonRpc.Tests --no-build
+
       # --blame-hang-* detects a hung *individual* test after 3 minutes, kills it, takes
       # a full process dump, and lets the run continue — instead of a hang silently
       # consuming the whole `timeout-minutes: 15` job budget with zero diagnostics.
       - name: Run Tests
-        if: ${{ matrix.os != 'windows-latest' }}
+        # still runs when the JsonRpc tests fail
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os != 'windows-latest' }}
         run: |
           CORES=$(nproc)
           WORKERS=$(( CORES / 2 ))
@@ -66,20 +71,21 @@ jobs:
           fi
 
           echo "Total cores: $CORES, running tests with $WORKERS workers"
-          dotnet test --no-build \
+          dotnet test tests/CSharpLanguageServer.Tests --no-build \
             --blame-hang-timeout 3m --blame-hang-dump-type full \
             --results-directory ./TestResults \
             -- NUnit.NumberOfTestWorkers=$WORKERS
 
       - name: Run Tests
-        if: ${{ matrix.os == 'windows-latest' }}
+        # still runs when the JsonRpc tests fail
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'windows-latest' }}
         shell: pwsh
         run: |
           $cores = [int]$env:NUMBER_OF_PROCESSORS
           $workers = [Math]::Max(1, [Math]::Floor($cores / 2))
 
           Write-Host "Total cores: $cores, running tests with $workers workers"
-          dotnet test --no-build `
+          dotnet test tests/CSharpLanguageServer.Tests --no-build `
             --blame-hang-timeout 3m --blame-hang-dump-type full `
             --results-directory ./TestResults `
             -- NUnit.NumberOfTestWorkers=$workers
@@ -95,7 +101,7 @@ jobs:
 
   lint-and-pack:
     timeout-minutes: 15
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout
