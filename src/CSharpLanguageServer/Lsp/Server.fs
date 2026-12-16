@@ -2,6 +2,7 @@ module CSharpLanguageServer.Lsp.Server
 
 open System
 open System.Diagnostics
+open System.IO.Pipelines
 open System.Threading.Tasks
 
 open Ionide.LanguageServerProtocol.Server
@@ -15,6 +16,7 @@ open CSharpLanguageServer.Types
 open CSharpLanguageServer.Handlers
 open CSharpLanguageServer.Logging
 open CSharpLanguageServer.Runtime
+open JsonRpc.Framing
 open JsonRpc.Transport
 open CSharpLanguageServer.Runtime.RequestScheduling
 open CSharpLanguageServer.Runtime.ServerStateLoop
@@ -249,7 +251,8 @@ let startCore
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (startupWarnings: string list)
     =
-    use input = Console.OpenStandardInput()
+    let input = startFrameReader (PipeReader.Create(Console.OpenStandardInput()))
+
     use output = Console.OpenStandardOutput()
 
     let stateActor =

@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <Compile Include="AssemblyInfo.fs" />
+    <Compile Include="FramingTests.fs" />
     <Compile Include="TransportTests.fs" />
     <Compile Include="Benchmarks.fs" />
   </ItemGroup>
