@@ -54,14 +54,21 @@ One module per file, in `namespace JsonRpc` (via dotted module names), compile o
 ```fsharp
 // Framing.fs — Content-Length framing (LSP base protocol; JSON-RPC 2.0 defines none)
 module JsonRpc.Framing
-type Frame = Frame of body: byte[]                               // one message body, either way
-type FrameRead = Received of Frame | Malformed of reason: string  // what the reader found
-val startFrameReader : PipeReader -> ChannelReader<FrameRead>
-val startFrameWriter : PipeWriter -> ChannelWriter<Frame> * Task  // Task: writer loop done
+type JsonRpcFrameError =                // why a frame couldn't be read as a message
+    | MalformedHeader of reason: string  // no usable Content-Length; headers consumed
+    | InvalidJson of JsonException       // body isn't JSON; whole frame consumed
+// parses on the reader's task; whoever takes a document disposes it
+val startFrameReader : PipeReader -> ChannelReader<Result<JsonDocument, JsonRpcFrameError>>
+// serialises and disposes on the writer's task; Task: writer loop done
+val startFrameWriter : PipeWriter -> ChannelWriter<JsonDocument> * Task
+// both on a pair of streams; CloseOutput completes the output and waits for the flush
+type JsonRpcStreamChannels = { Input: …; Output: …; CloseOutput: unit -> Task }
+val openStreamChannels : Stream -> Stream -> JsonRpcStreamChannels
 
 // Transport.fs — the transport; callers `open JsonRpc.Transport` explicitly (no AutoOpen)
 module JsonRpc.Transport
-val startJsonRpcTransport : ChannelReader<FrameRead> -> ChannelWriter<Frame> -> log -> configure -> …
+val startJsonRpcTransport :
+    ChannelReader<Result<JsonDocument, JsonRpcFrameError>> -> ChannelWriter<JsonDocument> -> log -> configure -> …
 // send/shutdown/stats functions as today
 ```
 
@@ -99,12 +106,15 @@ as they are until the API cleanup (step 6):
   in the output channel, after everything earlier and before anything a later transport
   writes, and every unhandled frame is still in the input channel. To flush on exit, the
   owner completes the output channel and awaits the writer's `Task`.
-- **Frames:** `Malformed` frames (3) are logged and skipped. The input channel completing =
+- **Frames:** `MalformedHeader` frames (3) are logged and skipped; `InvalidJson` is logged and
+  answered with `-32700 Parse error` (null id). JSON is parsed and serialised on the frame
+  reader's and writer's tasks, not on the actor. The input channel completing =
   EOF; completing with an exception = read error, logged and treated as EOF (4).
 - **`Framing` (3, 4, 5, 7, 8):** the two loops are the LSP framing every client
-  needs, not convenience wrappers. No `Stream` in the API: callers mount one with
-  `PipeReader.Create(stream)` / `PipeWriter.Create(stream)`; callers already on
-  `System.IO.Pipelines` (sockets, an in-memory `Pipe()` in tests) plug in directly. Pipes
+  needs, not convenience wrappers. `openStreamChannels` mounts both on a pair of streams
+  and hands back `CloseOutput`, since forgetting to flush on exit loses the last messages;
+  it opens channels, not a transport, so channels still outlive transports. Callers already
+  on `System.IO.Pipelines` (sockets, an in-memory `Pipe()` in tests) use the loops directly. Pipes
   parse bytes into frames; channels hand frames around. Both ship in the base runtime, no
   package needed.
   - Reader: one loop over the `PipeReader`, parsing headers from its buffer (split on the
@@ -127,9 +137,8 @@ as they are until the API cleanup (step 6):
   for calls. Once fixed, drop the workaround paragraph from `AGENTS.md`.
 - **Callers:** `Lsp/Server.fs`, `Program.fs`, `Runtime/ServerStateLoop.fs`,
   `Runtime/DebugInfo.fs`, the test client (`Tooling.fs`) and `JsonRpc.Tests` `open JsonRpc.Transport`
-  explicitly (step 2), then mount their streams with `PipeReader.Create` / `PipeWriter.Create`
-  and pass channels (steps 4–5); the server completes the output channel and awaits the
-  writer before exiting. New framing tests use an in-memory `Pipe()`; the benchmark keeps
+  explicitly (step 2), then open their streams with `openStreamChannels` and pass channels
+  (steps 4–5); the server calls `CloseOutput` and waits before exiting. New framing tests use an in-memory `Pipe()`; the benchmark keeps
   OS pipes (mounted the same way) so numbers stay comparable.
 
 ## Tests
@@ -194,8 +203,7 @@ removed the quadratic write queue (8), 1.6× faster; the rest was the quadratic 
 
 ## Docs
 
-README: the namespace and `Transport` API, channel I/O, "mounting a `Stream`" example
-(`PipeReader.Create` / `PipeWriter.Create`, `Framing` reader and writer, flushing on
-exit), using channels with other sources, the shutdown guarantee, backpressure, and read
+README: the namespace and `Transport` API, channel I/O, a quick start on stdio
+(`openStreamChannels`, `CloseOutput` on exit), the `Framing` reader and writer, using channels with other sources, the shutdown guarantee, backpressure, and read
 errors now ending the input (it currently says they're retried). CHANGELOG: one `Fixed` line
 for the transport fixes (the API change isn't user-visible).
