@@ -9,6 +9,7 @@ open System.Reflection
 open System.Runtime.InteropServices
 open System.Text
 open System.Threading
+open System.Threading.Channels
 open System.Threading.Tasks
 open System.Xml.Linq
 
@@ -727,6 +728,15 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
     let mutable solutionDir: string option = None
     let mutable solutionLoaded: bool = false
     let mutable rpcTransportOpt: MailboxProcessor<JsonRpcTransportEvent> option = None
+    let mutable rpcOutputOpt: (ChannelWriter<Frame> * Task) option = None
+
+    /// Close the server's stdin once everything queued for it (e.g. "exit") is flushed.
+    let closeRpcOutput () =
+        match rpcOutputOpt with
+        | Some(output, written) ->
+            output.TryComplete() |> ignore
+            written.Wait(TimeSpan.FromSeconds 5.0) |> ignore
+        | None -> ()
 
     let rpcTransport () =
         rpcTransportOpt
@@ -838,10 +848,15 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
         let serverOutputFrames =
             startFrameReader (PipeReader.Create state.ServerProcess.Value.StandardOutput.BaseStream)
 
+        let serverInputFrames, serverInputWritten =
+            startFrameWriter (PipeWriter.Create state.ServerProcess.Value.StandardInput.BaseStream)
+
+        rpcOutputOpt <- Some(serverInputFrames, serverInputWritten)
+
         let transport =
             startJsonRpcTransport
                 serverOutputFrames
-                state.ServerProcess.Value.StandardInput.BaseStream
+                serverInputFrames
                 (Some(makeRpcLogCallback client.Post))
                 (configureRpcTransport clientProfile client.Post)
 
@@ -912,12 +927,14 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
         notify "exit" emptyObjectJE
 
         shutdownJsonRpcTransport transport |> Async.RunSynchronously
+        closeRpcOutput ()
 
     member __.Stop() =
         match rpcTransportOpt with
         | Some transport -> shutdownJsonRpcTransport transport |> Async.RunSynchronously
         | None -> ()
 
+        closeRpcOutput ()
         client.PostAndReply(fun rc -> ServerStopRequest rc)
 
     member __.GetState() =

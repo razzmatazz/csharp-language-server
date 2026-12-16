@@ -48,6 +48,9 @@ type private FailingWriteStream() =
     override _.WriteAsync(_: byte[], _: int, _: int, _: CancellationToken) =
         System.Threading.Tasks.Task.FromException(IOException("test write failure"))
 
+    override _.WriteAsync(_: ReadOnlyMemory<byte>, _: CancellationToken) =
+        System.Threading.Tasks.ValueTask(System.Threading.Tasks.Task.FromException(IOException("test write failure")))
+
 /// Helper: write a JSON-RPC request into a stream and return a MemoryStream positioned at 0 for reading.
 let private makeInputStream (messages: string list) =
     let ms = new MemoryStream()
@@ -80,7 +83,7 @@ let private decodeMessages (bytes: byte[]) =
 
         match available, taken with
         | false, _ -> more <- false
-        | true, (true, Body body) ->
+        | true, (true, Received(Frame body)) ->
             use doc = JsonDocument.Parse(ReadOnlyMemory<byte>(body))
             messages.Add(doc.RootElement.Clone())
         | true, _ -> ()
@@ -126,8 +129,10 @@ let testBasicMethodInvocationReturnsResponse () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     let requestBytes = encodeMessage request
     writeEnd.Write(requestBytes, 0, requestBytes.Length)
@@ -153,12 +158,13 @@ let testBasicMethodInvocationReturnsResponse () =
         "No inbound requests should be running after handler completes"
     )
 
-    Assert.That(stats.WriteQueueLength, Is.EqualTo(0), "Write queue should be empty after response is flushed")
 
     shutdownJsonRpcTransport _server |> Async.RunSynchronously
 
 [<Test>]
-let testWriteFailureStopsTransportAndFailsPendingOutboundCall () =
+let testWriteFailureStopsTransportOnItsNextWrite () =
+    // The frame writer completes the output channel with the write error; the transport
+    // notices when it next writes to the channel.
     use clientToServer =
         new IO.Pipes.AnonymousPipeServerStream(IO.Pipes.PipeDirection.Out)
 
@@ -169,17 +175,25 @@ let testWriteFailureStopsTransportAndFailsPendingOutboundCall () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, outputWritten = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/write-failure" (JsonSerializer.SerializeToElement({| |}))
         |> Async.StartAsTask
 
+    Assert.That(outputWritten.Wait(TimeSpan.FromSeconds 5.0), Is.True, "the frame writer stops on the error")
+
+    // the next write finds the output channel closed and stops the transport
+    sendJsonRpcNotification server "test/after-failure" (JsonSerializer.SerializeToElement({| |}))
+    |> Async.RunSynchronously
+
     Assert.That(
         replyTask.Wait(TimeSpan.FromSeconds 5.0),
         Is.True,
-        "A failed transport write should complete the pending outbound call"
+        "stopping the transport fails the pending outbound call"
     )
 
     match replyTask.Result with
@@ -191,7 +205,6 @@ let testWriteFailureStopsTransportAndFailsPendingOutboundCall () =
     let stats = getJsonRpcStats server |> Async.RunSynchronously
     Assert.That(stats.Phase, Is.EqualTo("Stopped"))
     Assert.That(stats.PendingOutboundCallCount, Is.EqualTo(0))
-    Assert.That(stats.WriteQueueLength, Is.EqualTo(0))
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
 
@@ -214,8 +227,10 @@ let testHandlerReturningEmptyResultProducesResponse () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
     Assert.That(responseOpt.IsSome, Is.True, "Expected a response")
@@ -237,8 +252,10 @@ let testUnregisteredMethodReturnsMethodNotFoundError () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
@@ -285,8 +302,10 @@ let testMultipleRequestsAreHandledSequentially () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     let responses = waitForMessages output 2 5000
 
@@ -317,8 +336,10 @@ let testContentLengthFramingIsCorrect () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     waitUntil 5000 (fun () -> output.Length > 0L) |> ignore
     Thread.Sleep 100
@@ -357,8 +378,10 @@ let testMessageWithIdButNoMethodIsTreatedAsResponseAndDroppedIfUnmatched () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     Async.Sleep 500 |> Async.RunSynchronously
     Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for unmatched response")
@@ -373,8 +396,10 @@ let testMessageWithNoMethodOrIdIsIgnored () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     Async.Sleep 500 |> Async.RunSynchronously
     Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for message with no method or id")
@@ -406,8 +431,10 @@ let testNotificationIsDispatchedToHandler () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, notificationHandlings)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, notificationHandlings)
 
     // Wait for the notification to be processed
     waitUntil 5000 (fun () -> received.Value) |> ignore
@@ -440,8 +467,10 @@ let testNotificationHandlerReceivesCorrectParams () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, notificationHandlings)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, notificationHandlings)
 
     waitUntil 5000 (fun () -> capturedParams.Value <> "") |> ignore
 
@@ -462,8 +491,10 @@ let testUnregisteredNotificationDoesNotCrash () =
     // No notification handlers registered
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     Async.Sleep 500 |> Async.RunSynchronously
     Assert.That(output.Length, Is.EqualTo(0L), "Expected no output for unregistered notification")
@@ -500,8 +531,10 @@ let testMixedRequestsAndNotificationsWork () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, notificationHandlings)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, notificationHandlings)
 
     // Wait for the request response
     let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
@@ -543,8 +576,10 @@ let testNotificationWithIdIsRoutedAsRequest () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, notificationHandlings)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, notificationHandlings)
 
     waitUntil 5000 (fun () -> requestHandlerCalled.Value) |> ignore
 
@@ -584,8 +619,10 @@ let testWriteQueueDrainsAllResponses () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     // Write all requests into the pipe at once so the transport sees them back-to-back.
     for req in requests do
@@ -594,16 +631,12 @@ let testWriteQueueDrainsAllResponses () =
 
     writeEnd.Flush()
 
-    // Snapshot stats while responses are still being written — the write queue should
-    // be non-empty at some point while 10 responses are being serialised sequentially.
-    // We poll until we catch at least one moment where the queue is non-empty, which
-    // confirms the write-queue path is exercised.  (If the machine is very fast the
-    // queue may drain before we sample, so we only assert the post-drain state.)
+    // Snapshot stats while the 10 requests are still being handled (if the machine is very
+    // fast they may finish before we sample, so we only assert the post-drain state).
     let mutable midFlightStats = getJsonRpcStats server |> Async.RunSynchronously
     let deadline = DateTime.UtcNow.AddSeconds(5.0)
 
     while midFlightStats.Phase = "Active"
-          && midFlightStats.WriteQueueLength = 0
           && midFlightStats.RunningInboundRequestCount = 0
           && DateTime.UtcNow < deadline do
         Thread.Sleep 5
@@ -627,7 +660,6 @@ let testWriteQueueDrainsAllResponses () =
     let finalStats = getJsonRpcStats server |> Async.RunSynchronously
     Assert.That(finalStats.Phase, Is.EqualTo("Active"))
     Assert.That(finalStats.RunningInboundRequestCount, Is.EqualTo(0), "No handlers should still be running")
-    Assert.That(finalStats.WriteQueueLength, Is.EqualTo(0), "Write queue should be empty after all responses are sent")
     Assert.That(finalStats.PendingOutboundCallCount, Is.EqualTo(0), "No pending outbound calls expected")
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
@@ -646,14 +678,15 @@ let testSendNotificationWritesProperJsonRpcNotification () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let body = JsonSerializer.SerializeToElement({| message = "hello from server" |})
 
-    // sendJsonRpcNotification only completes after MessageWriteComplete fires,
-    // which is after the bytes have been flushed to output.  No polling needed —
-    // we can rewind and read directly.
+    // sendJsonRpcNotification completes once the message is queued on the output channel;
+    // the frame writer flushes it shortly after.
     sendJsonRpcNotification server "window/logMessage" body
     |> Async.RunSynchronously
 
@@ -676,8 +709,10 @@ let testSendMultipleNotificationsAllWritten () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let notifCount = 5
 
@@ -712,8 +747,10 @@ let testSendRequestWritesRequestAndResolvesOnResponse () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let body = JsonSerializer.SerializeToElement({| items = [| "a"; "b" |] |})
 
@@ -792,8 +829,10 @@ let testActorRemainsHealthyAfterTimeout () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     // First call — will time out because no response is sent.
     let timedOutTask =
@@ -875,8 +914,10 @@ let testReplyBeforeDeadlineReturnsOk () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -923,8 +964,10 @@ let testTwoConcurrentCallsWithNearEqualDeadlinesBothTimeout () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let task1 =
         sendJsonRpcCallWithTimeout
@@ -996,8 +1039,10 @@ let testEarlierDeadlineArrivingMidArmFiresAtCorrectTime () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     // Long-deadline call — should still be pending when the short one fires
     let longTask =
@@ -1059,8 +1104,10 @@ let testShutdownDisposesTimerAndFailsPendingTimedCall () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -1108,9 +1155,12 @@ let testLateResponseAfterTimeoutLogsRpcWarnNotRpcError () =
 
     use output = new MemoryStream()
 
+    let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
+
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport (startFrameReader (PipeReader.Create serverInput)) output (Some logCallback) (fun _ ->
-            Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames (Some logCallback) (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -1187,8 +1237,10 @@ let testUntimedCallDoesNotTimeOut () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/untimed-hang" (JsonSerializer.SerializeToElement({| |}))
@@ -1242,8 +1294,11 @@ let testShutdownWaitsForRunningHandlerToFinish () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ ->
+            Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1297,8 +1352,11 @@ let testShutdownCancelsRunningHandlerAndThenReturns () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/inf", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ ->
+            Map.ofList [ "test/inf", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1329,8 +1387,10 @@ let testShutdownWithNoRunningHandlersReturnsImmediately () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let shutdownTask = shutdownJsonRpcTransport server |> Async.StartAsTask
     let completed = shutdownTask.Wait(TimeSpan.FromSeconds 5.0)
@@ -1363,8 +1423,10 @@ let testShutdownDrainsAllConcurrentHandlers () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
 
     for i in 1..count do
         writeMessageToPipe
@@ -1424,8 +1486,10 @@ let testSendNotificationAfterShutdownIsDropped () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
 
@@ -1449,8 +1513,10 @@ let testSendCallAfterShutdownReturnsError () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     shutdownJsonRpcTransport server |> Async.RunSynchronously
 
@@ -1491,8 +1557,11 @@ let testSendCallDuringShutdownDrainReturnsError () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ ->
+            Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1547,8 +1616,10 @@ let testShutdownFailsPendingOutboundCall () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     // Fire an outbound call and leave it hanging (no response sent)
     let replyTask =
@@ -1584,8 +1655,10 @@ let testShutdownFailsMultiplePendingOutboundCalls () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let reply1Task =
         sendJsonRpcCall server "test/hang1" (JsonSerializer.SerializeToElement({| |}))
@@ -1627,8 +1700,10 @@ let testEofFailsPendingOutboundCall () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/hanging" (JsonSerializer.SerializeToElement({| |}))
@@ -1671,8 +1746,11 @@ let testEofCancelsRunningHandler () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ ->
+            Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1717,8 +1795,11 @@ let testEofLateCallReturnsError () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ ->
+            Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -1778,8 +1859,10 @@ let testEofDrainsAllConcurrentHandlers () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.ofList [ "test/h", handler ], Map.empty)
 
     for i in 1..count do
         writeMessageToPipe
@@ -1826,8 +1909,10 @@ let testAlreadyResolvedCallIsUnaffectedByShutdown () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/will-respond" (JsonSerializer.SerializeToElement({| |}))
@@ -1874,8 +1959,10 @@ let testSendRequestAssignsIncrementingIds () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     // Fire two requests (we won't resolve them — just check the outbound IDs)
     let _reply1 =
@@ -1915,8 +2002,10 @@ let testInboundResponseForUnknownIdIsHandledGracefully () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     // Should not crash and should produce no output
     Async.Sleep 500 |> Async.RunSynchronously
@@ -1934,8 +2023,10 @@ let testSendCallReturnsErrorOnMethodNotFound () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/unknown" (JsonSerializer.SerializeToElement({| |}))
@@ -1988,8 +2079,10 @@ let testSendCallReturnsErrorWithData () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCall server "test/failing" (JsonSerializer.SerializeToElement({| |}))
@@ -2041,8 +2134,10 @@ let testSendCallSuccessAndErrorForDifferentRequests () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let reply1Task =
         sendJsonRpcCall server "test/ok" (JsonSerializer.SerializeToElement({| |}))
@@ -2119,8 +2214,10 @@ let testMixedInboundRequestsAndOutboundNotifications () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     // Write the inbound request into the open pipe
     let requestBytes = encodeMessage inboundRequest
@@ -2179,8 +2276,10 @@ let testCancelRequestCancelsRunningHandler () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     // Send the slow request
     let request =
@@ -2242,8 +2341,10 @@ let testCancelRequestForUnknownIdIsIgnored () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let cancelNotification =
         JsonSerializer.Serialize(
@@ -2276,8 +2377,10 @@ let testCancelRequestForAlreadyCompletedRequestIsIgnored () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     // Send the request
     let request =
@@ -2354,8 +2457,10 @@ let testHandlerObservesCancellationToken () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     // Send the request
     let request =
@@ -2417,8 +2522,10 @@ let testOtherRequestsStillWorkAfterCancellation () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> requestHandlings, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> requestHandlings, Map.empty)
 
     // Send a slow request (will be cancelled)
     let slowRequest =
@@ -2496,8 +2603,10 @@ let testRequestWithMissingJsonRpcFieldReturnsInvalidRequest () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
@@ -2528,8 +2637,10 @@ let testRequestWithWrongJsonRpcVersionReturnsInvalidRequest () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let responseOpt = waitForResponse output 5000 |> Async.RunSynchronously
 
@@ -2565,8 +2676,10 @@ let testNotificationWithMissingJsonRpcFieldIsSilentlyDropped () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let _server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.ofList [ "test/notify", handler ])
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.ofList [ "test/notify", handler ])
 
     Async.Sleep 500 |> Async.RunSynchronously
 
@@ -2585,8 +2698,10 @@ let testSingleCallTimeoutWithNoResponseReturnsError () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let sw = System.Diagnostics.Stopwatch.StartNew()
 
@@ -2634,13 +2749,14 @@ let testGetRpcStatsIdleTransportIsActiveWithEmptyCounters () =
 
     let inputFrames = startFrameReader (PipeReader.Create input)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport inputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport inputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let stats = getJsonRpcStats server |> Async.RunSynchronously
 
     Assert.That(stats.Phase, Is.EqualTo("Active"))
-    Assert.That(stats.WriteQueueLength, Is.EqualTo(0), "Idle transport should have empty write queue")
     Assert.That(stats.PendingOutboundCallCount, Is.EqualTo(0), "Idle transport should have no pending outbound calls")
 
     Assert.That(
@@ -2679,8 +2795,11 @@ let testGetRpcStatsRunningHandlerIsVisible () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.ofList [ "test/slow", handler ], Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ ->
+            Map.ofList [ "test/slow", handler ], Map.empty)
 
     writeMessageToPipe
         clientToServer
@@ -2729,8 +2848,10 @@ let testGetRpcStatsTimedCallArmsAndDisarmsTimer () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport serverInputFrames output None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport serverInputFrames outputFrames None (fun _ -> Map.empty, Map.empty)
 
     let replyTask =
         sendJsonRpcCallWithTimeout
@@ -2786,8 +2907,12 @@ let testFailedNotificationHandlerIsLoggedAsRpcError () =
     use writeEnd = writeEnd
     use output = new MemoryStream()
 
+    let inputFrames = startFrameReader (PipeReader.Create input)
+
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let server =
-        startJsonRpcTransport (startFrameReader (PipeReader.Create input)) output (Some logEntries.Enqueue) (fun _ ->
+        startJsonRpcTransport inputFrames outputFrames (Some logEntries.Enqueue) (fun _ ->
             Map.empty, Map.ofList [ "test/notify", handler ])
 
     let notification =
@@ -2816,13 +2941,15 @@ let testFailedNotificationHandlerIsLoggedAsRpcError () =
 
 [<Test>]
 let testFrameArrivingAfterShutdownIsLeftForTheNextTransport () =
-    let input = Channel.CreateUnbounded<Frame>()
+    let input = Channel.CreateUnbounded<FrameRead>()
     let echo _ctx = async { return Ok(JsonSerializer.SerializeToElement("pong")) }
     use output1 = new MemoryStream()
     use output2 = new MemoryStream()
 
+    let output1Frames, _ = startFrameWriter (PipeWriter.Create output1)
+
     let transport1 =
-        startJsonRpcTransport input.Reader output1 None (fun _ -> Map.ofList [ "test/echo", echo ], Map.empty)
+        startJsonRpcTransport input.Reader output1Frames None (fun _ -> Map.ofList [ "test/echo", echo ], Map.empty)
 
     // uses outbound id 1 on transport1; failed by the shutdown
     let pendingCall =
@@ -2833,13 +2960,15 @@ let testFrameArrivingAfterShutdownIsLeftForTheNextTransport () =
     Assert.That(pendingCall.Wait(TimeSpan.FromSeconds 5.0), Is.True)
 
     let request = """{"jsonrpc":"2.0","id":7,"method":"test/echo","params":{}}"""
-    input.Writer.TryWrite(Body(Encoding.UTF8.GetBytes request)) |> ignore
+    input.Writer.TryWrite(Received(Frame(Encoding.UTF8.GetBytes request))) |> ignore
 
     Thread.Sleep 200
     Assert.That(input.Reader.Count, Is.EqualTo(1), "a stopped transport must not take the frame")
 
+    let output2Frames, _ = startFrameWriter (PipeWriter.Create output2)
+
     let transport2 =
-        startJsonRpcTransport input.Reader output2 None (fun _ -> Map.ofList [ "test/echo", echo ], Map.empty)
+        startJsonRpcTransport input.Reader output2Frames None (fun _ -> Map.ofList [ "test/echo", echo ], Map.empty)
 
     let call2 =
         sendJsonRpcCall transport2 "test/peer" (JsonSerializer.SerializeToElement({| |}))
@@ -2857,7 +2986,7 @@ let testFrameArrivingAfterShutdownIsLeftForTheNextTransport () =
 
 [<Test>]
 let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
-    let input = Channel.CreateUnbounded<Frame>()
+    let input = Channel.CreateUnbounded<FrameRead>()
     let seen = Collections.Concurrent.ConcurrentQueue<string>()
 
     let notify (ctx: JsonRpcRequestContext) = async {
@@ -2870,13 +2999,17 @@ let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
 
     use output = new MemoryStream()
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let transport1 =
-        startJsonRpcTransport input.Reader output None (fun _ -> Map.empty, Map.ofList [ "test/notify", notify ])
+        startJsonRpcTransport input.Reader outputFrames None (fun _ -> Map.empty, Map.ofList [ "test/notify", notify ])
 
     shutdownJsonRpcTransport transport1 |> Async.RunSynchronously
 
     let notification (n: string) =
-        Body(Encoding.UTF8.GetBytes(sprintf """{"jsonrpc":"2.0","method":"test/notify","params":{"n":"%s"}}""" n))
+        Received(
+            Frame(Encoding.UTF8.GetBytes(sprintf """{"jsonrpc":"2.0","method":"test/notify","params":{"n":"%s"}}""" n))
+        )
 
     input.Writer.TryWrite(notification "owner") |> ignore
     let takenByOwner, _ = input.Reader.TryRead()
@@ -2884,8 +3017,10 @@ let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
 
     input.Writer.TryWrite(notification "next") |> ignore
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let transport2 =
-        startJsonRpcTransport input.Reader output None (fun _ -> Map.empty, Map.ofList [ "test/notify", notify ])
+        startJsonRpcTransport input.Reader outputFrames None (fun _ -> Map.empty, Map.ofList [ "test/notify", notify ])
 
     Assert.That(waitUntil 5000 (fun () -> seen.Count >= 1), Is.True)
     Thread.Sleep 100
@@ -2894,21 +3029,26 @@ let testFrameReadDirectlyBetweenTransportsIsNotSeenByTheNext () =
     shutdownJsonRpcTransport transport2 |> Async.RunSynchronously
 
 [<Test>]
-let testMalformedFrameIsLoggedAndSkipped () =
-    let input = Channel.CreateUnbounded<Frame>()
+let testMalformedFrameAndInvalidJsonAreLoggedAndSkipped () =
+    let input = Channel.CreateUnbounded<FrameRead>()
     let logEntries = Collections.Concurrent.ConcurrentQueue<JsonRpcLogEntry>()
     let echo _ctx = async { return Ok(JsonSerializer.SerializeToElement("pong")) }
     use output = new MemoryStream()
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let transport =
-        startJsonRpcTransport input.Reader output (Some logEntries.Enqueue) (fun _ ->
+        startJsonRpcTransport input.Reader outputFrames (Some logEntries.Enqueue) (fun _ ->
             Map.ofList [ "test/echo", echo ], Map.empty)
 
     input.Writer.TryWrite(Malformed "missing Content-Length header") |> ignore
 
-    input.Writer.TryWrite(Body(Encoding.UTF8.GetBytes "{not json")) |> ignore
+    input.Writer.TryWrite(Received(Frame(Encoding.UTF8.GetBytes "{not json")))
+    |> ignore
 
-    input.Writer.TryWrite(Body(Encoding.UTF8.GetBytes """{"jsonrpc":"2.0","id":1,"method":"test/echo","params":{}}"""))
+    input.Writer.TryWrite(
+        Received(Frame(Encoding.UTF8.GetBytes """{"jsonrpc":"2.0","id":1,"method":"test/echo","params":{}}"""))
+    )
     |> ignore
 
     let response = waitForResponse output 5000 |> Async.RunSynchronously
@@ -2931,12 +3071,14 @@ let testMalformedFrameIsLoggedAndSkipped () =
 
 [<Test>]
 let testInputErrorStopsTheTransport () =
-    let input = Channel.CreateUnbounded<Frame>()
+    let input = Channel.CreateUnbounded<FrameRead>()
     let logEntries = Collections.Concurrent.ConcurrentQueue<JsonRpcLogEntry>()
     use output = new MemoryStream()
 
+    let outputFrames, _ = startFrameWriter (PipeWriter.Create output)
+
     let transport =
-        startJsonRpcTransport input.Reader output (Some logEntries.Enqueue) (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport input.Reader outputFrames (Some logEntries.Enqueue) (fun _ -> Map.empty, Map.empty)
 
     input.Writer.TryComplete(IOException("test read failure")) |> ignore
 

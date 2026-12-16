@@ -10,29 +10,14 @@ open System.IO.Pipelines
 open System.Text
 open System.Text.Json
 open System.Threading.Channels
+open System.Threading.Tasks
 
-/// Write one message — `Content-Length` header, then the JSON body — and flush.
-let writeMessage (output: Stream) (payload: JsonElement) = async {
-    let jsonBuffer = ArrayBufferWriter<byte>()
+/// One message body (the JSON, unparsed), in either direction.
+type Frame = Frame of body: byte[]
 
-    do
-        use jsonWriter = new Utf8JsonWriter(jsonBuffer)
-        payload.WriteTo(jsonWriter)
-        jsonWriter.Flush()
-
-    let jsonRpcHeader =
-        sprintf "Content-Length: %d\r\n\r\n" jsonBuffer.WrittenCount
-        |> Encoding.ASCII.GetBytes
-
-    do! output.WriteAsync(jsonRpcHeader, 0, jsonRpcHeader.Length) |> Async.AwaitTask
-    do! output.WriteAsync(jsonBuffer.WrittenMemory) |> _.AsTask() |> Async.AwaitTask
-    do! output.FlushAsync() |> Async.AwaitTask
-}
-
-/// One message read off the wire.
-type Frame =
-    /// A complete message body (the JSON, not yet parsed).
-    | Body of byte[]
+/// What the frame reader found.
+type FrameRead =
+    | Received of Frame
     /// Headers without a usable `Content-Length`; only the headers were consumed.
     | Malformed of reason: string
 
@@ -68,7 +53,7 @@ let private parseContentLength (headers: string) : Result<int, string> =
 
 /// Parse one frame off the front of `buffer`: the frame and the position just past it, or
 /// None if `buffer` doesn't hold a complete frame yet.
-let private tryParseFrame (buffer: ReadOnlySequence<byte>) : (Frame * SequencePosition) option =
+let private tryParseFrame (buffer: ReadOnlySequence<byte>) : (FrameRead * SequencePosition) option =
     let mutable reader = SequenceReader<byte>(buffer)
     let mutable headerBytes = ReadOnlySequence<byte>()
 
@@ -93,11 +78,11 @@ let private tryParseFrame (buffer: ReadOnlySequence<byte>) : (Frame * SequencePo
     | Some(Error reason) -> Some(Malformed reason, bodyStart)
     | Some(Ok(length, true)) ->
         let body = buffer.Slice(bodyStart, int64 length)
-        Some(Body(body.ToArray()), body.End)
+        Some(Received(Frame(body.ToArray())), body.End)
 
 /// Every complete frame at the front of `buffer`, in order, and what is left after them (a
 /// partial frame, or nothing).
-let rec private parseFrames (buffer: ReadOnlySequence<byte>) (parsed: Frame list) =
+let rec private parseFrames (buffer: ReadOnlySequence<byte>) (parsed: FrameRead list) =
     let next = tryParseFrame buffer
 
     match next with
@@ -108,7 +93,7 @@ let rec private parseFrames (buffer: ReadOnlySequence<byte>) (parsed: Frame list
 /// input is read only as fast as frames are taken. The reader owns `input` from then on and
 /// completes it when done. At the end of the input the channel is completed; if reading
 /// throws, the channel is completed with that exception and reading stops.
-let startFrameReader (input: PipeReader) : ChannelReader<Frame> =
+let startFrameReader (input: PipeReader) : ChannelReader<FrameRead> =
     // one frame read ahead at most; WriteAsync waits while it's taken; transports come and
     // go as readers
     let options = BoundedChannelOptions(1)
@@ -116,7 +101,7 @@ let startFrameReader (input: PipeReader) : ChannelReader<Frame> =
     options.SingleWriter <- true
     options.SingleReader <- false
 
-    let channel = Channel.CreateBounded<Frame>(options)
+    let channel = Channel.CreateBounded<FrameRead>(options)
 
     let readFrames () = task {
         // a loop, not recursion: it runs for the life of the connection, and a recursive
@@ -150,3 +135,67 @@ let startFrameReader (input: PipeReader) : ChannelReader<Frame> =
 
     readLoop () |> ignore
     channel.Reader
+
+/// One frame onto `output`: its `Content-Length` header, then the body. Not flushed.
+let private writeFrame (output: PipeWriter) (Frame body) =
+    let header =
+        Encoding.ASCII.GetBytes(sprintf "Content-Length: %d\r\n\r\n" body.Length)
+
+    output.Write(ReadOnlySpan<byte>(header))
+    output.Write(ReadOnlySpan<byte>(body))
+
+/// Write every frame waiting in `frames` (synchronously; nothing is flushed).
+let rec private writeWaitingFrames (frames: ChannelReader<Frame>) (output: PipeWriter) =
+    let taken = frames.TryRead()
+
+    match taken with
+    | true, frame ->
+        writeFrame output frame
+        writeWaitingFrames frames output
+    | false, _ -> ()
+
+/// Start writing frames to `output` from a channel. Each frame body (the JSON) gets its
+/// `Content-Length` header; `output` is flushed whenever the channel is momentarily empty, so
+/// a burst shares one flush and no frame waits for a later one. The writer owns `output` and
+/// completes it once the channel is completed and drained. If writing fails, the channel is
+/// completed with that error, so later writes to it fail. The task completes when the writer
+/// stops: everything written to the channel before it was completed has been flushed.
+let startFrameWriter (output: PipeWriter) : ChannelWriter<Frame> * Task =
+    // unbounded: the transport's actor can't wait on a full channel; transports come and go
+    // as writers
+    let options = UnboundedChannelOptions()
+    options.SingleReader <- true
+    options.SingleWriter <- false
+
+    let channel = Channel.CreateUnbounded<Frame>(options)
+
+    let writeFrames () = task {
+        // a loop, not recursion, as in startFrameReader
+        let mutable writing = true
+
+        while writing do
+            let! available = channel.Reader.WaitToReadAsync()
+
+            match available with
+            | false -> writing <- false
+            | true ->
+                writeWaitingFrames channel.Reader output
+                let! flushed = output.FlushAsync()
+
+                match flushed.IsCompleted with
+                | true -> raise (IOException "output closed by its reader")
+                | false -> ()
+    }
+
+    let writeLoop () = task {
+        try
+            try
+                do! writeFrames ()
+            with ex ->
+                channel.Writer.TryComplete(ex) |> ignore
+        finally
+            output.Complete()
+    }
+
+    let written = writeLoop ()
+    channel.Writer, (written :> Task)
