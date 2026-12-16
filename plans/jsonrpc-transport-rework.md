@@ -48,11 +48,10 @@ One module per file, in `namespace JsonRpc` (via dotted module names), compile o
 
 ```fsharp
 // Framing.fs — Content-Length framing (LSP base protocol; JSON-RPC 2.0 defines none)
-[<RequireQualifiedAccess>]
 module JsonRpc.Framing
 type Frame = Body of byte[] | Malformed of reason: string
-val startReader : PipeReader -> ChannelReader<Frame>
-val startWriter : PipeWriter -> ChannelWriter<byte[]> * Task   // Task: writer loop done
+val startFrameReader : PipeReader -> ChannelReader<Frame>
+val startFrameWriter : PipeWriter -> ChannelWriter<byte[]> * Task   // Task: writer loop done
 
 // Transport.fs — the transport; callers `open JsonRpc.Transport` explicitly (no AutoOpen)
 module JsonRpc.Transport
@@ -60,8 +59,8 @@ val startJsonRpcTransport : ChannelReader<Frame> -> ChannelWriter<byte[]> -> log
 // send/shutdown/stats functions as today
 ```
 
-Callers use `Framing.startReader` (qualified) and the transport functions after
-`open JsonRpc.Transport`. Names, the `MailboxProcessor` handle and public internals stay
+Callers `open JsonRpc.Framing` and `open JsonRpc.Transport` and call `startFrameReader` /
+`startJsonRpcTransport` directly (the names are specific enough to open). Names, the `MailboxProcessor` handle and public internals stay
 as they are until the API cleanup (step 6):
 
 | Today | Target |
@@ -155,15 +154,15 @@ Commits on this branch, each green and reviewed before the next; plan updates in
 1. ✅ **Notification failures logged** (6), drop the `AGENTS.md` workaround.
 2. ✅ **Library shape, conservative** (9, partly), no behaviour change:
    1. `JsonRpc.fs` → `Transport.fs` as `module JsonRpc.Transport`.
-   2. `Framing.fs` (`[<RequireQualifiedAccess>] module JsonRpc.Framing`): today's
+   2. `Framing.fs` (`module JsonRpc.Framing`): today's
       `readMessage` helpers and the framing half of `writeMessage` move there unchanged;
       `AutoOpen` dropped, callers `open JsonRpc.Transport`; `JsonRpcTests.fs` →
       `TransportTests.fs`.
-3. **`Framing.startReader`** on a `PipeReader`, tested on its own in `FramingTests.fs` with
+3. ✅ **`startFrameReader`** on a `PipeReader`, tested on its own in `FramingTests.fs` with
    an in-memory `Pipe()`; transport untouched (3, 4, 5, 7).
-4. **Transport input from the channel** (1); old read helpers removed; callers updated in a
+4. ✅ **Transport input from the channel** (1); old read helpers removed; callers updated in a
    separate commit.
-5. **`Framing.startWriter` and the output channel** (2, 8); server flushes the writer on
+5. **`startFrameWriter` and the output channel** (2, 8); server flushes the writer on
    exit.
 6. **Polish:** actor disposal, README, CHANGELOG; API cleanup per the table above (9) here
    or as a follow-up PR; mark ready.
@@ -177,9 +176,9 @@ Commits on this branch, each green and reviewed before the next; plan updates in
 
 | Case | Baseline | After 4 | After 5 |
 |---|---|---|---|
-| notifications client → server | 614 | | |
-| calls, one at a time | 1418 | | |
-| calls, all at once | 8904 | | |
+| notifications client → server | 614 | 311 | |
+| calls, one at a time | 1418 | 868 | |
+| calls, all at once | 8904 | 8957 | |
 
 "All at once" being 6× slower than one at a time is the quadratic write queue (8): 10k calls
 queue up on the client.
