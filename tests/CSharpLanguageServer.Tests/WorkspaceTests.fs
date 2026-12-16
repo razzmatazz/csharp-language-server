@@ -227,3 +227,219 @@ let testDidChangeWatchedFilesDeletedCshtmlFileRemovesDocument () =
             let items = cshtmlUri |> getWorkspaceDiagnosticsForUri client
             items.IsEmpty)
         "Expected no workspace diagnostics for deleted .cshtml file"
+
+// ---------------------------------------------------------------------------
+// Open documents: the client owns their content (LSP 3.17, textDocument/didOpen),
+// so watched-file events must not replace it with the text on disk (issue #462).
+// ---------------------------------------------------------------------------
+
+[<Test>]
+let testDidChangeWatchedFilesChangedDoesNotReloadOpenCsDocument () =
+    use client = activateFixture "genericProject"
+
+    let csFilePath = Path.Combine(client.SolutionDir, "Project", "Class.cs")
+    use doc = client.Open("Project/Class.cs")
+
+    // An external tool inserts a line on disk; the watcher event reaches the server
+    // before the editor's incremental didChange carrying the same edit.
+    let insertedLine = "        var x = 1;\n"
+    let lines = File.ReadAllLines(csFilePath)
+
+    let diskText =
+        String.Join("\n", Array.insertAt 7 (insertedLine.TrimEnd('\n')) lines) + "\n"
+
+    File.WriteAllText(csFilePath, diskText, Encoding.UTF8)
+
+    let changedParams: DidChangeWatchedFilesParams =
+        { Changes =
+            [| { Uri = doc.Uri
+                 Type = FileChangeType.Changed } |] }
+
+    client.Notify("workspace/didChangeWatchedFiles", changedParams)
+
+    let didChangeParams: DidChangeTextDocumentParams =
+        { TextDocument = { Uri = doc.Uri; Version = 2 }
+          ContentChanges =
+            [| U2.C1
+                   { Range =
+                       { Start = { Line = 7u; Character = 0u }
+                         End = { Line = 7u; Character = 0u } }
+                     RangeLength = None
+                     Text = insertedLine } |] }
+
+    client.Notify("textDocument/didChange", didChangeParams)
+
+    let diagnosticParams: DocumentDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          TextDocument = { Uri = doc.Uri }
+          Identifier = None
+          PreviousResultId = None }
+
+    let report: DocumentDiagnosticReport option =
+        client.Request("textDocument/diagnostic", diagnosticParams)
+
+    match report with
+    | Some(U2.C1 report) ->
+        let errors =
+            report.Items
+            |> Array.filter (fun d -> d.Severity = Some DiagnosticSeverity.Error)
+            |> Array.map (fun d -> sprintf "%A: %A" d.Code d.Message)
+
+        Assert.That(errors, Is.Empty)
+    | _ -> failwith "U2.C1 is expected"
+
+[<Test>]
+let testDidChangeWatchedFilesChangedDoesNotReloadOpenCshtmlDocument () =
+    use client = activateFixture "razorProject"
+
+    let cshtmlPath =
+        Path.Combine(client.SolutionDir, "Project", "Views", "Test", "Index.cshtml")
+
+    use doc = client.Open("Project/Views/Test/Index.cshtml")
+
+    let insertedLine = "@{ var x = 1; }\n"
+    File.WriteAllText(cshtmlPath, File.ReadAllText(cshtmlPath) + "\n" + insertedLine, Encoding.UTF8)
+
+    let changedParams: DidChangeWatchedFilesParams =
+        { Changes =
+            [| { Uri = doc.Uri
+                 Type = FileChangeType.Changed } |] }
+
+    client.Notify("workspace/didChangeWatchedFiles", changedParams)
+
+    // The fixture file has two lines with no trailing newline; append after line 1.
+    let lastLine = doc.GetFileContents().Split('\n') |> Array.last
+
+    let didChangeParams: DidChangeTextDocumentParams =
+        { TextDocument = { Uri = doc.Uri; Version = 2 }
+          ContentChanges =
+            [| U2.C1
+                   { Range =
+                       { Start =
+                           { Line = 1u
+                             Character = uint32 lastLine.Length }
+                         End =
+                           { Line = 1u
+                             Character = uint32 lastLine.Length } }
+                     RangeLength = None
+                     Text = "\n" + insertedLine } |] }
+
+    client.Notify("textDocument/didChange", didChangeParams)
+
+    let diagnosticParams: DocumentDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          TextDocument = { Uri = doc.Uri }
+          Identifier = None
+          PreviousResultId = None }
+
+    let report: DocumentDiagnosticReport option =
+        client.Request("textDocument/diagnostic", diagnosticParams)
+
+    match report with
+    | Some(U2.C1 report) ->
+        let errors =
+            report.Items
+            |> Array.filter (fun d -> d.Severity = Some DiagnosticSeverity.Error)
+            |> Array.map (fun d -> sprintf "%A: %A" d.Code d.Message)
+
+        Assert.That(errors, Is.Empty)
+    | _ -> failwith "U2.C1 is expected"
+
+[<Test>]
+let testDidChangeWatchedFilesDeletedKeepsOpenCsDocument () =
+    use client = activateFixture "genericProject"
+
+    let csFilePath = Path.Combine(client.SolutionDir, "Project", "Class.cs")
+    use doc = client.Open("Project/Class.cs")
+
+    // The file goes away on disk but the editor still has the buffer open and keeps editing it.
+    File.Delete(csFilePath)
+
+    let deletedParams: DidChangeWatchedFilesParams =
+        { Changes =
+            [| { Uri = doc.Uri
+                 Type = FileChangeType.Deleted } |] }
+
+    client.Notify("workspace/didChangeWatchedFiles", deletedParams)
+
+    doc.Change(doc.GetFileContents().Replace("string str = \"\";", "string str = 1;"))
+
+    let diagnosticParams: DocumentDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = None
+          TextDocument = { Uri = doc.Uri }
+          Identifier = None
+          PreviousResultId = None }
+
+    let report: DocumentDiagnosticReport option =
+        client.Request("textDocument/diagnostic", diagnosticParams)
+
+    match report with
+    | Some(U2.C1 report) ->
+        let codes = report.Items |> Array.choose _.Code |> Array.map string
+        Assert.That(codes, Has.Some.Contains("CS0029"))
+    | _ -> failwith "U2.C1 is expected"
+
+[<Test>]
+let testDidChangeWatchedFilesDeletedRemovesOpenCsDocumentOnClose () =
+    use client = activateFixture "genericProject"
+
+    let csFilePath = Path.Combine(client.SolutionDir, "Project", "Class.cs")
+    let doc = client.Open("Project/Class.cs")
+
+    // Put an error in the buffer so the document has diagnostics while it is in the
+    // solution; "no diagnostics" later then means it was removed.
+    doc.Change(doc.GetFileContents().Replace("string str = \"\";", "string str = 1;"))
+
+    File.Delete(csFilePath)
+
+    let deletedParams: DidChangeWatchedFilesParams =
+        { Changes =
+            [| { Uri = doc.Uri
+                 Type = FileChangeType.Deleted } |] }
+
+    client.Notify("workspace/didChangeWatchedFiles", deletedParams)
+
+    // Still open: the client owns the content, so the document stays in the solution.
+    let itemsWhileOpen = doc.Uri |> getWorkspaceDiagnosticsForUri client
+    Assert.That(itemsWhileOpen, Is.Not.Empty)
+
+    // Closed: disk is the master again and the file is gone, so the document goes too.
+    (doc :> IDisposable).Dispose()
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds(10L))
+        (fun () -> doc.Uri |> getWorkspaceDiagnosticsForUri client |> List.isEmpty)
+        "Expected no workspace diagnostics for the deleted .cs file after didClose"
+
+[<Test>]
+let testDidChangeWatchedFilesDeletedRemovesOpenCshtmlDocumentOnClose () =
+    use client = activateFixture "razorProject"
+
+    let cshtmlPath =
+        Path.Combine(client.SolutionDir, "Project", "Views", "Test", "Index.cshtml")
+
+    let doc = client.Open("Project/Views/Test/Index.cshtml")
+
+    doc.Change("@model Project.Models.Test.IndexViewModel\n@Model.InvalidProperty")
+
+    File.Delete(cshtmlPath)
+
+    let deletedParams: DidChangeWatchedFilesParams =
+        { Changes =
+            [| { Uri = doc.Uri
+                 Type = FileChangeType.Deleted } |] }
+
+    client.Notify("workspace/didChangeWatchedFiles", deletedParams)
+
+    let itemsWhileOpen = doc.Uri |> getWorkspaceDiagnosticsForUri client
+    Assert.That(itemsWhileOpen, Is.Not.Empty)
+
+    (doc :> IDisposable).Dispose()
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds(10L))
+        (fun () -> doc.Uri |> getWorkspaceDiagnosticsForUri client |> List.isEmpty)
+        "Expected no workspace diagnostics for the deleted .cshtml file after didClose"
