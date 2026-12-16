@@ -45,7 +45,6 @@ type DebugRequestQueueInfo =
 
 type DebugRpcStats =
     { phase: string
-      writeQueueLength: int
       pendingOutboundCallCount: int
       runningInboundRequestCount: int
       timerArmed: bool
@@ -94,7 +93,6 @@ let assembleDebugInfo
             jsonRpcInfo
             |> Option.map (fun r ->
                 { phase = r.Phase
-                  writeQueueLength = r.WriteQueueLength
                   pendingOutboundCallCount = r.PendingOutboundCallCount
                   runningInboundRequestCount = r.RunningInboundRequestCount
                   timerArmed = r.TimerArmed
@@ -190,7 +188,6 @@ let dumpDebugInfo (info: DebugInfo) : unit =
     | None -> ()
     | Some rpc ->
         logger.LogDebug("-------- JSON-RPC Transport ({phase}) --------", rpc.phase)
-        logger.LogDebug("  WriteQueue length     : {n}", rpc.writeQueueLength)
         logger.LogDebug("  Outbound calls pending: {n}", rpc.pendingOutboundCallCount)
         logger.LogDebug("  Inbound reqs running  : {n}", rpc.runningInboundRequestCount)
         logger.LogDebug("  Timer armed           : {v}", rpc.timerArmed)

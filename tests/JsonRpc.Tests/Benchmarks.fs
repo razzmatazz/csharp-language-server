@@ -40,14 +40,18 @@ let benchmarkTransportThroughput () =
 
     let serverInputFrames = startFrameReader (PipeReader.Create serverInput)
 
+    let serverToClientFrames, _ = startFrameWriter (PipeWriter.Create serverToClient)
+
     let server =
-        startJsonRpcTransport serverInputFrames serverToClient None (fun _ ->
+        startJsonRpcTransport serverInputFrames serverToClientFrames None (fun _ ->
             Map.ofList [ "bench/echo", echo ], Map.ofList [ "bench/notify", count ])
 
     let clientInputFrames = startFrameReader (PipeReader.Create clientInput)
 
+    let clientToServerFrames, _ = startFrameWriter (PipeWriter.Create clientToServer)
+
     let client =
-        startJsonRpcTransport clientInputFrames clientToServer None (fun _ -> Map.empty, Map.empty)
+        startJsonRpcTransport clientInputFrames clientToServerFrames None (fun _ -> Map.empty, Map.empty)
 
     let payload =
         JsonSerializer.SerializeToElement(

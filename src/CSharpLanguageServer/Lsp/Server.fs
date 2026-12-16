@@ -253,7 +253,8 @@ let startCore
     =
     let input = startFrameReader (PipeReader.Create(Console.OpenStandardInput()))
 
-    use output = Console.OpenStandardOutput()
+    let output, outputWritten =
+        startFrameWriter (PipeWriter.Create(Console.OpenStandardOutput()))
 
     let stateActor =
         MailboxProcessor.Start(
@@ -272,5 +273,9 @@ let startCore
             configureRpcTransport config startupWarnings stateActor rpcTransport)
 
     rpcTransport.PostAndAsyncReply(AwaitShutdown) |> Async.RunSynchronously
+
+    // everything the transport queued is in `output` now: close it and wait for the flush
+    output.Complete()
+    outputWritten.Wait()
 
     0 // OK

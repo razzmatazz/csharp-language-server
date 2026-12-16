@@ -24,7 +24,6 @@ type JsonRpcLogEntry =
 /// A point-in-time snapshot of transport internals, assembled on demand.
 type JsonRpcStats =
     { Phase: string
-      WriteQueueLength: int
       PendingOutboundCallCount: int
       RunningInboundRequestCount: int
       TimerArmed: bool
@@ -63,10 +62,8 @@ type PendingCall =
 
 type JsonRpcTransportState =
     {
-        Input: ChannelReader<Frame> option
-        Output: Stream option
-        PendingWrite: Async<unit> option
-        WriteQueue: OutboundMessage list
+        Input: ChannelReader<FrameRead> option
+        Output: ChannelWriter<Frame> option
         CallHandlers: JsonRpcCallHandlerMap
         NotificationHandlers: JsonRpcNotificationHandlerMap
         NextOutboundRequestId: int
@@ -94,8 +91,6 @@ type JsonRpcTransportState =
 let emptyTransportState =
     { Input = None
       Output = None
-      PendingWrite = None
-      WriteQueue = []
       CallHandlers = Map.empty
       NotificationHandlers = Map.empty
       NextOutboundRequestId = 1
@@ -122,10 +117,14 @@ type InputState =
     | InputFailed of exn
 
 type JsonRpcTransportEvent =
-    | Start of ChannelReader<Frame> * Stream * Map<string, JsonRpcCallHandler> * Map<string, JsonRpcNotificationHandler>
+    | Start of
+        input: ChannelReader<FrameRead> *
+        output: ChannelWriter<Frame> *
+        callHandlers: Map<string, JsonRpcCallHandler> *
+        notificationHandlers: Map<string, JsonRpcNotificationHandler>
     | Shutdown of AsyncReplyChannel<unit>
     | InputReady of InputState
-    | MessageWriteComplete of success: bool * message: OutboundMessage
+    | OutputClosed
     | SendNotification of methodName: string * methodParams: JsonElement * AsyncReplyChannel<unit>
     | SendCall of
         methodName: string *
@@ -145,7 +144,7 @@ let nullJE =
 /// Returns at once; when `input` has a frame, ends or fails, posts `InputReady`. Takes
 /// nothing from the channel: the frame is taken by the InputReady arm, only while the
 /// transport is still Active.
-let notifyWhenInputReady postEvent (input: ChannelReader<Frame>) =
+let notifyWhenInputReady postEvent (input: ChannelReader<FrameRead>) =
     task {
         let! inputState = task {
             try
@@ -160,36 +159,31 @@ let notifyWhenInputReady postEvent (input: ChannelReader<Frame>) =
     }
     |> ignore
 
-let writeMessage log postEvent (output: Stream) msg = async {
-    try
-        do! Framing.writeMessage output msg.Payload.RootElement
-
-        log (RpcWrite msg.Payload.RootElement)
-        postEvent (MessageWriteComplete(true, msg))
-    with ex ->
-        log (RpcError(sprintf "startWrite: write error: %s" (string ex)))
-        postEvent (MessageWriteComplete(false, msg))
-}
-
-let startMessageWrite log postEvent (output: Stream) msg =
-    let writeOp = writeMessage log postEvent output msg
-    Async.Start writeOp
-    writeOp
-
-/// Enqueue a message for writing. If no write is in progress, start one immediately;
-/// otherwise append to the queue.
+/// Serialise a message onto the output channel, in order, and reply to its sender once it
+/// is queued. If the output is closed, the message is dropped and the transport is told to
+/// shut down.
 let enqueueOutboundMessage postEvent (msg: OutboundMessage) state =
     let log = state.RpcLogEntryCallback |> Option.defaultValue ignore
 
-    match state.PendingWrite, state.Output with
-    | None, Some output ->
-        let writeOp = startMessageWrite log postEvent output msg
+    let body =
+        let buffer = ArrayBufferWriter<byte>()
+        use writer = new Utf8JsonWriter(buffer)
+        msg.Payload.RootElement.WriteTo(writer)
+        writer.Flush()
+        buffer.WrittenSpan.ToArray()
 
-        { state with
-            PendingWrite = Some writeOp }
-    | _, _ ->
-        { state with
-            WriteQueue = state.WriteQueue @ [ msg ] }
+    let queued = state.Output |> Option.map _.TryWrite(Frame body)
+
+    match queued with
+    | Some true -> log (RpcWrite msg.Payload.RootElement)
+    | Some false ->
+        log (RpcError "enqueueOutboundMessage: output closed, dropping message")
+        postEvent OutputClosed
+    | None -> log (RpcWarn "enqueueOutboundMessage: no output, dropping message")
+
+    msg.Payload.Dispose()
+    msg.CompletionRC |> Option.iter _.Reply()
+    state
 
 /// Write JSON directly into an ArrayBufferWriter via Utf8JsonWriter, then parse the
 /// resulting bytes into a JsonDocument in a single pass — no intermediate JsonObject,
@@ -582,30 +576,13 @@ let processEvent postEvent ev state =
             CallHandlers = callHandlers
             NotificationHandlers = notificationHandlers }
 
-    | MessageWriteComplete(success, msg) ->
-        msg.Payload.Dispose()
-        msg.CompletionRC |> Option.iter _.Reply()
+    | OutputClosed ->
+        let state = { state with Output = None }
 
-        if success then
-            match state.WriteQueue, state.Output with
-            | nextMsg :: rest, Some output ->
-                let writeOp = startMessageWrite log postEvent output nextMsg
-
-                { state with
-                    PendingWrite = Some writeOp
-                    WriteQueue = rest }
-            | _ -> { state with PendingWrite = None }
-        else
-            for queuedMsg in state.WriteQueue do
-                queuedMsg.Payload.Dispose()
-                queuedMsg.CompletionRC |> Option.iter _.Reply()
-
-            { state with
-                Output = None
-                PendingWrite = None
-                WriteQueue = [] }
-            |> beginShutdown postEvent None
-            |> tryFireShutdownWaiters
+        match state.Phase with
+        | Active -> state |> beginShutdown postEvent None |> tryFireShutdownWaiters
+        | ShuttingDown
+        | Stopped -> state
 
     | InputReady inputState ->
         match state.Phase, inputState, state.Input with
@@ -614,7 +591,7 @@ let processEvent postEvent ev state =
 
             let state =
                 match taken with
-                | true, Body body ->
+                | true, Received(Frame body) ->
                     let payload =
                         try
                             Ok(JsonDocument.Parse(ReadOnlyMemory<byte>(body)))
@@ -864,7 +841,6 @@ let processEvent postEvent ev state =
 
         replyChannel.Reply(
             { Phase = phaseStr
-              WriteQueueLength = state.WriteQueue.Length
               PendingOutboundCallCount = state.PendingOutboundCalls.Count
               RunningInboundRequestCount = state.RunningInboundHandlers.Count
               TimerArmed = state.Timer |> Option.isSome
@@ -895,8 +871,8 @@ let eventLoop (initialState: JsonRpcTransportState) (inbox: MailboxProcessor<Jso
     loop initialState
 
 let startJsonRpcTransport
-    (input: ChannelReader<Frame>)
-    (output: Stream)
+    (input: ChannelReader<FrameRead>)
+    (output: ChannelWriter<Frame>)
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (configure: MailboxProcessor<JsonRpcTransportEvent> -> JsonRpcCallHandlerMap * JsonRpcNotificationHandlerMap)
     =

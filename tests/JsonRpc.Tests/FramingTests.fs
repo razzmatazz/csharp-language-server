@@ -19,7 +19,7 @@ let private frame (body: string) =
     <| Encoding.UTF8.GetBytes body
 
 /// Drain the channel until it completes; frames as readable strings.
-let private readAllFrames (frames: ChannelReader<Frame>) = task {
+let private readAllFrames (frames: ChannelReader<FrameRead>) = task {
     let result = ResizeArray<string>()
     let mutable more = true
 
@@ -30,7 +30,7 @@ let private readAllFrames (frames: ChannelReader<Frame>) = task {
 
         match available, taken with
         | false, _ -> more <- false
-        | true, (true, Body body) -> result.Add(Encoding.UTF8.GetString body)
+        | true, (true, Received(Frame body)) -> result.Add(Encoding.UTF8.GetString body)
         | true, (true, Malformed reason) -> result.Add("malformed: " + reason)
         | true, (false, _) -> ()
 
