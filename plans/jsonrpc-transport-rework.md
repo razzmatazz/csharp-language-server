@@ -41,6 +41,11 @@ generic: nothing about reset or stdio.
    transport's state, events, `processEvent` and read helpers are all API. The handle is a
    `MailboxProcessor<JsonRpcTransportEvent>`, so the event type has to be public too. Names
    carry a `JsonRpc` prefix instead of living in a namespace.
+10. **Quadratic call timer.** `rescheduleTimer` scans every pending outbound call for the
+    earliest deadline, and ran on every send and reply, so many calls in flight made it
+    O(n²). Fixed: reschedule only when the call added or removed has a deadline (calls
+    without one can't move it). Timed calls still scan; a `Set` of deadlines would make that
+    O(log n) too, not needed while few timed calls are in flight.
 
 ## API
 
@@ -177,16 +182,15 @@ Commits on this branch, each green and reviewed before the next; plan updates in
 `dotnet test tests/JsonRpc.Tests --filter FullyQualifiedName~Benchmarks --logger "console;verbosity=detailed"`
 — milliseconds for 10k messages, median of 3 runs, M1 Pro, SDK 11.0.100:
 
-| Case | Baseline | After 4 | After 5 |
-|---|---|---|---|
-| notifications client → server | 614 | 311 | 245 |
-| calls, one at a time | 1418 | 868 | 845 |
-| calls, all at once | 8904 | 8957 | 5470 |
+| Case | Baseline | After 4 | After 5 | Timer fix (10) |
+|---|---|---|---|---|
+| notifications client → server | 614 | 311 | 245 | 240 |
+| calls, one at a time | 1418 | 868 | 845 | 860 |
+| calls, all at once | 8904 | 8957 | 5470 | 195 |
 
-"All at once" was 6× slower than one at a time because of the quadratic write queue (8): 10k
-calls queue up on the client. Step 5 removed the queue (1.6× faster), but it is still ~6×
-slower than one at a time, so something else scales badly with 10k calls in flight: to look
-into.
+"All at once" was 6× slower than one at a time: 10k calls queue up on the client. Step 5
+removed the quadratic write queue (8), 1.6× faster; the rest was the quadratic call timer
+(10). With both fixed it is faster than one at a time, as calls overlap: 45× the baseline.
 
 ## Docs
 
