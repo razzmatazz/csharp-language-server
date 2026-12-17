@@ -121,3 +121,60 @@ let testLocaleSetting () =
             msgAfter
             msgBefore
     )
+
+[<Test>]
+let ``a reused server process starts the next session as a fresh one does`` () =
+    // Two identical sessions on one process, outside the pool so the second is certain to
+    // run on the process the first one reset. The first leaves state behind before it ends
+    // — the process-wide culture switched to German, a document edited — which the reset
+    // must clear: the second session must see what the first one saw.
+    let startInfo, key = makeServerProcessStartInfo defaultClientProfile
+    let serverProcess = ServerProcess(key, startInfo)
+
+    try
+        let releases = ResizeArray<bool>()
+
+        let session () =
+            use client = new LspTestClient(defaultClientProfile, serverProcess, releases.Add)
+            client.LoadSolution("testDiagnosticsWork", emptyFixturePatch, id)
+            use classFile = client.Open("Project/Class.cs")
+
+            let message = getMissingNamespaceDiagnosticMessage client classFile
+            let debugInfo = client.GetDebugInfo()
+
+            let configParams: DidChangeConfigurationParams =
+                { Settings =
+                    {| csharp = {| locale = "de" |} |}
+                    |> Ionide.LanguageServerProtocol.Server.serialize }
+
+            client.Notify("workspace/didChangeConfiguration", configParams)
+            classFile.Change(classFile.GetFileContents() + "\n// edited\n")
+            message, debugInfo
+
+        let firstMessage, first = session ()
+        let secondMessage, second = session ()
+
+        Assert.That(List.ofSeq releases, Is.EqualTo(box [ true; true ]), "both sessions reset the process cleanly")
+
+        Assert.That(secondMessage, Is.EqualTo(firstMessage), "diagnostics in the culture the process started with")
+        Assert.That(secondMessage, Does.Not.StartWith(germanMissingNsPrefix))
+
+        Assert.That(second.config, Is.EqualTo(first.config))
+        Assert.That(second.workspace.phase, Is.EqualTo(first.workspace.phase))
+
+        // request stats, the requests in flight and the transport's counters depend on timing
+        // (stats are cleared by each periodic debug dump), so they aren't compared
+
+        // folders live in each session's own fixture copy: compare all but their paths
+        let foldersWithoutPaths (folders: CSharpLanguageServer.Runtime.DebugInfo.DebugWorkspaceFolderInfo list) =
+            folders
+            |> List.map (fun f ->
+                f.name, f.solutionState, f.solutionPathOverride, f.pushDiagnosticsBacklogUpdatePending)
+
+        Assert.That(
+            foldersWithoutPaths second.workspace.folders,
+            Is.EqualTo(box (foldersWithoutPaths first.workspace.folders))
+        )
+
+    finally
+        serverProcess.Kill()
