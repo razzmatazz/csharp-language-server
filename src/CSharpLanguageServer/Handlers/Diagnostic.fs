@@ -352,7 +352,18 @@ module Diagnostic =
                         |> Seq.map (fun uri -> uri, project.Id))
                     |> Map.ofSeq
 
-                for project in solutionProjects do
+                // Projects with open documents first, the most recently touched first, as
+                // Roslyn does: theirs are the diagnostics the user is looking at.  The rest
+                // keep their solution order (the sort is stable).
+                let lastTouchedOpenDocument (project: Microsoft.CodeAnalysis.Project) =
+                    project
+                    |> projectFileUris (fun path -> workspaceFolderPathToUri path wf)
+                    |> Seq.choose (fun uri -> wf.OpenDocs |> Map.tryFind uri |> Option.map _.Touched)
+                    |> Seq.fold max DateTime.MinValue
+
+                let sweepOrder = solutionProjects |> List.sortByDescending lastTouchedOpenDocument
+
+                for project in sweepOrder do
                     // A single project's failure should not abort the rest of the sweep.
                     let projectReports = asyncSeq {
                         try
