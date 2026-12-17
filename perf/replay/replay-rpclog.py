@@ -109,7 +109,7 @@ def reader():
 threading.Thread(target=reader, daemon=True).start()
 
 def request(id_, meth, params):
-    sent[id_] = (time.monotonic(), meth)
+    sent[id_] = (time.monotonic(), f"{meth} (warm-up)")
     send({"jsonrpc": "2.0", "id": id_, "method": meth, "params": params})
     while id_ not in done: time.sleep(0.05)
     return (done[id_][0] - sent[id_][0])
