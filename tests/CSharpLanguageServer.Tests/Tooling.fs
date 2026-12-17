@@ -618,6 +618,137 @@ let rec deleteDirectory (path: string) =
 
         Directory.Delete(path)
 
+/// Fixtures that must reach the server unrestored: restore is what their tests are about.
+let private fixturesNeverPreRestored =
+    set [ "projectNotRestored"; "projectRestoredWithoutTargetingPack" ]
+
+let private fixtureRestoreCacheEnabled =
+    Environment.GetEnvironmentVariable "CSHARP_LS_TESTS_FIXTURE_RESTORE_CACHE"
+    <> "0"
+
+/// Runs `dotnet restore` on `target` in its own directory, so its `global.json` picks the SDK.
+let private restoreFixtureTarget (target: string) : bool =
+    let psi = ProcessStartInfo("dotnet")
+    psi.ArgumentList.Add "restore"
+    psi.ArgumentList.Add target
+    psi.ArgumentList.Add "-nodeReuse:false"
+    psi.WorkingDirectory <- Path.GetDirectoryName target
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    psi.UseShellExecute <- false
+
+    // MSBuildLocator may have pointed these at another SDK in this process, which would make
+    // the CLI run that SDK's MSBuild instead of the one global.json picks
+    for variable in [ "MSBUILD_EXE_PATH"; "MSBuildSDKsPath"; "MSBuildExtensionsPath" ] do
+        psi.Environment.Remove variable |> ignore
+
+    match Process.Start psi with
+    | null -> false
+    | proc ->
+        use proc = proc
+        let stdoutTask = proc.StandardOutput.ReadToEndAsync()
+        let stderrTask = proc.StandardError.ReadToEndAsync()
+        let exited = proc.WaitForExit(120_000)
+
+        match exited with
+        | true -> proc.ExitCode = 0
+        | false ->
+            proc.Kill(entireProcessTree = true)
+            stdoutTask.Wait(5_000) |> ignore
+            stderrTask.Wait(5_000) |> ignore
+            false
+
+/// Per fixture, a copy of it restored once per run, in its own root (so its `global.json`
+/// picks the SDK, as for the server's own restore); per patched variant of a fixture
+/// (`variant`: its patched restore inputs, so copies patched alike share one), a copy with
+/// the same patch applied. None when the restore failed or the fixture must stay unrestored.
+let private restoredFixtureTemplates =
+    System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<string option>>()
+
+let private restoredFixtureTemplate
+    (sourceDir: DirectoryInfo)
+    (variant: string option)
+    (patchFixtureDir: string -> unit)
+    : string option =
+    let restore () =
+        let preRestore =
+            fixtureRestoreCacheEnabled
+            && not (fixturesNeverPreRestored.Contains sourceDir.Name)
+
+        match preRestore with
+        | false -> None
+        | true ->
+            let templateDir = prepareTempTestDirFrom sourceDir
+
+            match variant with
+            | Some _ -> patchFixtureDir templateDir
+            | None -> ()
+
+            // the root's one solution, else every project (several solutions, or none)
+            let rootSolutions =
+                [ "*.sln"; "*.slnx" ]
+                |> List.collect (fun p -> Directory.GetFiles(templateDir, p) |> List.ofArray)
+
+            let targets =
+                match rootSolutions with
+                | [ solution ] -> [ solution ]
+                | _ ->
+                    Directory.GetFiles(templateDir, "*.csproj", SearchOption.AllDirectories)
+                    |> List.ofArray
+
+            let restored = not targets.IsEmpty && targets |> List.forall restoreFixtureTarget
+
+            match restored with
+            | true -> Some templateDir
+            | false -> None
+
+    let key = sourceDir.FullName + "\n" + defaultArg variant ""
+
+    restoredFixtureTemplates.GetOrAdd(key, (fun _ -> lazy (restore ()))).Value
+
+/// Deletes the restored fixture templates; called once at the end of the run.
+let deleteRestoredFixtureTemplates () =
+    for template in restoredFixtureTemplates.Values do
+        if template.IsValueCreated then
+            template.Value |> Option.iter deleteDirectory
+
+/// The files a fixture patch may change that a restore depends on.
+let private snapshotRestoreInputs (dir: string) =
+    Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
+    |> Array.filter (fun f ->
+        let name = Path.GetFileName f
+
+        name = "global.json"
+        || [ ".csproj"; ".props"; ".targets"; ".sln"; ".slnx"; ".slnf" ]
+           |> List.contains (Path.GetExtension f))
+    |> Array.sort
+    |> Array.map (fun f -> f, File.ReadAllText f)
+
+/// Copies the restore output (`obj` directories) of `templateDir` into `copyDir`, a copy of
+/// the same fixture, rewriting the template's absolute paths in it to the copy's — the
+/// server then finds the copy restored and skips its own restore.
+let private copyRestoreOutput (templateDir: string) (copyDir: string) =
+    // the macOS temp dir is also reachable without its /private prefix
+    let pathForms (dir: string) =
+        match dir.StartsWith "/private/" with
+        | true -> [ dir; dir.Substring("/private".Length) ]
+        | false -> [ dir ]
+
+    let replacements = List.zip (pathForms templateDir) (pathForms copyDir)
+
+    for objDir in Directory.GetDirectories(templateDir, "obj", SearchOption.AllDirectories) do
+        let targetDir = Path.Combine(copyDir, Path.GetRelativePath(templateDir, objDir))
+        Directory.CreateDirectory targetDir |> ignore
+
+        for file in Directory.GetFiles(objDir) do
+            let text =
+                replacements
+                |> List.fold
+                    (fun (text: string) (fromPath, toPath) -> text.Replace(fromPath, toPath))
+                    (File.ReadAllText file)
+
+            File.WriteAllText(Path.Combine(targetDir, Path.GetFileName file), text)
+
 let fileUriForProjectDir projectDir filename =
     match Environment.OSVersion.Platform with
     | PlatformID.Win32NT -> ("file:///" + projectDir + "/" + filename).Replace("\\", "/")
@@ -871,8 +1002,27 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
             failwithf "LspTestClient.LoadSolution(): no such test data dir \"%s\"" sourceTestDataDir.FullName
 
         let tempSolutionDir = prepareTempTestDirFrom sourceTestDataDir
+        let restoreInputs = snapshotRestoreInputs tempSolutionDir
         patchSolutionDir tempSolutionDir
         solutionDir <- Some tempSolutionDir
+
+        // hand the copy the restore output of the fixture's template; if the patch changed
+        // what it is restored from (e.g. the TFM or the SDK in global.json), of a template
+        // patched the same way
+        let patchedRestoreInputs = snapshotRestoreInputs tempSolutionDir
+
+        let variant =
+            match patchedRestoreInputs = restoreInputs with
+            | true -> None
+            | false ->
+                patchedRestoreInputs
+                |> Array.map (fun (file, text) -> Path.GetRelativePath(tempSolutionDir, file) + "\n" + text)
+                |> String.concat "\n"
+                |> Some
+
+        match restoredFixtureTemplate sourceTestDataDir variant patchSolutionDir with
+        | Some templateDir -> copyRestoreOutput templateDir tempSolutionDir
+        | None -> ()
 
         // start the server process
         log "sending ServerStartRequest"

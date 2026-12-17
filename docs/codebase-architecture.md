@@ -548,6 +548,14 @@ let analyzerPullDiagProfile =
 `.cshtml`, `.editorconfig`, `global.json`, `.txt`. All other files and `bin`/`obj`
 directories are excluded.
 
+**Restored templates** — each fixture (and each patched variant of one, keyed by its
+patched restore inputs) is restored once per run into a template copy
+(`restoredFixtureTemplate`); `LoadSolution` copies the template's `obj` directories into
+the new temp copy, rewriting paths, so the server finds it restored. `projectNotRestored`
+and `projectRestoredWithoutTargetingPack` are never pre-restored, since restore is what
+their tests check. `CSHARP_LS_TESTS_FIXTURE_RESTORE_CACHE=0` turns templates off.
+Templates are deleted at the end of the run (`PoolTeardown`).
+
 #### Directory Conventions
 
 - Directory name matches the `.sln` file name (e.g. `genericProject/genericProject.sln`)
