@@ -26,26 +26,14 @@ comments and tag helpers, so editors like web-mode work as before with 0.31.
 
 ---
 
-## Workspace diagnostics: clean projects are re-checked on every poll
-
-A project with no diagnostics sends no reports, so the client never holds a resultId for it and
-`clientHasCurrentProjectVersion` in `Handlers/Diagnostic.fs` is always false: every
-`workspace/diagnostic` poll (about every 2 s in VS Code) rebuilds its compilation and reruns
-`GetDiagnostics()`, only to send nothing. Invisible in the rpc log, but likely much of the
-background CPU on large solutions. Fix idea: cache server-side the project versions
-(`projectResultId`) last found clean and skip those projects until the version changes.
-Step 2 of `plans/interactive-latency-vs-background-diagnostics.md`.
-
----
-
 ## Interactive latency: background diagnostics starve completion
 
 While typing in a large solution, each `workspace/diagnostic` sweep's
 `compilation.GetDiagnostics()` floods the ThreadPool (Roslyn's concurrent build) and stalls
 the whole server for 1–2 s every few seconds; completion p90 is ~850 ms instead of ~250 ms.
-See `plans/interactive-latency-vs-background-diagnostics.md`: per-document units, parallel
-when idle and cancelled on interactive work, skip unchanged clean projects, defer the first
-sweep after startup.
+See `plans/interactive-latency-vs-background-diagnostics.md`: run the whole-compilation pass
+with concurrent build off on dedicated threads (compared with gating and cancelling it),
+defer the first sweep after startup. Skipping unchanged clean projects is done.
 
 ---
 
