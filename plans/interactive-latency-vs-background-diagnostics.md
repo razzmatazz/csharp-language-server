@@ -64,47 +64,130 @@ workspace diagnostics still on.
 
 ## Plan
 
-Interactivity comes first; diagnostics should still be fast when the user is idle. Each
-step is measured on the bench before the next.
+Interactivity comes first, without regressions in what diagnostics report (compiler,
+including compilation-wide warnings such as CS0169/CS0414/CS0649, and analyzers) and with
+as little code as possible. Each step is measured on the bench before the next.
 
-### Why not just cancel, or just go sequential
+### What Roslyn's LSP server does
 
-- **Cancel the whole-compilation pass on interactive work**: Roslyn observes the token
-  quickly, but `compilation.GetDiagnostics()` caches no method-body results, so a
-  cancelled pass loses all its work. A project whose pass is longer than the pauses
-  between keystrokes never finishes while the user types. The first keystroke of a burst
-  still waits behind the hundreds of work items already queued.
-- **Diagnose one document at a time**: no queue flood, but a single core instead of ten;
-  the ~52 s first sweep would take minutes, also when the user is idle.
+- Full-solution analysis is opt-in: compiler diagnostics default to open files, analyzers
+  to visible/open files.
+- When on, each project is analysed as a whole (one `CompilationWithAnalyzers` pass per
+  project, cached per `Project` snapshot), projects of the active and visible files first;
+  workspace pull reports closed files only, open ones come from document pull.
+- `concurrentAnalysis` is always false: "otherwise, we can get into thread starvation due
+  to async being used with synchronous blocking concurrency". csharp-ls passes true.
+- Its compiler diagnostics come from a compiler analyzer that works per semantic model
+  (`GetDeclarationDiagnostics` + `GetMethodBodyDiagnostics`), so it does not report
+  CS0169/CS0414/CS0649 live; those come from a build.
+- Polls are held until the solution or a text changes, as csharp-ls does.
 
-### 1. Per-document units: parallel when idle, cancelled on interactive work
+### Findings that shape the options
 
-Replace `compilation.GetDiagnostics()` in `getWorkspaceDiagnosticReports` with
-`SemanticModel.GetDiagnostics()` per document, each document one unit of work, which
-binds on one thread:
+- With `CompilationOptions.ConcurrentBuild` off, `compilation.GetDiagnostics()` runs on the
+  calling thread: 0 ThreadPool work items instead of ~800 for one pass, same diagnostics.
+- Per-document `SemanticModel.GetDiagnostics()` misses CS0169/CS0414/CS0649, so per-document
+  units would regress workspace diagnostics. (`textDocument/diagnostic` already misses them
+  for open files.)
+- OS thread priority from .NET is weak or unavailable: `Thread.Priority` works on Windows,
+  `Lowest` still gets ~82% of a normal thread's CPU on macOS, and is likely ignored under
+  Linux's default scheduler. macOS QoS (`pthread_set_qos_class_self_np`) fails with EPERM on
+  .NET-created threads. `Process.PriorityClass` works everywhere, but for a whole process.
 
-- **Idle**: run up to N units at once (start with cores − 1), only when there has been no
-  interactive activity for a quiet period (start with ~1 s).
-- **Interactive activity** (completion, resolve, hover, signature help, code actions,
-  inlay hints, semantic tokens, `didChange`, …): cancel the running units and start no
-  new ones until the quiet period has passed again. The `RequestQueue` knows which
-  requests are pending and their modes, so it can expose this signal.
-- **Keep finished work**: cache each document's diagnostics under the project version
-  (`projectResultId`) they were computed for, so a cancel loses only the units in flight
-  and the sweep resumes where it stopped instead of restarting.
-- At most N units sit in the ThreadPool queue, not hundreds of method-compile work items,
-  so an interactive request gets a thread almost at once even before the cancel lands.
+### Options
 
-Debounce the held-poll wake-up in `waitForWorkspaceChange` on the same quiet period, so a
-burst of keystrokes starts one sweep, not one per keystroke.
+1. **Concurrent build off, pass on dedicated threads** (in-process). Run each project's
+   pass on a copy of its compilation with `ConcurrentBuild` off
+   (`compilation.WithOptions(...WithConcurrentBuild false)`), or the analyzer pass with
+   `concurrentAnalysis = false`, on a dedicated thread; when idle, a few projects at once,
+   capped so cores stay free for interactive work. No ThreadPool flood, nothing cancelled,
+   same diagnostics. `Thread.Priority = BelowNormal` costs one line where it helps. (Not
+   by changing the projects' own options: see the prototype results.)
+   Cost: one large project is checked on one core, so sweeps of solutions dominated by a
+   few big projects get slower.
+2. **A separate diagnostics process** at lower priority (`Process.PriorityClass`): full
+   isolation (CPU, GC) and parallelism, but double memory and a second workspace to keep
+   in sync. The fallback if 1 is not enough.
+3. **Keep the concurrent pass, gate and cancel it**: start a project only after a quiet
+   period without interactive requests (needs an activity signal from the `RequestQueue`),
+   cancel it on interactive activity and restart it later. Cancelled work is lost
+   (method-body diagnostics are not cached), a project longer than the pauses between
+   keystrokes never finishes while typing, and the first keystroke after a pause still
+   meets a flooded queue.
 
-To check first: `SemanticModel.GetDiagnostics()` may not report the warnings Roslyn only
-computes over the whole compilation, such as unused fields (CS0169, CS0414, CS0649). A test
-comparing both on a fixture tells; if so, add them from a project-level pass run last.
-The analyzer path (`getCompilationDiagnosticsWithAnalyzers`) needs the same per-document
-units, or at least the same cancellation and concurrency cap.
+### 1. Prototype option 1, compare with option 3
 
-### 2. Skip clean projects whose version has not changed
+Smallest first: concurrent build off and one dedicated thread, no activity signal; measure.
+Add a cap of a few projects in parallel if the idle sweep gets too slow, and a quiet-period
+gate (shared with option 3) only if stalls remain. Prototype option 3 on the same bench
+slice to compare. Debounce the held-poll wake-up in `waitForWorkspaceChange` on the quiet
+period if a gate is added. Options 1 and 3 combine: the gate keeps a project's pass from
+starting during typing, option 1 keeps a started one from starving the pool.
+
+**Prototype results so far** (replay bench, 90 s typing slice, analyzers off; ms; "polls" is
+the p50 of the window's `workspace/diagnostic` polls):
+
+| build | completion p90 / max | inlayHint p90 / max | semanticTokens p90 / max | polls | warm-up sweep | same diagnostics |
+|---|---|---|---|---|---|---|
+| before (2 runs) | 773–820 / 1500–2001 | 375–429 / 1354–1913 | 895–1012 / 1623–2499 | 3.9 s | 50–54 s | — |
+| option 1, projects' options changed (2 runs) | 314–351 / 422–428 | 163 / 497 | 265–277 / 341–350 | 6.2 s | 65–66 s | **no** |
+| A: option 1 on a compilation copy | 307 / 373 | 155 / 514 | 277 / 387 | 6.3 s | 66 s | yes |
+| B: option 3, gate + cancel | 652 / 7566 | 541 / 7541 | 657 / 7584 | 61 s | 52 s | yes |
+| C: A + quiet-period gate | 360 / 428 | 179 / 550 | 290 / 452 | 14.7 s | 66 s | yes |
+| D: A without the dedicated thread | 311 / 545 | 146 / 339 | 269 / 440 | 6.2 s | 66 s | **no** |
+| no `workspace/diagnostic` at all | 242 / 368 | 127 / 444 | 268 / 354 | | | |
+
+"Same diagnostics" compares the warm-up sweep's reports with before: same files, same
+diagnostics in each, for that one run (but see the repeated warm-ups below).
+
+- **Option 1 works**: latency close to the no-sweep floor, without an activity signal. The
+  idle sweep is ~25% slower (one core per project) and polls during typing take longer.
+- **Not by changing the projects' options**: `WithProjectCompilationOptions` re-runs source
+  generators, and the Razor generator's re-run output is worse: false errors in 3 views
+  (script blocks and custom tag-helper attributes parsed as C#), deterministically. The pass
+  runs on `compilation.WithOptions(...WithConcurrentBuild false)` instead: it shares the
+  generated trees, leaves the solution untouched, and costs nothing measurable.
+- **Option 3 is worse than doing nothing**: a cancelled concurrent pass leaves its queued
+  work items in the pool, so the keystroke that cancels it still waits behind them (worst
+  completion 7.6 s), and passes restarted again and again make polls take ~1 min. Dropped,
+  and with it the activity signal.
+- **The gate adds nothing to option 1** (C vs A) and makes polls slower. Dropped.
+- **The dedicated thread adds nothing either** (D vs A). Dropped: the pass runs on the
+  non-concurrent copy where it is.
+- **But the non-concurrent pass reports false Razor errors, intermittently.** Repeated
+  warm-up sweeps (files with diagnostics; before: 557):
+
+  | build | warm-up runs |
+  |---|---|
+  | before | 557 ×7 |
+  | A (copy + dedicated thread) | 557, 560, 651 |
+  | D (copy, no thread) | 638, 560, 651 |
+
+  The extra files are views with false errors (script blocks and custom tag-helper
+  attributes parsed as C#: CS0103, CS1002, CS1010, …), a different set from run to run.
+  A single-threaded pass is deterministic, so its input or something during the slower
+  pass varies; the concurrent pass never showed it, also after saves (which make the
+  generators run again). With the projects' own options changed (no copy) it happened
+  every time. Not understood yet; see "Known issue" below.
+
+**Decision:** ship D, the smallest change: the workspace pass on
+`compilation.WithOptions(compilation.Options.WithConcurrentBuild false)` at the call site,
+plus `concurrentAnalysis = false` for analyzers. Interactivity comes first; the Razor issue
+below is accepted for now.
+
+**Known issue (follow-up):** with the non-concurrent pass, workspace diagnostics
+intermittently report false errors in Razor views (script blocks and custom tag-helper
+attributes parsed as C#), a different set of views from run to run. Open documents are not
+affected (`textDocument/diagnostic` does not use this pass). To investigate: compare the
+Razor-generated syntax trees of the original compilation and the copy in a bad run, and
+which project reports the false errors; check whether memory pressure from the copy (a
+second set of symbols per project during the pass) makes Roslyn rebuild compilation state
+and re-run generators.
+
+Still to do: check what the stall counter catches (~6 stalls even for A, although latencies
+stay low); measure with analyzers enabled; a fixture test with CS0169/CS0414/CS0649.
+
+### 2. Skip clean projects whose version has not changed (done)
 
 The `plans/TODO.md` item "clean projects are re-checked on every poll": cache server-side
 the `projectResultId` last found clean and skip those projects until it changes. After an
@@ -114,17 +197,7 @@ edit, only the edited project and its dependents are re-checked.
 
 Do not start the first full sweep until: the solution is loaded, the open documents'
 `textDocument/diagnostic` requests have been answered, and there has been no interactive
-activity for the quiet period of step 1. Report the open documents' projects first. With
-step 1 the sweep then runs only in idle gaps instead of competing with the first
-minute of editing.
-
-### 4. Optional: lower the OS priority of background work
-
-The ThreadPool has no priorities, but a dedicated background thread can be lowered at the
-OS level: macOS `pthread_set_qos_class_self_np(QOS_CLASS_UTILITY)` (preferring efficiency
-cores on Apple silicon), Linux per-thread `setpriority`, Windows `Thread.Priority`. Only
-useful with the per-document units of step 1: Roslyn's concurrent build would otherwise
-escape the threads.
+activity for a quiet period. Report the open documents' projects first, as Roslyn does.
 
 ### Also seen, separate follow-ups
 
@@ -138,10 +211,7 @@ escape the threads.
 Success is completion p90 under ~250 ms and max under ~400 ms with workspace diagnostics
 on, and no stalls (a gap > 0.5 s followed by a burst of reads) in the server's rpc log.
 
-Interactivity must not be bought by making diagnostics much slower, so also measure:
-the warm-up sweep's time (idle, all cores), and how long after the last keystroke of the
-window the last `workspace/diagnostic` report arrives (the bench should report this too).
-
-Tests: a clean project is not re-diagnosed on a second poll (step 2); a sweep yields to a
-pending interactive request and resumes without redoing finished documents (step 1); the
-per-document diagnostics equal the whole-compilation ones on a fixture (step 1).
+Interactivity must not be bought by making diagnostics much slower or different, so also
+measure the warm-up sweep's time (an idle full sweep), and check that the reported
+diagnostics are unchanged: the existing workspace diagnostics tests, with and without
+analyzers, plus a fixture with CS0169/CS0414/CS0649.
