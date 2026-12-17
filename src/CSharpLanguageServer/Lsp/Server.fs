@@ -2,6 +2,7 @@ module CSharpLanguageServer.Lsp.Server
 
 open System
 open System.Diagnostics
+open System.Globalization
 open System.Threading.Tasks
 
 open Ionide.LanguageServerProtocol.Server
@@ -245,14 +246,53 @@ let configureRpcTransport
 
     callHandlers, notificationHandlers
 
-let startCore
+/// Written as a bare message once a `$/csharp/reset` has torn the session down; everything the
+/// server wrote for that session precedes it in the output channel. A new document each time:
+/// the frame writer disposes what it writes.
+let resetDoneMessage () =
+    JsonSerializer.SerializeToDocument(
+        {| jsonrpc = "2.0"
+           ``method`` = "$/csharp/resetDone" |}
+    )
+
+/// Wire a session's transport up: its client goes to `stateActor`, and, if `allowReset`, a
+/// `$/csharp/reset` completes `resetRequested`. Returns the call and notification handlers.
+let private configureSessionTransport
+    (config: CSharpConfiguration)
+    (startupWarnings: string list)
+    (allowReset: bool)
+    (stateActor: MailboxProcessor<ServerEvent>)
+    (resetRequested: TaskCompletionSource)
+    (rpcTransport: MailboxProcessor<JsonRpcTransportEvent>)
+    =
+    let lspClient =
+        new CSharpLspClient(sendJsonRpcNotification rpcTransport, sendJsonRpcCall rpcTransport)
+
+    stateActor.Post(ServerStarted(lspClient, fun () -> getJsonRpcStats rpcTransport))
+
+    let callHandlers, notificationHandlers =
+        configureRpcTransport config startupWarnings stateActor rpcTransport
+
+    // bypasses the state actor, so it works in any phase, even after `shutdown`
+    let handleReset _ = async { resetRequested.TrySetResult() |> ignore }
+
+    let notificationHandlers =
+        if allowReset then
+            notificationHandlers |> Map.add "$/csharp/reset" handleReset
+        else
+            notificationHandlers
+
+    callHandlers, notificationHandlers
+
+/// One LSP session over `stdio`, until `exit` or, if `allowReset`, a `$/csharp/reset`. True if
+/// it ended with a reset: the server's state is torn down and `stdio` is ready for the next one.
+let private runSession
     (config: CSharpConfiguration)
     (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
     (startupWarnings: string list)
+    (allowReset: bool)
+    (stdio: JsonRpcStreamChannels)
     =
-    let stdio =
-        openStreamChannels (Console.OpenStandardInput()) (Console.OpenStandardOutput())
-
     let stateActor =
         MailboxProcessor.Start(
             serverEventLoop
@@ -261,17 +301,53 @@ let startCore
                     Workspace = LspWorkspace.Empty }
         )
 
+    let resetRequested = TaskCompletionSource()
+
     let rpcTransport =
-        startJsonRpcTransport stdio.Input stdio.Output rpcLogCallback (fun rpcTransport ->
-            let lspClient =
-                new CSharpLspClient(sendJsonRpcNotification rpcTransport, sendJsonRpcCall rpcTransport)
+        startJsonRpcTransport
+            stdio.Input
+            stdio.Output
+            rpcLogCallback
+            (configureSessionTransport config startupWarnings allowReset stateActor resetRequested)
 
-            stateActor.Post(ServerStarted(lspClient, fun () -> getJsonRpcStats rpcTransport))
-            configureRpcTransport config startupWarnings stateActor rpcTransport)
+    let stopped = awaitJsonRpcTransportShutdown rpcTransport |> Async.StartAsTask
 
-    rpcTransport.PostAndAsyncReply(AwaitShutdown) |> Async.RunSynchronously
+    Task.WaitAny(stopped, resetRequested.Task) |> ignore
+
+    match resetRequested.Task.IsCompleted with
+    | true ->
+        logger.LogInformation("runSession: $/csharp/reset received, starting a new session")
+        shutdownJsonRpcTransport rpcTransport |> Async.RunSynchronously
+        stateActor.PostAndReply(SessionReset)
+        stdio.Output.TryWrite(resetDoneMessage ()) |> ignore
+        true
+    | false -> false
+
+/// Runs sessions on stdin/stdout until the input ends. With `allowReset`, a client can end a
+/// session with a `$/csharp/reset` notification instead: the transport is detached, the
+/// session torn down, `$/csharp/resetDone` written, and a new session — new transport, new
+/// state — attached to the same stdin/stdout, as bare as a freshly started process.
+let startCore
+    (config: CSharpConfiguration)
+    (rpcLogCallback: (JsonRpcLogEntry -> unit) option)
+    (startupWarnings: string list)
+    (allowReset: bool)
+    =
+    let stdio =
+        openStreamChannels (Console.OpenStandardInput()) (Console.OpenStandardOutput())
+
+    // a session may change these (`locale` in workspace/configuration); each starts afresh
+    let initialCulture = CultureInfo.DefaultThreadCurrentCulture
+    let initialUICulture = CultureInfo.DefaultThreadCurrentUICulture
+
+    // one session after another on the same stdio, for as long as each ends with a reset
+    let mutable sessionReset = true
+
+    while sessionReset do
+        CultureInfo.DefaultThreadCurrentCulture <- initialCulture
+        CultureInfo.DefaultThreadCurrentUICulture <- initialUICulture
+        sessionReset <- runSession config rpcLogCallback startupWarnings allowReset stdio
 
     // everything the transport queued is in the output now: close it and wait for the flush
     stdio.CloseOutput().Wait()
-
     0 // OK
