@@ -197,6 +197,193 @@ let makeServerProcessInfo projectTempDir =
 
     processStartInfo
 
+/// The CWD of every server process the tests start for LSP sessions: it must outlive any
+/// one fixture copy (the process is reused across sessions, fixture dirs are deleted on
+/// dispose), and be empty — no `global.json` — so every process registers the same in-proc
+/// MSBuild SDK; each project's design-time build still follows its own `global.json`.
+let private serverProcessCwd =
+    lazy
+        (let dir = Path.Combine(Path.GetTempPath(), "CSharpLanguageServer.Tests.cwd")
+         Directory.CreateDirectory dir |> ignore
+         dir)
+
+/// Start info for a server process able to serve `clientProfile`, and its key: processes
+/// with the same key are interchangeable between sessions.
+let makeServerProcessStartInfo (clientProfile: LspClientProfile) =
+    let processStartInfo = makeServerProcessInfo serverProcessCwd.Value
+    processStartInfo.Arguments <- processStartInfo.Arguments + " --allow-reset"
+
+    // Tests need no steady-state code quality: without tiered PGO and call counting, a method
+    // stays at its first (quick) JIT instead of being recompiled once it gets hot — most of a
+    // server's CPU otherwise. The server's BuildHost and restore processes inherit these.
+    processStartInfo.Environment["DOTNET_TieredPGO"] <- "0"
+    processStartInfo.Environment["DOTNET_TC_CallCounting"] <- "0"
+
+    for KeyValue(k, v) in clientProfile.ExtraEnv do
+        processStartInfo.Environment[k] <- v
+
+    if not clientProfile.ExtraArgs.IsEmpty then
+        let extraArgStr = clientProfile.ExtraArgs |> String.concat " "
+        processStartInfo.Arguments <- processStartInfo.Arguments + " " + extraArgStr
+
+    // Mirror debugMode=true into the server CLI so the server boots with
+    // debugMode already set, rather than waiting for workspace/configuration
+    // to deliver it (which races with early GetDebugInfo calls).
+    let debugModeInProfile =
+        clientProfile.ServerConfig.debug
+        |> Option.bind _.debugMode
+        |> Option.defaultValue false
+
+    if debugModeInProfile then
+        processStartInfo.Arguments <- processStartInfo.Arguments + " --debug"
+
+    let key =
+        clientProfile.ExtraEnv
+        |> Seq.map (fun (KeyValue(k, v)) -> sprintf "%s=%s" k v)
+        |> Seq.append [ processStartInfo.Arguments ]
+        |> String.concat "|"
+
+    processStartInfo, key
+
+/// Counters and timings for the whole test run, printed at teardown (see `Fixtures.fs`).
+module TestRunStats =
+    let private sync = obj ()
+    let mutable private counters: Map<string, int> = Map.empty
+    let mutable private timings: Map<string, float list> = Map.empty
+
+    let increment (name: string) =
+        lock sync (fun () -> counters <- counters |> Map.change name (fun n -> Some(1 + defaultArg n 0)))
+
+    let recordMs (name: string) (ms: float) =
+        lock sync (fun () -> timings <- timings |> Map.change name (fun l -> Some(ms :: defaultArg l [])))
+
+    let time (name: string) (f: unit -> 'a) : 'a =
+        let sw = Stopwatch.StartNew()
+
+        try
+            f ()
+        finally
+            recordMs name sw.Elapsed.TotalMilliseconds
+
+    let report () =
+        let counters, timings = lock sync (fun () -> counters, timings)
+
+        [ for KeyValue(name, n) in counters do
+              sprintf "  %-40s %6d" name n
+          for KeyValue(name, samples) in timings do
+              let sorted = samples |> List.sort |> Array.ofList
+
+              let pct (p: float) =
+                  sorted.[min (sorted.Length - 1) (int (float sorted.Length * p))]
+
+              sprintf
+                  "  %-40s n=%-4d total=%7.1fs avg=%6.0fms p50=%6.0fms p90=%6.0fms max=%6.0fms"
+                  name
+                  sorted.Length
+                  (Array.sum sorted / 1000.0)
+                  (Array.average sorted)
+                  (pct 0.5)
+                  (pct 0.9)
+                  (Array.last sorted) ]
+        |> String.concat "\n"
+
+/// A new document each time: the frame writer disposes what it writes.
+let private resetMessage () =
+    JsonSerializer.SerializeToDocument(
+        {| jsonrpc = "2.0"
+           ``method`` = "$/csharp/reset" |}
+    )
+
+/// A server process started with `--allow-reset`, serving one `LspTestClient` session after
+/// another: each session attaches its own transport to `Reader` and `Input`, and ends with
+/// `Reset`, after which the process is as bare as a freshly started one.
+type ServerProcess(key: string, startInfo: ProcessStartInfo) =
+    let proc = new Process(StartInfo = startInfo)
+    do proc.Start() |> ignore
+
+    // the process's stdio as frame channels, shared by every session on this process
+    let stdio =
+        openStreamChannels proc.StandardOutput.BaseStream proc.StandardInput.BaseStream
+
+    let reader = stdio.Input
+    let output = stdio.Output
+
+    let stderrSinkLock = obj ()
+    let mutable stderrSink: string -> unit = ignore
+
+    let _stderrPump: Task = task {
+        let mutable reading = true
+
+        while reading do
+            let! line = proc.StandardError.ReadLineAsync()
+
+            match line with
+            | null -> reading <- false
+            | line -> lock stderrSinkLock (fun () -> stderrSink) line
+    }
+
+    let isResetDone (message: JsonDocument) =
+        use message = message
+
+        let root = message.RootElement
+
+        match root.ValueKind with
+        | JsonValueKind.Object ->
+            match root.TryGetProperty("method") with
+            | true, m -> m.ValueKind = JsonValueKind.String && m.GetString() = "$/csharp/resetDone"
+            | _ -> false
+        | _ -> false
+
+    member __.Key = key
+    member __.Id = proc.Id
+    member __.Reader = reader
+    member __.Output = output
+    member val SessionCount = 0 with get, set
+
+    member __.HasExited =
+        try
+            proc.HasExited
+        with _ ->
+            true
+
+    member __.WorkingSet =
+        proc.Refresh()
+        proc.WorkingSet64
+
+    /// Where the server's stderr lines go; each session swaps in its own.
+    member __.SetStderrSink(sink: string -> unit) =
+        lock stderrSinkLock (fun () -> stderrSink <- sink)
+
+    /// End the current session — its transport already shut down, so nothing more of it is
+    /// written — with a bare `$/csharp/reset`, then read and discard the session's last
+    /// frames up to `$/csharp/resetDone`. False if the server didn't get there in time
+    /// (or has exited): the process can't be reused.
+    member __.Reset(timeout: TimeSpan) : bool =
+        try
+            output.TryWrite(resetMessage ()) |> ignore
+
+            use cts = new CancellationTokenSource(timeout)
+
+            // read straight from the channel: no transport is attached between sessions; a
+            // closed channel (the server exited) or the timeout throws, so: false
+            let rec skipToResetDone () =
+                let frame = reader.ReadAsync(cts.Token).AsTask().Result
+
+                match frame with
+                | Ok message -> isResetDone message || skipToResetDone ()
+                | Error _ -> skipToResetDone ()
+
+            skipToResetDone ()
+        with _ ->
+            false
+
+    member __.Kill() =
+        try
+            proc.Kill(entireProcessTree = true)
+            proc.WaitForExit()
+        with _ ->
+            ()
+
 type RpcEndpoint =
     | Server
     | Client
@@ -210,8 +397,6 @@ type LspClientState =
     { ClientProfile: LspClientProfile
       LoggingEnabled: bool
       ProjectDir: string option
-      ServerProcess: Process option
-      ServerStderrLineReadTask: Task
       SetupTimestamp: DateTime
       RpcLog: RpcMessageLogEntry list
       ServerInfo: ServerInfo option
@@ -227,8 +412,6 @@ let initialClientState =
           ExtraArgs = [] }
       LoggingEnabled = false
       ProjectDir = None
-      ServerProcess = None
-      ServerStderrLineReadTask = Task.CompletedTask
       SetupTimestamp = DateTime.MinValue
       RpcLog = []
       ServerInfo = None
@@ -237,10 +420,7 @@ let initialClientState =
 
 type LspClientEvent =
     | UpdateState of (LspClientState -> LspClientState)
-    | ServerStartRequest of LspClientProfile * string * AsyncReplyChannel<LspClientState>
-    | ServerStopRequest of AsyncReplyChannel<unit>
     | GetState of AsyncReplyChannel<LspClientState>
-    | ServerStderrLineRead of string option
     | EmitLogMessage of DateTime * string * string
     | GetRpcLog of AsyncReplyChannel<RpcMessageLogEntry list>
 
@@ -431,98 +611,12 @@ let configureRpcTransport
     callHandlers, notificationHandlers
 
 let processClientEvent (state: LspClientState) (post: LspClientEvent -> unit) msg : Async<LspClientState> = async {
-    let logMessage logger msg =
-        post (EmitLogMessage(DateTime.Now, logger, msg))
-
     match msg with
     | UpdateState stateUpdateFn -> return stateUpdateFn state
-
-    | ServerStartRequest(clientProfile, projectDir, rc) ->
-        let state =
-            { state with
-                SetupTimestamp = DateTime.Now
-                ClientProfile = clientProfile
-                LoggingEnabled = clientProfile.LoggingEnabled }
-
-        let processStartInfo = makeServerProcessInfo projectDir
-
-        // Tests need no steady-state code quality: without tiered PGO and call counting, a method
-        // stays at its first (quick) JIT instead of being recompiled once it gets hot — most of a
-        // server's CPU otherwise. The server's BuildHost and restore processes inherit these.
-        processStartInfo.Environment["DOTNET_TieredPGO"] <- "0"
-        processStartInfo.Environment["DOTNET_TC_CallCounting"] <- "0"
-
-        for KeyValue(k, v) in clientProfile.ExtraEnv do
-            processStartInfo.Environment[k] <- v
-
-        if not clientProfile.ExtraArgs.IsEmpty then
-            let extraArgStr = clientProfile.ExtraArgs |> String.concat " "
-            processStartInfo.Arguments <- processStartInfo.Arguments + " " + extraArgStr
-
-        // Mirror debugMode=true into the server CLI so the server boots with
-        // debugMode already set, rather than waiting for workspace/configuration
-        // to deliver it (which races with early GetDebugInfo calls).
-        let debugModeInProfile =
-            clientProfile.ServerConfig.debug
-            |> Option.bind _.debugMode
-            |> Option.defaultValue false
-
-        if debugModeInProfile then
-            processStartInfo.Arguments <- processStartInfo.Arguments + " --debug"
-
-        let p = new Process()
-        p.StartInfo <- processStartInfo
-
-        logMessage "ServerStartRequest" "StartServer: p.Start().."
-        let startResult = p.Start()
-        logMessage "ServerStartRequest" (String.Format("StartServer: p.Start(): {0}, {1}", startResult, p.Id))
-
-        post (ServerStderrLineRead None)
-
-        let state =
-            { state with
-                ProjectDir = Some projectDir
-                ServerProcess = Some p }
-
-        rc.Reply(state)
-
-        return state
-
-    | ServerStopRequest rc ->
-        match state.ServerProcess with
-        | None -> ()
-        | Some serverProcess ->
-            logMessage "StopServer" "p.Kill().."
-            serverProcess.Kill()
-            logMessage "StopServer" "p.WaitForExit().."
-            serverProcess.WaitForExit()
-            logMessage "StopServer" "p.WaitForExit(): OK"
-
-            logMessage "StopServer" (sprintf "exit code=%d" serverProcess.ExitCode)
-
-        rc.Reply(())
-
-        return { state with ServerProcess = None }
 
     | GetState rc ->
         rc.Reply(state)
         return state
-
-    | ServerStderrLineRead line ->
-        match line with
-        | Some line -> logMessage "StdErr" line
-        | None -> ()
-
-        let readNextStdErrLine () =
-            if not state.ServerProcess.Value.HasExited then
-                let line = state.ServerProcess.Value.StandardError.ReadLine()
-                post (ServerStderrLineRead(line |> Option.ofObj))
-
-        let nextStdErrLineReadTask = Task.Run(readNextStdErrLine)
-
-        return
-            { state with
-                ServerStderrLineReadTask = nextStdErrLineReadTask }
 
     | EmitLogMessage(timestamp, logger, msg) ->
         let offsetMs = int (timestamp - state.SetupTimestamp).TotalMilliseconds
@@ -617,6 +711,7 @@ let rec deleteDirectory (path: string) =
                 deleteDirectory item)
 
         Directory.Delete(path)
+
 
 /// Fixtures that must reach the server unrestored: restore is what their tests are about.
 let private fixturesNeverPreRestored =
@@ -852,11 +947,6 @@ type LspDocumentHandle(rpcTransport: MailboxProcessor<JsonRpcTransportEvent>, pr
 type ILspRequestClient =
     abstract member Request<'Request, 'Response> : method: string * request: 'Request -> 'Response
 
-/// `releaseSlot` is invoked exactly once, from `Dispose`, whichever concurrency-limiting
-/// resource the caller acquired before constructing this instance (see `Fixtures.fs`'s
-/// `activeClientsSemaphore` — its sole caller — for the actual admission-control policy;
-/// this type deliberately doesn't know or care what "a slot" means, only that it must
-/// release whatever `releaseSlot` closes over exactly once it's done with the process).
 /// `$/csharp/debugInfo` dumps taken by `LspTestClient.Dispose`, by test id, until
 /// `DumpDebugInfoOnFailure` knows whether the test failed. Dispose runs while the test's
 /// exception (if any) is still propagating, so it can't tell by itself.
@@ -887,19 +977,22 @@ type DumpDebugInfoOnFailureAttribute() =
 [<assembly: DumpDebugInfoOnFailure>]
 do ()
 
-type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
+/// How long `Dispose` waits for a server to confirm `$/csharp/reset`; the server itself
+/// waits up to 30s for a cancelled solution load to stop.
+let private serverResetTimeout = TimeSpan.FromSeconds 45.0
+
+/// One LSP session on `serverProcess`, which the caller (`Fixtures.fs`'s pool) owns: the
+/// session attaches its own transport to the process, and `Dispose` ends the session with a
+/// reset instead of killing the process. `releaseProcess` is invoked exactly once, from
+/// `Dispose`, telling whether the reset succeeded — i.e. whether the process can serve
+/// another session.
+type LspTestClient(clientProfile: LspClientProfile, serverProcess: ServerProcess, releaseProcess: bool -> unit) =
     let client = MailboxProcessor.Start(clientEventLoop initialClientState)
 
     let mutable solutionDir: string option = None
     let mutable solutionLoaded: bool = false
+    let mutable firstRequestDone: bool = false
     let mutable rpcTransportOpt: MailboxProcessor<JsonRpcTransportEvent> option = None
-    let mutable serverStdioOpt: JsonRpcStreamChannels option = None
-
-    /// Close the server's stdin once everything queued for it (e.g. "exit") is flushed.
-    let closeRpcOutput () =
-        match serverStdioOpt with
-        | Some serverStdio -> serverStdio.CloseOutput().Wait(TimeSpan.FromSeconds 5.0) |> ignore
-        | None -> ()
 
     let rpcTransport () =
         rpcTransportOpt
@@ -913,7 +1006,7 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
 
     interface IDisposable with
         member this.Dispose() =
-            // Take a server debug state snapshot before tearing the process down; it is
+            // Take a server debug state snapshot before tearing the session down; it is
             // written to the test's output only if the test fails (see
             // `DumpDebugInfoOnFailure`). Disposals outside a test skip it.
             let debugModeEnabled =
@@ -950,10 +1043,21 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
                     .Enqueue
                     dump
 
-            if solutionLoaded then
-                logMessage "Dispose" "sending ServerStopRequest.."
-                client.PostAndReply(fun rc -> ServerStopRequest rc)
-                logMessage "Dispose" "OK, ServerStopRequest has finished"
+            let reusable =
+                match rpcTransportOpt with
+                | Some transport ->
+                    shutdownJsonRpcTransport transport |> Async.RunSynchronously
+                    logMessage "Dispose" "resetting the server.."
+
+                    let reset =
+                        not serverProcess.HasExited
+                        && TestRunStats.time "session: reset" (fun () -> serverProcess.Reset(serverResetTimeout))
+
+                    logMessage "Dispose" (sprintf "reset: %b" reset)
+                    reset
+                | None -> not serverProcess.HasExited // never attached to: still bare
+
+            serverProcess.SetStderrSink ignore
 
             // We don't care about cleanup when running under GitHub Actions C/I,
             // also Windows version of C/I would fail from time to time due to
@@ -970,9 +1074,11 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
                 deleteDirectory solutionDir
             | _ -> ()
 
-            releaseSlot ()
+            releaseProcess reusable
 
     member __.SolutionDir: string = solutionDir.Value
+
+    member __.ServerProcess = serverProcess
 
     member this.LoadSolution
         (
@@ -1020,29 +1126,36 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
                 |> String.concat "\n"
                 |> Some
 
-        match restoredFixtureTemplate sourceTestDataDir variant patchSolutionDir with
-        | Some templateDir -> copyRestoreOutput templateDir tempSolutionDir
-        | None -> ()
+        match restoredFixtureTemplate sourceTestDataDir variant patchSolutionDir, variant with
+        | Some templateDir, None ->
+            copyRestoreOutput templateDir tempSolutionDir
+            TestRunStats.increment "fixture: restore output copied from its template"
+        | Some templateDir, Some _ ->
+            copyRestoreOutput templateDir tempSolutionDir
+            TestRunStats.increment "fixture: restore output copied from its patched template"
+        | None, _ -> TestRunStats.increment "fixture: left unrestored (no template)"
 
-        // start the server process
-        log "sending ServerStartRequest"
+        client.Post(
+            UpdateState(fun s ->
+                { s with
+                    SetupTimestamp = DateTime.Now
+                    ClientProfile = clientProfile
+                    LoggingEnabled = clientProfile.LoggingEnabled
+                    ProjectDir = solutionDir })
+        )
 
-        let state =
-            client.PostAndReply(fun rc -> ServerStartRequest(clientProfile, solutionDir.Value, rc))
+        serverProcess.SessionCount <- serverProcess.SessionCount + 1
 
-        // wire up the JSON-RPC transport on top of the process stdio
-        // we read from the server's stdout and write to its stdin
-        let serverStdio =
-            openStreamChannels
-                state.ServerProcess.Value.StandardOutput.BaseStream
-                state.ServerProcess.Value.StandardInput.BaseStream
+        log (sprintf "attaching to server process %d (session %d)" serverProcess.Id serverProcess.SessionCount)
 
-        serverStdioOpt <- Some serverStdio
+        serverProcess.SetStderrSink(fun line -> client.Post(EmitLogMessage(DateTime.Now, "StdErr", line)))
 
+        // a new transport on the process's pipes: we read from server's stdout (through the
+        // process's frame reader, which outlives this session), write to server's stdin
         let transport =
             startJsonRpcTransport
-                serverStdio.Input
-                serverStdio.Output
+                serverProcess.Reader
+                serverProcess.Output
                 (Some(makeRpcLogCallback client.Post))
                 (configureRpcTransport clientProfile client.Post)
 
@@ -1054,7 +1167,7 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
             { RootPath = None
               RootUri = Some rootUri
               ProcessId = Process.GetCurrentProcess() |> _.Id |> int |> Some
-              Capabilities = state.ClientProfile.ClientCapabilities
+              Capabilities = clientProfile.ClientCapabilities
               WorkDoneToken = None
               ClientInfo = None
               Locale = None
@@ -1064,6 +1177,8 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
             |> initializeParamsUpdate
 
         let initializeResult =
+            let initStarted = Stopwatch.StartNew()
+
             let initResponse =
                 sendJsonRpcCallWithTimeout
                     transport
@@ -1071,6 +1186,13 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
                     ((serialize initializeParams).JsonElement)
                     (Some(TimeSpan.FromSeconds 15.0))
                 |> Async.RunSynchronously
+
+            TestRunStats.recordMs
+                (if serverProcess.SessionCount = 1 then
+                     "session: initialize (new process)"
+                 else
+                     "session: initialize (reused process)")
+                initStarted.Elapsed.TotalMilliseconds
 
             match initResponse with
             | Ok result -> result |> LSPAny.fromJsonElement |> deserialize<InitializeResult>
@@ -1113,15 +1235,6 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
         notify "exit" emptyObjectJE
 
         shutdownJsonRpcTransport transport |> Async.RunSynchronously
-        closeRpcOutput ()
-
-    member __.Stop() =
-        match rpcTransportOpt with
-        | Some transport -> shutdownJsonRpcTransport transport |> Async.RunSynchronously
-        | None -> ()
-
-        closeRpcOutput ()
-        client.PostAndReply(fun rc -> ServerStopRequest rc)
 
     member __.GetState() =
         client.PostAndReply(fun rc -> GetState rc)
@@ -1226,13 +1339,21 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
         // Generous: a request waits for the solution load, and a load restores fixtures that
         // haven't been, which on a busy CI runner can take most of 15s by itself. Genuine
         // hangs are caught by `dotnet test --blame-hang-timeout` instead.
-        let result =
+        let send () =
             sendJsonRpcCallWithTimeout
                 (rpcTransport ())
                 method
                 ((serialize request).JsonElement)
                 (Some(TimeSpan.FromSeconds 60.0))
             |> Async.RunSynchronously
+
+        // the first request of a session usually waits for the solution load
+        let result =
+            if firstRequestDone then
+                TestRunStats.time ("request: " + method) send
+            else
+                firstRequestDone <- true
+                TestRunStats.time "session: first request (solution load)" send
 
         match result with
         | Ok token -> token |> LSPAny.fromJsonElement |> deserialize<'Response>
