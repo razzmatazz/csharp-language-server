@@ -29,8 +29,8 @@ See [docs/codebase-architecture.md](docs/codebase-architecture.md) for a full wa
    and read the interleaved `[+NNNms logger]` timeline.
 4. Remove the `eprintfn` calls and revert to `activateFixture` when done.
 
-**Read `$/csharp/debugInfo` first** — it's printed to Standard Output on every test
-dispose and often pinpoints the problem without any code changes.  Key fields:
+**Read `$/csharp/debugInfo` first** — it's printed to Standard Output of every failing
+test that disposed its own client (not pooled `rentFixture` leases), and often pinpoints the problem without any code changes.  Key fields:
 `workspace.phase` (`"Uninitialized"` = `initialized` never completed),
 `requestQueue.stats` (suspiciously short `avgDurationMs` on a notification = it crashed
 silently before doing any work), `workspace.folders` (empty = no solution loaded).
