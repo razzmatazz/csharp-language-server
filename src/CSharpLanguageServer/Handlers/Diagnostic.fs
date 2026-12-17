@@ -249,7 +249,15 @@ module Diagnostic =
                             if analyzersEnabled then
                                 getCompilationDiagnosticsWithAnalyzers wf.AnalyzerDiagnostics project compilation
                             else
-                                async { return compilation.GetDiagnostics() |> List.ofSeq }
+                                // On a copy with concurrent build off, so the pass runs on this
+                                // thread alone: concurrent build spreads it over the ThreadPool.
+                                // A copy, not the project's options: changing those made Razor's
+                                // generated code report false errors.  (The copy too, at times:
+                                // see plans/interactive-latency-vs-background-diagnostics.md.)
+                                let nonConcurrent =
+                                    compilation.WithOptions(compilation.Options.WithConcurrentBuild false)
+
+                                async { return nonConcurrent.GetDiagnostics(ct) |> List.ofSeq }
 
                         let diagnosticsByDocument =
                             allDiags
