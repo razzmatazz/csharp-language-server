@@ -43,13 +43,13 @@ let private getSharedProjectAnalysis
                 fun () ->
                     // Cancellation applies to each waiter, not to the shared analysis.
                     // MSBuildWorkspace supplies the .editorconfig-aware analyzer options.
-                    // Keep per-project parallelism; workspace diagnostics process projects
-                    // sequentially to avoid starving interactive requests.
+                    // Not concurrent, like Roslyn's IDE: concurrent analysis spreads over the
+                    // ThreadPool and starves interactive requests.
                     let analysisOptions =
                         CompilationWithAnalyzersOptions(
                             options = project.AnalyzerOptions,
                             onAnalyzerException = null,
-                            concurrentAnalysis = true,
+                            concurrentAnalysis = false,
                             logAnalyzerExecutionTime = false
                         )
 
