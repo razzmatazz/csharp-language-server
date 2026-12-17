@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 
 * `csharp-ls diagnose --solution <file>` loads the given solution instead of looking for one in the current directory
-  - By @razzmatazz
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/466
 
 ### Fixed
 
@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * The server's last messages are no longer lost on exit, a malformed message header is skipped instead of ending the session, a message that isn't valid JSON gets a parse error reply, and stdio is read and written faster
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/464
 * A source generator or analyzer in the solution can be rebuilt on Windows while the server runs: it is no longer kept locked
-  - Reported in https://github.com/razzmatazz/csharp-language-server/issues/312, fixed by @razzmatazz
+  - Reported in https://github.com/razzmatazz/csharp-language-server/issues/312, fixed by @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/466
 
 ## [0.30.0] - 2026-12-14
 
