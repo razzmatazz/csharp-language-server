@@ -27,8 +27,8 @@ let testWorkspaceSymbolWorks () =
     | Some(U2.C1 sis) ->
         Assert.That(sis.Length, Is.EqualTo(4))
 
-        let sym0 = sis[0]
-        Assert.That(sym0.Name, Is.EqualTo("Class"))
+        // Roslyn's pattern search runs in parallel, so result order is not stable
+        let sym0 = sis |> Array.find (fun si -> si.Name = "Class")
         Assert.That(sym0.Kind, Is.EqualTo(SymbolKind.Class))
         Assert.That(sym0.Tags.IsSome, Is.False)
         Assert.That(sym0.ContainerName.IsSome, Is.False)
