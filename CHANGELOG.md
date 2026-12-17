@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * `csharp-ls diagnose --solution <file>` loads the given solution instead of looking for one in the current directory
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/466
 
+### Changed
+
+* A freshly cloned solution loads faster: it is restored before its first load instead of loaded twice, and restore runs inside the server when it uses the same SDK
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/467
+
 ### Fixed
 
 * Files open in the editor are owned by the editor and no longer reloaded or removed when they change on disk
