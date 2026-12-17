@@ -1196,17 +1196,18 @@ let solutionFindRazorTagHelperUsages
         | Some tagHelper ->
             let! ct = Async.CancellationToken
 
+            // the project's .cshtml documents that `includePath` accepts, with their path
+            let projectCshtmlDocuments (project: Project) =
+                project.AdditionalDocuments
+                |> Seq.choose (fun document ->
+                    document.FilePath
+                    |> Option.ofObj
+                    |> Option.filter (fun path ->
+                        path.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase) && includePath path)
+                    |> Option.map (fun path -> project, path, document))
+
             let cshtmlDocuments =
-                solution.Projects
-                |> Seq.collect (fun project ->
-                    project.AdditionalDocuments
-                    |> Seq.choose (fun d ->
-                        d.FilePath
-                        |> Option.ofObj
-                        |> Option.filter (fun path ->
-                            path.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase) && includePath path)
-                        |> Option.map (fun path -> project, path, d)))
-                |> List.ofSeq
+                solution.Projects |> Seq.collect projectCshtmlDocuments |> List.ofSeq
 
             let! usages =
                 cshtmlDocuments
