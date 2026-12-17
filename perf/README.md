@@ -1,4 +1,13 @@
-# Performance harness
+# Performance benches
+
+| Bench | What it measures |
+|---|---|
+| [Scenario harness](#scenario-harness) (`CSharpLanguageServer.Perf`) | Scripted editor scenarios (typing, navigation, workspace diagnostics, …), A/B compared between builds, with profiling |
+| [rpclog replay](replay/README.md) (`replay/`) | A recorded editor session replayed with its original timing: interactive latency while background diagnostics run |
+
+`build-snapshot.sh` builds a fixed Release copy of the server for either bench.
+
+## Scenario harness
 
 Drives a Release build of csharp-ls over stdio the way an editor does, against a real
 solution, and measures what a user waits for. It compares two builds run against the same
@@ -12,7 +21,7 @@ alias bench='dotnet run --project perf/CSharpLanguageServer.Perf -c Release --'
 bench --help
 ```
 
-## Files
+### Files
 
 | File | What it does |
 |---|---|
@@ -26,7 +35,7 @@ bench --help
 | `CSharpLanguageServer.Perf/Json.fs` | JSON helpers |
 | `build-snapshot.sh` | Build Release and copy the output to a fixed folder |
 
-## Workload
+### Workload
 
 A workload is a JSON file describing a restored solution and where in it each scenario
 works. Keep workload files for private code out of this repository.
@@ -57,7 +66,7 @@ works. Keep workload files for private code out of this repository.
 
 Pin the checkout to a commit (a detached git worktree) and run `dotnet restore` on it first.
 
-## Scenarios
+### Scenarios
 
 Each run starts a fresh server, initializes it, opens `typing.file` and pulls its
 diagnostics, which is what makes csharp-ls load the solution. That start-up is timed as
@@ -85,7 +94,7 @@ digest of every response with `resultId` and `data` removed and lists of objects
 `compare` can show that a change left the answers unchanged. Set `PERF_DUMP_RESPONSES=<dir>`
 to also write every response, one file per op, and diff two builds' answers.
 
-## A/B comparison
+### A/B comparison
 
 ```sh
 P=/path/to/private/perf-dir
@@ -107,7 +116,7 @@ reps per build the smallest possible p is 0.008.
 Before trusting a difference, run the baseline against itself (`--server a=... --server b=...`
 on the same build) to see how much the metrics move by chance on the machine.
 
-## Profiling
+### Profiling
 
 ```sh
 bench profile --workload $P/workload.json --server $P/builds/baseline \
@@ -123,7 +132,7 @@ The trace is written as `trace.nettrace`, alongside JSON and markdown output fro
 `perfectionist diff <before.nettrace> <after.nettrace>` shows how each method's CPU time changed
 between two profiles.
 
-## Method
+### Method
 
 1. Profile the scenario and read the hotspots and allocations: they say where to look.
 2. Make one change. Snapshot it.
