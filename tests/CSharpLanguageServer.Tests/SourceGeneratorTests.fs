@@ -72,10 +72,10 @@ let private prebuildGenerator (solutionDir: string) =
         Directory.CreateDirectory targetDir |> ignore
 
         for file in Directory.GetFiles sourceDir do
-            File.Copy(file, Path.Combine(targetDir, Path.GetFileName file))
+            File.Copy(file, Path.Combine(targetDir, Path.GetFileName file |> nonNull "generator file name"))
 
         for subdir in Directory.GetDirectories sourceDir do
-            copyDir subdir (Path.Combine(targetDir, Path.GetFileName subdir))
+            copyDir subdir (Path.Combine(targetDir, Path.GetFileName subdir |> nonNull "generator subdir name"))
 
     copyDir builtGeneratorBinDir.Value (Path.Combine(solutionDir, "Generator", "bin"))
 

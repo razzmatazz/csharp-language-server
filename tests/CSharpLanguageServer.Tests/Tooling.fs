@@ -727,7 +727,7 @@ let private restoreFixtureTarget (target: string) : bool =
     psi.ArgumentList.Add "restore"
     psi.ArgumentList.Add target
     psi.ArgumentList.Add "-nodeReuse:false"
-    psi.WorkingDirectory <- Path.GetDirectoryName target
+    psi.WorkingDirectory <- Path.GetDirectoryName target |> nonNull "restore target dir"
     psi.RedirectStandardOutput <- true
     psi.RedirectStandardError <- true
     psi.UseShellExecute <- false
@@ -815,7 +815,7 @@ let private snapshotRestoreInputs (dir: string) =
 
         name = "global.json"
         || [ ".csproj"; ".props"; ".targets"; ".sln"; ".slnx"; ".slnf" ]
-           |> List.contains (Path.GetExtension f))
+           |> List.contains (Path.GetExtension f |> nonNull "restore input extension"))
     |> Array.sort
     |> Array.map (fun f -> f, File.ReadAllText f)
 
@@ -842,7 +842,7 @@ let private copyRestoreOutput (templateDir: string) (copyDir: string) =
                     (fun (text: string) (fromPath, toPath) -> text.Replace(fromPath, toPath))
                     (File.ReadAllText file)
 
-            File.WriteAllText(Path.Combine(targetDir, Path.GetFileName file), text)
+            File.WriteAllText(Path.Combine(targetDir, Path.GetFileName file |> nonNull "obj file name"), text)
 
 let fileUriForProjectDir projectDir filename =
     match Environment.OSVersion.Platform with
@@ -1018,7 +1018,6 @@ type LspTestClient(clientProfile: LspClientProfile, serverProcess: ServerProcess
 
             match debugModeEnabled, testId with
             | false, _
-            | _, null
             | _, "" -> ()
             | true, testId ->
                 // CurrentRepeatCount is 0-based; include it when > 0 so retried tests are
