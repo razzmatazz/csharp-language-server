@@ -446,6 +446,12 @@ let processClientEvent (state: LspClientState) (post: LspClientEvent -> unit) ms
 
         let processStartInfo = makeServerProcessInfo projectDir
 
+        // Tests need no steady-state code quality: without tiered PGO and call counting, a method
+        // stays at its first (quick) JIT instead of being recompiled once it gets hot — most of a
+        // server's CPU otherwise. The server's BuildHost and restore processes inherit these.
+        processStartInfo.Environment["DOTNET_TieredPGO"] <- "0"
+        processStartInfo.Environment["DOTNET_TC_CallCounting"] <- "0"
+
         for KeyValue(k, v) in clientProfile.ExtraEnv do
             processStartInfo.Environment[k] <- v
 
