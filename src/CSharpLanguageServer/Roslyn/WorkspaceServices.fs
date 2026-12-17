@@ -328,6 +328,15 @@ type WorkspaceConfigurationServiceInterceptor() =
             | _ -> NotImplementedException(string invocation.Method) |> raise
 
 
+/// What `MSBuildWorkspace` asks for the loader of the analyzers and source generators it
+/// loads (`IAnalyzerService`). Roslyn's default hands out a plain `AnalyzerAssemblyLoader`,
+/// which keeps each DLL open: on Windows a user's generator then can't be rebuilt while the
+/// server runs (#312). This one hands out Roslyn's shared shadow-copying loader instead
+/// (`IAnalyzerAssemblyLoaderProvider.SharedShadowCopyLoader`), which loads copies.
+type ShadowCopyingAnalyzerService(loader: IAnalyzerAssemblyLoader) =
+    interface IAnalyzerService with
+        member _.GetLoader() = loader
+
 type WorkspaceServicesInterceptor() =
     // A ProxyGenerator caches generated proxy *types* per instance; creating a
     // fresh generator on every intercepted GetService call defeats that cache
@@ -338,6 +347,9 @@ type WorkspaceServicesInterceptor() =
 
     static let workspaceConfigurationServiceTypeName =
         "Microsoft.CodeAnalysis.Host.IWorkspaceConfigurationService"
+
+    static let analyzerAssemblyLoaderProviderTypeName =
+        "Microsoft.CodeAnalysis.Host.IAnalyzerAssemblyLoaderProvider"
 
     // Roslyn exports a default for this service, so it never reaches the null branch below;
     // it is read on every compilation, so build the proxy once.
@@ -359,6 +371,30 @@ type WorkspaceServicesInterceptor() =
                 && invocation.GenericArguments[0].FullName = workspaceConfigurationServiceTypeName
             then
                 invocation.ReturnValue <- workspaceConfigurationService.Value
+
+            elif
+                invocation.Method.Name = "GetService"
+                && invocation.GenericArguments[0] = typeof<IAnalyzerService>
+            then
+                // the loader provider is internal: ask the services for it by reflection
+                let loaderProviderType =
+                    Assembly.Load("Microsoft.CodeAnalysis.Workspaces").GetType analyzerAssemblyLoaderProviderTypeName
+                    |> nonNull "GetType(IAnalyzerAssemblyLoaderProvider)"
+
+                let loaderProvider =
+                    invocation.Method
+                        .GetGenericMethodDefinition()
+                        .MakeGenericMethod(loaderProviderType)
+                        .Invoke(invocation.InvocationTarget, [||])
+                    |> nonNull "GetService<IAnalyzerAssemblyLoaderProvider>()"
+
+                let loader =
+                    loaderProviderType.GetProperty("SharedShadowCopyLoader")
+                    |> nonNull "IAnalyzerAssemblyLoaderProvider.SharedShadowCopyLoader"
+                    |> _.GetValue(loaderProvider)
+                    :?> IAnalyzerAssemblyLoader
+
+                invocation.ReturnValue <- ShadowCopyingAnalyzerService(loader)
 
             elif invocation.Method.Name = "GetService" && invocation.ReturnValue = null then
                 let updatedReturnValue =
