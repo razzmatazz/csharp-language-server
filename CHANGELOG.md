@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 * A freshly cloned solution loads faster: it is restored before its first load instead of loaded twice, and restore runs inside the server when it uses the same SDK
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/467
+* Workspace diagnostics no longer re-check, on every poll, projects already found clean, until they or a project they reference change
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/470
 
 ### Fixed
 

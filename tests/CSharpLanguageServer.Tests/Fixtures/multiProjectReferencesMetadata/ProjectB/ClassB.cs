@@ -4,4 +4,6 @@ class ClassB
     {
         return Newtonsoft.Json.JsonConvert.SerializeObject(value);
     }
+
+    public static int ValueOfA() => ClassA.Value;
 }

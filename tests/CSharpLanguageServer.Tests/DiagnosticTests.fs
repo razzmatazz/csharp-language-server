@@ -901,6 +901,117 @@ let testHeldWorkspaceDiagnosticsPollIsAnsweredWhenCancelled () =
 
     Assert.That(Object.ReferenceEquals(finished, secondPoll), Is.True, "expected a cancelled poll to be answered")
 
+[<Test>]
+let testWorkspaceDiagnosticsSkipCleanProjectsUntilTheirVersionChanges () =
+    // A clean project sends no reports, so the client holds no resultIds for it.  The server
+    // remembers that it found the project clean and skips it until its version changes,
+    // which includes the projects it references.  Skipping is also what tells a later poll
+    // of a clean solution from the first one, so it is held instead of answered at once.
+    let holdingProfile =
+        { defaultClientProfile with
+            ServerConfig =
+                { defaultClientProfile.ServerConfig with
+                    debug =
+                        Some
+                            { defaultClientProfile.ServerConfig.debug.Value with
+                                holdWorkspaceDiagnosticPolls = Some true } } }
+
+    use client =
+        activateFixtureExt "multiProjectReferencesMetadata" holdingProfile emptyFixturePatch id
+
+    use classAFile = client.Open("ProjectA/ClassA.cs")
+
+    let firstParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = Some(Guid.NewGuid() |> string |> U2.C2)
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let firstReport: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", firstParams)
+
+    Assert.That(firstReport.IsSome, Is.True, "expected first workspace/diagnostic to succeed")
+    Assert.That(firstReport.Value.Items, Is.Empty, "expected no reports for a clean solution")
+
+    let secondParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = Some(Guid.NewGuid() |> string |> U2.C2)
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let secondPoll =
+        async {
+            return
+                client.Request<WorkspaceDiagnosticParams, WorkspaceDiagnosticReport option>(
+                    "workspace/diagnostic",
+                    secondParams
+                )
+        }
+        |> Async.StartAsTask
+
+    Assert.That(
+        secondPoll.Wait(TimeSpan.FromSeconds 2.0),
+        Is.False,
+        "expected a poll of a solution already found clean to be held open, but it was answered"
+    )
+
+    // remove the member ClassB uses: ClassB.cs is unchanged, but ProjectB no longer compiles
+    classAFile.Change("public class ClassA { }")
+
+    Assert.That(
+        secondPoll.Wait(TimeSpan.FromSeconds 30.0),
+        Is.True,
+        "expected the held poll to be answered after ClassA.cs changed"
+    )
+
+    // the client then polls again: ProjectB's version changed with ProjectA's, so it is
+    // diagnosed again and its new error streamed; that poll is then held until the next
+    // change, still open when the test ends, so keep it in a task, where its "Transport shut
+    // down" failure goes unobserved instead of crashing the test host
+    let token3: ProgressToken = Guid.NewGuid() |> string |> U2.C2
+
+    let thirdParams: WorkspaceDiagnosticParams =
+        { secondParams with
+            PartialResultToken = Some token3 }
+
+    let _thirdPoll =
+        async {
+            return
+                client.Request<WorkspaceDiagnosticParams, WorkspaceDiagnosticReport option>(
+                    "workspace/diagnostic",
+                    thirdParams
+                )
+        }
+        |> Async.StartAsTask
+
+    let classBUri = classAFile.Uri.Replace("ProjectA/ClassA.cs", "ProjectB/ClassB.cs")
+
+    let streamedClassBReport () =
+        client.GetProgressParams token3
+        |> List.collect (fun pp ->
+            match pp.Value.JsonElement.TryGetProperty("items") with
+            | true, items ->
+                items
+                |> LSPAny.fromJsonElement
+                |> deserialize<WorkspaceDocumentDiagnosticReport[]>
+                |> List.ofArray
+            | false, _ -> [])
+        |> List.tryPick (fun item ->
+            match item with
+            | U2.C1 full -> if full.Uri = classBUri then Some full else None
+            | U2.C2 _ -> None)
+
+    waitUntilOrTimeout
+        (TimeSpan.FromSeconds 30.0)
+        (fun () -> (streamedClassBReport ()).IsSome)
+        "expected ProjectB to be diagnosed again after the project it references changed"
+
+    let errorItems =
+        (streamedClassBReport ()).Value.Items
+        |> Array.filter (fun d -> d.Severity = Some DiagnosticSeverity.Error)
+
+    Assert.That(errorItems.Length > 0, Is.True, "expected the missing ClassA.Value to be reported in ClassB.cs")
+
 /// Default (push-diagnostics) client capabilities, with analyzers turned on.
 let private pushAnalyzersProfile =
     { defaultClientProfile with

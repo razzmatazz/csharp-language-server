@@ -53,6 +53,12 @@ type LspWorkspaceFolder =
 
         AnalyzerDiagnostics: AnalyzerDiagnosticsCache
 
+        /// The projects a `workspace/diagnostic` sweep last found clean, with the resultId
+        /// (the project's dependent version) they were clean at.  A clean project sends no
+        /// reports, so the client holds no resultIds for it: without this, every poll would
+        /// diagnose it again.  Keyed by `ProjectId.Id`.
+        CleanProjects: Map<Guid, string>
+
         /// key is (project.Path * symbol metadata name)
         DecompiledSymbolMetadata: Map<string * string, LspWorkspaceDecompiledMetadataDocument>
 
@@ -68,6 +74,7 @@ type LspWorkspaceFolder =
           Generation = Guid.NewGuid()
           Solution = Uninitialized
           AnalyzerDiagnostics = AnalyzerDiagnosticsCache()
+          CleanProjects = Map.empty
           DecompiledSymbolMetadata = Map.empty
           OpenDocs = Map.empty
           PushDiagnosticsBacklogUpdatePending = false }
@@ -950,5 +957,6 @@ let workspaceFolderTeardown (wf: LspWorkspaceFolder) : LspWorkspaceFolder =
         Generation = Guid.NewGuid()
         Solution = Uninitialized
         AnalyzerDiagnostics = AnalyzerDiagnosticsCache()
+        CleanProjects = Map.empty
         DecompiledSymbolMetadata = Map.empty
         OpenDocs = Map.empty }
