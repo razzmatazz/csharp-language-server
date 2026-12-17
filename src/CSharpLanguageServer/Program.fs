@@ -38,11 +38,13 @@ type ServerArguments =
             | RpcLog _ -> "write RPC wire log to file (READ/WRITE/ERROR/...)"
 
 type DiagnoseArguments =
+    | [<AltCommandLine("-s")>] Solution of solution: string
     | [<AltCommandLine("-L")>] Locale of locale: string
 
     interface IArgParserTemplate with
         member s.Usage =
             match s with
+            | Solution _ -> "load this .sln/.slnx file (relative to CWD) instead of finding one in CWD"
             | Locale _ -> "force output locale, e.g. `en-US` or `de`; overrides DOTNET_CLI_UI_LANGUAGE"
 
 /// Options without a subcommand are how csharp-ls was invoked before `server`/`diagnose` existed;
@@ -162,7 +164,9 @@ let entry args =
             |> Set.ofSeq
 
         let slnFullPath =
-            tryGetArg <@ ServerArguments.Solution @> <@ Solution @>
+            diagnoseCmdArgs
+            |> Option.bind (fun a -> a.TryGetResult <@ DiagnoseArguments.Solution @>)
+            |> Option.orElse (tryGetArg <@ ServerArguments.Solution @> <@ Solution @>)
             |> Option.map Path.GetFullPath
 
         let config =

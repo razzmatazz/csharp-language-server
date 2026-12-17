@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+* `csharp-ls diagnose --solution <file>` loads the given solution instead of looking for one in the current directory
+  - By @razzmatazz
+
 ### Fixed
 
 * Files open in the editor are owned by the editor and no longer reloaded or removed when they change on disk
