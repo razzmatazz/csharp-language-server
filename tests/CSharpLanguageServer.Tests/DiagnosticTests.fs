@@ -1136,9 +1136,8 @@ let testWorkspaceDiagnosticsSecondPollIsUnchangedInMultiProjectSolution () =
     // Open ClassA.cs to trigger solution loading.
     use _classFile = client.Open("ProjectA/ClassA.cs")
 
-    // Non-streaming poll 1: wait until the solution is loaded and ProjectA's errors are
-    // reported.  ProjectB has no diagnostics and no prior resultId, so only ClassA.cs
-    // appears in the result.
+    // Non-streaming poll 1: wait until the solution is loaded and the errors are reported:
+    // ProjectA's (ClassA.cs, Shared.cs) and ProjectB's own (BrokenB.cs).
     let mutable previousResultIds: PreviousResultId array = Array.empty
 
     waitUntilOrTimeout
@@ -1418,3 +1417,53 @@ let testWorkspaceDiagnosticsReturnUnchangedOnSecondPollForFileInTwoProjects () =
 
         Assert.That(fullReportUris, Is.Empty)
     | None -> Assert.Fail("expected Some from second workspace/diagnostic")
+
+[<Test>]
+let testWorkspaceDiagnosticsReportProjectsOfOpenDocumentsFirst () =
+    // ProjectA comes first in Solution.sln, but with a ProjectB document open ProjectB is
+    // checked, and its reports streamed, first: its diagnostics are the ones the user is
+    // looking at.
+    use client = rentFixture "multiProjectDiagnosticCycle"
+
+    use _brokenBFile = client.Open("ProjectB/BrokenB.cs")
+
+    let token: ProgressToken = Guid.NewGuid() |> string |> U2.C2
+
+    let pollParams: WorkspaceDiagnosticParams =
+        { WorkDoneToken = None
+          PartialResultToken = Some token
+          Identifier = None
+          PreviousResultIds = Array.empty }
+
+    let _report: WorkspaceDiagnosticReport option =
+        client.Request("workspace/diagnostic", pollParams)
+
+    let streamedFullReportUris =
+        client.GetProgressParams token
+        |> List.collect (fun pp ->
+            match pp.Value.JsonElement.TryGetProperty("items") with
+            | true, items ->
+                items
+                |> LSPAny.fromJsonElement
+                |> deserialize<WorkspaceDocumentDiagnosticReport[]>
+                |> List.ofArray
+            | false, _ -> [])
+        |> List.choose (fun item ->
+            match item with
+            | U2.C1 full -> Some full.Uri
+            | U2.C2 _ -> None)
+
+    let firstIndexOf (suffix: string) =
+        streamedFullReportUris |> List.tryFindIndex _.EndsWith(suffix)
+
+    let brokenBIndex = firstIndexOf "/ProjectB/BrokenB.cs"
+    let classAIndex = firstIndexOf "/ProjectA/ClassA.cs"
+
+    Assert.That(brokenBIndex.IsSome, Is.True, "expected a full report for ProjectB/BrokenB.cs")
+    Assert.That(classAIndex.IsSome, Is.True, "expected a full report for ProjectA/ClassA.cs")
+
+    Assert.That(
+        brokenBIndex.Value < classAIndex.Value,
+        Is.True,
+        sprintf "expected ProjectB, with the open document, reported first; got %A" streamedFullReportUris
+    )
