@@ -4,4 +4,10 @@
 // to resolve decompiled/metadata symbol locations (see References.fs), which lands on
 // this project. Its compilation has no metadata reference for the Newtonsoft.Json
 // assembly, so `compilation.GetMetadataReference(containingAssembly)` returns null.
-class ClassA { }
+//
+// ProjectB references this project and uses `Value`: workspace diagnostics tests remove it
+// to break ProjectB through its dependency alone.  The solution is otherwise clean.
+public class ClassA
+{
+    public static int Value = 1;
+}

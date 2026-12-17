@@ -144,11 +144,30 @@ module Diagnostic =
         |> Seq.choose Option.ofObj
         |> Seq.map pathToUri
 
+    /// What a `workspace/diagnostic` sweep learned about a project, for `CleanProjects`.
+    [<Struct>]
+    type private ProjectSweepOutcome =
+        | SkippedAsClean
+        | FoundClean of cleanAt: string
+        | FoundDiagnostics
+
+    [<Struct>]
+    type private ProjectSwept =
+        { FolderUri: string
+          FolderGeneration: Guid
+          ProjectId: Microsoft.CodeAnalysis.ProjectId
+          Outcome: ProjectSweepOutcome }
+
+    [<Struct>]
+    type private SweepItem =
+        | Report of report: WorkspaceDocumentDiagnosticReport
+        | Swept of swept: ProjectSwept
+
     let private getWorkspaceDiagnosticReports
         (config: CSharpConfiguration)
         (knownResultIds: Map<string, string>)
         (workspaceFolders: LspWorkspaceFolder list)
-        : AsyncSeq<WorkspaceDocumentDiagnosticReport> =
+        : AsyncSeq<SweepItem> =
         asyncSeq {
             let generateProjectDiagnosticReports' wf uriOwners (project: Microsoft.CodeAnalysis.Project) = asyncSeq {
                 let analyzersEnabled = config.analyzersEnabled |> Option.defaultValue false
@@ -178,7 +197,21 @@ module Diagnostic =
                     && clientKnownResultsForProject
                        |> Array.forall (fun (_, knownId) -> knownId = resultId)
 
-                if clientHasCurrentProjectVersion then
+                // A project the client knows nothing about, found clean at this version
+                // before: still clean, nothing to send.
+                let stillClean =
+                    clientKnownResultsForProject.Length = 0
+                    && wf.CleanProjects |> Map.tryFind project.Id.Id = Some resultId
+
+                match clientHasCurrentProjectVersion, stillClean with
+                | _, true ->
+                    yield
+                        Swept
+                            { FolderUri = wf.Uri
+                              FolderGeneration = wf.Generation
+                              ProjectId = project.Id
+                              Outcome = SkippedAsClean }
+                | true, false ->
                     for uri, _ in clientKnownResultsForProject do
                         let documentReport: WorkspaceDocumentDiagnosticReport =
                             U2.C2
@@ -187,8 +220,8 @@ module Diagnostic =
                                   Uri = uri
                                   Version = None }
 
-                        yield documentReport
-                else
+                        yield Report documentReport
+                | false, false ->
                     let! ct = Async.CancellationToken
                     let! compilation = project.GetCompilationAsync(ct) |> Async.AwaitTask
 
@@ -233,6 +266,16 @@ module Diagnostic =
                             |> Seq.groupBy snd
                             |> Map.ofSeq
 
+                        yield
+                            Swept
+                                { FolderUri = wf.Uri
+                                  FolderGeneration = wf.Generation
+                                  ProjectId = project.Id
+                                  Outcome =
+                                    match diagnosticsByDocument.IsEmpty with
+                                    | true -> FoundClean resultId
+                                    | false -> FoundDiagnostics }
+
                         // Emit full reports for every URI that has diagnostics.
                         for KeyValue(uri, uriItems) in diagnosticsByDocument do
                             let items = uriItems |> Seq.map fst |> Array.ofSeq
@@ -245,7 +288,7 @@ module Diagnostic =
                                       Items = items
                                       Version = None }
 
-                            yield documentReport
+                            yield Report documentReport
 
                         // Also emit an explicit empty full report for any URI the client
                         // previously knew about (via previousResultIds) that now has zero
@@ -275,7 +318,7 @@ module Diagnostic =
                                       Items = [||]
                                       Version = None }
 
-                            yield documentReport
+                            yield Report documentReport
             }
 
             // Process one project at a time (previously: unbounded per-project
@@ -358,13 +401,65 @@ module Diagnostic =
                 |> Option.bind _.holdWorkspaceDiagnosticPolls
                 |> Option.defaultValue true
 
+            // A first poll is answered at once.  A later one is told apart by the resultIds
+            // the client sends back, or, for a solution found clean (which sends no reports,
+            // so the client has no resultIds), by the clean projects the sweep skipped.
+            let isFirstPoll (swept: ProjectSwept list) =
+                knownResultIds.IsEmpty
+                && swept
+                   |> List.forall (fun s ->
+                       match s.Outcome with
+                       | SkippedAsClean -> false
+                       | FoundClean _
+                       | FoundDiagnostics -> true)
+
+            // Record what the sweep found in each folder's CleanProjects, unless the folder
+            // was reloaded meanwhile (its projects are gone then).
+            let cleanProjectsUpdate (swept: ProjectSwept list) =
+                swept
+                |> List.groupBy _.FolderUri
+                |> List.fold
+                    (fun (wsUpdate: LspWorkspaceUpdate) (wfUri, folderSwept) ->
+                        let applySwept (wf: LspWorkspaceFolder) =
+                            let cleanProjects =
+                                folderSwept
+                                |> List.fold
+                                    (fun cleanProjects s ->
+                                        match s.FolderGeneration = wf.Generation, s.Outcome with
+                                        | false, _
+                                        | true, SkippedAsClean -> cleanProjects
+                                        | true, FoundClean cleanAt -> cleanProjects |> Map.add s.ProjectId.Id cleanAt
+                                        | true, FoundDiagnostics -> cleanProjects |> Map.remove s.ProjectId.Id)
+                                    wf.CleanProjects
+
+                            { wf with
+                                CleanProjects = cleanProjects }
+
+                        wsUpdate.WithFolderUpdates(wfUri, [ applySwept ]))
+                    LspWorkspaceUpdate.Empty
+
             match p.PartialResultToken with
             | None ->
                 let! workspaceFolders = context.GetWorkspaceFolderList()
 
-                let! diagnosticReports =
+                let! sweepItems =
                     getWorkspaceDiagnosticReports context.Config knownResultIds workspaceFolders
-                    |> AsyncSeq.toArrayAsync
+                    |> AsyncSeq.toListAsync
+
+                let diagnosticReports =
+                    sweepItems
+                    |> List.choose (fun item ->
+                        match item with
+                        | Report report -> Some report
+                        | Swept _ -> None)
+                    |> Array.ofList
+
+                let swept =
+                    sweepItems
+                    |> List.choose (fun item ->
+                        match item with
+                        | Report _ -> None
+                        | Swept s -> Some s)
 
                 // Without streaming the client only sees results in the response, so hold
                 // the poll only when there is nothing new to tell it.
@@ -375,11 +470,11 @@ module Diagnostic =
                         | U2.C1 _ -> false
                         | U2.C2 _ -> true)
 
-                if holdPolls && not knownResultIds.IsEmpty && allUnchanged then
+                if holdPolls && not (isFirstPoll swept) && allUnchanged then
                     do! waitForWorkspaceChange context workspaceFolders
 
                 let fullReport: WorkspaceDiagnosticReport = { Items = diagnosticReports }
-                return fullReport |> LspResult.success, LspWorkspaceUpdate.Empty
+                return fullReport |> LspResult.success, cleanProjectsUpdate swept
 
             | Some partialResultToken ->
                 let mutable sentReports: WorkspaceDocumentDiagnosticReport list = []
@@ -405,14 +500,23 @@ module Diagnostic =
 
                 let! workspaceFolders = context.GetWorkspaceFolderList()
 
-                do!
-                    AsyncSeq.ofSeq (Seq.initInfinite id)
-                    |> AsyncSeq.zip (getWorkspaceDiagnosticReports context.Config knownResultIds workspaceFolders)
-                    |> AsyncSeq.iterAsync sendWorkspaceDiagnosticReport
+                let! _, sweptReversed =
+                    getWorkspaceDiagnosticReports context.Config knownResultIds workspaceFolders
+                    |> AsyncSeq.foldAsync
+                        (fun (index, swept) item -> async {
+                            match item with
+                            | Report report ->
+                                do! sendWorkspaceDiagnosticReport (report, index)
+                                return index + 1, swept
+                            | Swept s -> return index, s :: swept
+                        })
+                        (0, [])
+
+                let swept = sweptReversed |> List.rev
 
                 // The client already has the results via $/progress: hold the poll until
-                // something changes.  A first poll (no resultIds yet) is answered at once.
-                if holdPolls && not knownResultIds.IsEmpty then
+                // something changes.
+                if holdPolls && not (isFirstPoll swept) then
                     do! waitForWorkspaceChange context workspaceFolders
 
                 // Echo back an unchanged-kind stub for every document we streamed via
@@ -434,5 +538,5 @@ module Diagnostic =
                         | U2.C2 unchanged -> U2.C2 unchanged)
 
                 let finalReport: WorkspaceDiagnosticReport = { Items = stubItems }
-                return finalReport |> LspResult.success, LspWorkspaceUpdate.Empty
+                return finalReport |> LspResult.success, cleanProjectsUpdate swept
         }
