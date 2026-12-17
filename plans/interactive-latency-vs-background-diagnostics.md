@@ -209,12 +209,47 @@ are there without sweeps too: the first requests after the load build compilatio
 of open documents first, the most recently touched first, as Roslyn does, so their
 diagnostics arrive first; the rest keep their solution order.
 
+### 4. Where completion's own time goes (analysed; done)
+
+The first character of a word gets the whole list (~1700 items, ~330 KB): with nothing
+typed yet Roslyn returns everything in scope, and csharp-ls sends it all with
+`isIncomplete: false` so the client filters locally as the user types. The size is not
+what makes completion slow. Timed per request on the replay bench (typing slice, workspace
+diagnostics off; ms):
+
+| | p50 | p90 | max |
+|---|---|---|---|
+| end to end (request sent → response read) | 135 | 246 | 362 |
+| the document's semantic model | 11 | 20 | 27 |
+| Roslyn completion, model already cached | 99 | 145 | 247 |
+| csharp-ls conversion + per-item caching | 1.4 | 5.2 | 7.2 |
+| JSON serialization of the ~330 KB lists | 1.3 | 10.8 | 11.4 |
+
+A 45-item list after `.` costs about as much as a 1700-item one: the cost is per request.
+A profile of the typing slice puts most of it in nullable analysis: recommending symbols
+remaps them to their nullability-annotated versions, which runs `NullableWalker` over the
+whole enclosing method body after every keystroke (`EnsureNullabilityAnalysisPerformedIfNecessary`
+~59% of the busy samples under completion). That is inside Roslyn (Visual Studio pays it
+too); turning nullable analysis off would drop nullable warnings, so it stays.
+
+Possible follow-ups, not needed now (the build feels fine in VS Code):
+
+- Code actions run a second completion pass per keystroke: while an identifier is half
+  typed it is an error (CS0103), and Roslyn's spell-check code fix runs a full completion to
+  find near names (~28% of the samples above). Skipping that fix in automatically
+  triggered code-action requests would remove the duplicate work.
+- Roslyn's IDE reuses a speculative semantic model for edits inside a method body; worth a
+  look for completion, though nullable analysis of the edited member likely remains.
+- The payload: `insertText` always equals `label`, `filterText` nearly always does, and each
+  item carries a GUID with its own cache entry. Roslyn's LSP server omits both when equal
+  and uses one list-level resolve key. A cleanup worth ~3 ms, not a latency fix. Roslyn also
+  caps lists at 1000 items with `isIncomplete`, which trades bytes for a request per
+  keystroke.
+
 ### Also seen, separate follow-ups
 
 - The first requests after the solution load take up to ~5 s while compilations are built
   cold (see step 3).
-- Completion on the first typed character returns the full unfiltered list (~325 KB of
-  JSON); the client then filters locally, so this one response sets the felt latency.
 - Find the `Task.Wait` sites behind the `CooperativeBlocking` thread injections.
 
 ## Verification
