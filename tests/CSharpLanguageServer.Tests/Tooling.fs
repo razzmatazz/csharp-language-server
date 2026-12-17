@@ -726,6 +726,36 @@ type ILspRequestClient =
 /// `activeClientsSemaphore` — its sole caller — for the actual admission-control policy;
 /// this type deliberately doesn't know or care what "a slot" means, only that it must
 /// release whatever `releaseSlot` closes over exactly once it's done with the process).
+/// `$/csharp/debugInfo` dumps taken by `LspTestClient.Dispose`, by test id, until
+/// `DumpDebugInfoOnFailure` knows whether the test failed. Dispose runs while the test's
+/// exception (if any) is still propagating, so it can't tell by itself.
+let private debugInfoDumpsAwaitingTestOutcome =
+    System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<string>>()
+
+/// Runs after every test (assembly-wide): writes the test's `$/csharp/debugInfo` dumps to its
+/// output if it failed, and drops them otherwise.
+[<AttributeUsage(AttributeTargets.Assembly)>]
+type DumpDebugInfoOnFailureAttribute() =
+    inherit Attribute()
+
+    interface ITestAction with
+        member __.BeforeTest(_test: Interfaces.ITest) = ()
+
+        member __.AfterTest(test: Interfaces.ITest) =
+            let hadDumps, dumps = debugInfoDumpsAwaitingTestOutcome.TryRemove test.Id
+            let status = TestContext.CurrentContext.Result.Outcome.Status
+
+            match hadDumps, status with
+            | true, Interfaces.TestStatus.Failed ->
+                for dump in dumps do
+                    TestContext.Out.WriteLine dump
+            | _ -> ()
+
+        member __.Targets = ActionTargets.Test
+
+[<assembly: DumpDebugInfoOnFailure>]
+do ()
+
 type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
     let client = MailboxProcessor.Start(clientEventLoop initialClientState)
 
@@ -752,37 +782,42 @@ type LspTestClient(clientProfile: LspClientProfile, releaseSlot: unit -> unit) =
 
     interface IDisposable with
         member this.Dispose() =
-            // Dump server debug state before tearing down the process so the workspace
-            // phase, folder states etc. are visible in the test output.
-            // Note: we cannot check TestContext.CurrentContext.Result.Outcome.Status here
-            // because Dispose() runs while the exception is still unwinding — NUnit records
-            // the failure only after Dispose returns, so the status is not yet "Failed".
+            // Take a server debug state snapshot before tearing the process down; it is
+            // written to the test's output only if the test fails (see
+            // `DumpDebugInfoOnFailure`). Disposals outside a test skip it.
             let debugModeEnabled =
                 clientProfile.ServerConfig.debug
                 |> Option.bind _.debugMode
                 |> Option.defaultValue false
 
-            if debugModeEnabled then
+            let testId = TestContext.CurrentContext.Test.ID
+
+            match debugModeEnabled, testId with
+            | false, _
+            | _, null
+            | _, "" -> ()
+            | true, testId ->
                 // CurrentRepeatCount is 0-based; include it when > 0 so retried tests are
                 // clearly labelled (attempt 2, attempt 3, …) without cluttering the common case.
                 let attemptSuffix =
                     let n = TestContext.CurrentContext.CurrentRepeatCount
                     if n = 0 then "" else sprintf " attempt %d" (n + 1)
 
-                try
-                    let debugInfo =
-                        this.Request<JsonElement, DebugInfo option>("$/csharp/debugInfo", emptyObjectJE)
+                let dump =
+                    try
+                        let debugInfo =
+                            this.Request<JsonElement, DebugInfo option>("$/csharp/debugInfo", emptyObjectJE)
 
-                    match debugInfo with
-                    | Some info ->
-                        TestContext.Out.WriteLine(
-                            "[$/csharp/debugInfo{0}] {1}",
-                            attemptSuffix,
-                            serialize info |> string
-                        )
-                    | None -> TestContext.Out.WriteLine("[$/csharp/debugInfo{0}] returned None", attemptSuffix)
-                with ex ->
-                    TestContext.Out.WriteLine("[$/csharp/debugInfo{0}] request failed: {1}", attemptSuffix, string ex)
+                        match debugInfo with
+                        | Some info -> sprintf "[$/csharp/debugInfo%s] %s" attemptSuffix (serialize info |> string)
+                        | None -> sprintf "[$/csharp/debugInfo%s] returned None" attemptSuffix
+                    with ex ->
+                        sprintf "[$/csharp/debugInfo%s] request failed: %s" attemptSuffix (string ex)
+
+                debugInfoDumpsAwaitingTestOutcome
+                    .GetOrAdd(testId, fun _ -> System.Collections.Concurrent.ConcurrentQueue())
+                    .Enqueue
+                    dump
 
             if solutionLoaded then
                 logMessage "Dispose" "sending ServerStopRequest.."
