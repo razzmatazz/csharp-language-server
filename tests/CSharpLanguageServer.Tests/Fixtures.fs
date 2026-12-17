@@ -843,7 +843,6 @@ let private leasesAwaitingTestOutcome =
 
 let private checkIn fixtureName (client: LspTestClient) =
     match TestContext.CurrentContext.Test.ID with
-    | null
     | "" -> poolManager.Post(CheckIn(fixtureName, client, false))
     | testId ->
         leasesAwaitingTestOutcome
