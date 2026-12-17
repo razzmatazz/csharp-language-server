@@ -64,47 +64,67 @@ workspace diagnostics still on.
 
 ## Plan
 
-Ordered by expected effect; each step is measured on the bench before the next.
+Interactivity comes first; diagnostics should still be fast when the user is idle. Each
+step is measured on the bench before the next.
 
-### 1. Run the workspace sweep per document, one at a time
+### Why not just cancel, or just go sequential
+
+- **Cancel the whole-compilation pass on interactive work**: Roslyn observes the token
+  quickly, but `compilation.GetDiagnostics()` caches no method-body results, so a
+  cancelled pass loses all its work. A project whose pass is longer than the pauses
+  between keystrokes never finishes while the user types. The first keystroke of a burst
+  still waits behind the hundreds of work items already queued.
+- **Diagnose one document at a time**: no queue flood, but a single core instead of ten;
+  the ~52 s first sweep would take minutes, also when the user is idle.
+
+### 1. Per-document units: parallel when idle, cancelled on interactive work
 
 Replace `compilation.GetDiagnostics()` in `getWorkspaceDiagnosticReports` with
-`SemanticModel.GetDiagnostics()` per document, sequentially. Same diagnostics (the
-compilation-level ones without a location are already dropped), but bound to one thread
-instead of fanning out across the pool, and with a natural checkpoint between documents.
-The analyzer path (`getCompilationDiagnosticsWithAnalyzers`) needs the same treatment or a
-concurrency cap.
+`SemanticModel.GetDiagnostics()` per document, each document one unit of work, which
+binds on one thread:
 
-### 2. Pause background diagnostics during interactive work
+- **Idle**: run up to N units at once (start with cores − 1), only when there has been no
+  interactive activity for a quiet period (start with ~1 s).
+- **Interactive activity** (completion, resolve, hover, signature help, code actions,
+  inlay hints, semantic tokens, `didChange`, …): cancel the running units and start no
+  new ones until the quiet period has passed again. The `RequestQueue` knows which
+  requests are pending and their modes, so it can expose this signal.
+- **Keep finished work**: cache each document's diagnostics under the project version
+  (`projectResultId`) they were computed for, so a cancel loses only the units in flight
+  and the sweep resumes where it stopped instead of restarting.
+- At most N units sit in the ThreadPool queue, not hundreds of method-compile work items,
+  so an interactive request gets a thread almost at once even before the cancel lands.
 
-Between documents (step 1), the sweep waits while any interactive request is pending or
-the last one arrived less than a quiet period ago (start with ~1 s): completion, resolve,
-hover, signature help, code actions, inlay hints, semantic tokens, `didChange`. It resumes
-where it stopped rather than restarting. The `RequestQueue` already knows which requests
-are running and their modes, so it can expose an "interactive activity" signal for this.
-Also debounce the held-poll wake-up in `waitForWorkspaceChange` on the same quiet period,
-so a burst of keystrokes starts one sweep, not one per keystroke.
+Debounce the held-poll wake-up in `waitForWorkspaceChange` on the same quiet period, so a
+burst of keystrokes starts one sweep, not one per keystroke.
 
-### 3. Skip clean projects whose version has not changed
+To check first: `SemanticModel.GetDiagnostics()` may not report the warnings Roslyn only
+computes over the whole compilation, such as unused fields (CS0169, CS0414, CS0649). A test
+comparing both on a fixture tells; if so, add them from a project-level pass run last.
+The analyzer path (`getCompilationDiagnosticsWithAnalyzers`) needs the same per-document
+units, or at least the same cancellation and concurrency cap.
+
+### 2. Skip clean projects whose version has not changed
 
 The `plans/TODO.md` item "clean projects are re-checked on every poll": cache server-side
 the `projectResultId` last found clean and skip those projects until it changes. After an
 edit, only the edited project and its dependents are re-checked.
 
-### 4. Defer the first sweep until the server settles after startup
+### 3. Defer the first sweep until the server settles after startup
 
 Do not start the first full sweep until: the solution is loaded, the open documents'
 `textDocument/diagnostic` requests have been answered, and there has been no interactive
-activity for the quiet period of step 2. Report the open documents' projects first. With
-steps 1–2 the sweep then runs only in idle gaps instead of competing with the first
+activity for the quiet period of step 1. Report the open documents' projects first. With
+step 1 the sweep then runs only in idle gaps instead of competing with the first
 minute of editing.
 
-### 5. Optional: lower the OS priority of background work
+### 4. Optional: lower the OS priority of background work
 
 The ThreadPool has no priorities, but a dedicated background thread can be lowered at the
 OS level: macOS `pthread_set_qos_class_self_np(QOS_CLASS_UTILITY)` (preferring efficiency
 cores on Apple silicon), Linux per-thread `setpriority`, Windows `Thread.Priority`. Only
-useful after step 1, since Roslyn's concurrent build would otherwise escape the thread.
+useful with the per-document units of step 1: Roslyn's concurrent build would otherwise
+escape the threads.
 
 ### Also seen, separate follow-ups
 
@@ -114,8 +134,14 @@ useful after step 1, since Roslyn's concurrent build would otherwise escape the 
 
 ## Verification
 
-Bench runs before/after each step on the same recorded slice; success is completion p90
-under ~250 ms and max under ~400 ms with workspace diagnostics on, and no stalls (a gap
-> 0.5 s followed by a burst of reads) in the server's rpc log. Tests: a clean project is not
-re-diagnosed on a second poll (step 3); a sweep yields to a pending interactive request
-(step 2).
+`perf/replay/replay-rpclog.py` runs before/after each step on the same recorded slice.
+Success is completion p90 under ~250 ms and max under ~400 ms with workspace diagnostics
+on, and no stalls (a gap > 0.5 s followed by a burst of reads) in the server's rpc log.
+
+Interactivity must not be bought by making diagnostics much slower, so also measure:
+the warm-up sweep's time (idle, all cores), and how long after the last keystroke of the
+window the last `workspace/diagnostic` report arrives (the bench should report this too).
+
+Tests: a clean project is not re-diagnosed on a second poll (step 2); a sweep yields to a
+pending interactive request and resumes without redoing finished documents (step 1); the
+per-document diagnostics equal the whole-compilation ones on a fixture (step 1).
