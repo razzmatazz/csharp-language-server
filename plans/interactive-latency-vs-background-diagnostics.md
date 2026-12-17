@@ -193,14 +193,26 @@ The `plans/TODO.md` item "clean projects are re-checked on every poll": cache se
 the `projectResultId` last found clean and skip those projects until it changes. After an
 edit, only the edited project and its dependents are re-checked.
 
-### 3. Defer the first sweep until the server settles after startup
+### 3. Defer the first sweep until the server settles after startup (not needed; ordering done)
 
-Do not start the first full sweep until: the solution is loaded, the open documents'
-`textDocument/diagnostic` requests have been answered, and there has been no interactive
-activity for a quiet period. Report the open documents' projects first, as Roslyn does.
+Measured with step 1 in place, replaying the first 90 s of editing right after the solution
+load (no warm-up, so the first full sweep runs during the window; ms):
+
+| | completion p90 / max | semanticTokens p90 / max | inlayHint p90 / max |
+|---|---|---|---|
+| sweeps on | 222 / 240 | 415 / 5377 | 116 / 5327 |
+| no `workspace/diagnostic` | 195 / 236 | 338 / 5177 | 91 / 5147 |
+
+The first sweep no longer hurts interactivity, so it is not deferred. The ~5 s worst cases
+are there without sweeps too: the first requests after the load build compilations cold
+(a separate follow-up). What remains of this step is done: the sweep checks the projects
+of open documents first, the most recently touched first, as Roslyn does, so their
+diagnostics arrive first; the rest keep their solution order.
 
 ### Also seen, separate follow-ups
 
+- The first requests after the solution load take up to ~5 s while compilations are built
+  cold (see step 3).
 - Completion on the first typed character returns the full unfiltered list (~325 KB of
   JSON); the client then filters locally, so this one response sets the felt latency.
 - Find the `Task.Wait` sites behind the `CooperativeBlocking` thread injections.
