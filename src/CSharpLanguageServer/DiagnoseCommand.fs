@@ -75,7 +75,7 @@ module Diagnostics =
         let lspClient = new LspClientStub()
         let cwd = string (Directory.GetCurrentDirectory())
         let progressReporter = ProgressReporter(lspClient, diagnoseClientCapabilities)
-        let! _sln = solutionLoadSolutionWithPathOrOnDir lspClient progressReporter None cwd
+        let! _sln = solutionLoadSolutionWithPathOrOnDir lspClient progressReporter config.solutionPathOverride cwd
 
         logger.LogDebug("diagnose: done")
 
