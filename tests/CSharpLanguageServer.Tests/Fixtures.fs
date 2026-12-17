@@ -815,4 +815,6 @@ let disposeAll () =
 [<SetUpFixture>]
 type PoolTeardown() =
     [<OneTimeTearDown>]
-    member __.TearDown() = disposeAll ()
+    member __.TearDown() =
+        disposeAll ()
+        deleteRestoredFixtureTemplates ()
