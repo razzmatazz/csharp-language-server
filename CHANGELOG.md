@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/470
 * Workspace diagnostics check the projects of open files first
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/470
+* The document outline no longer waits for the file's project to compile: it comes from the syntax alone
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/470
 
 ### Fixed
 

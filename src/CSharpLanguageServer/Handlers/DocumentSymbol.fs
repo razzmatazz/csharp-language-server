@@ -20,56 +20,171 @@ open CSharpLanguageServer.Types
 
 [<RequireQualifiedAccess>]
 module DocumentSymbol =
-    let private formatSymbol
-        (sym: ISymbol)
-        showAttributes
-        (semanticModelMaybe: SemanticModel option)
-        (posMaybe: int option)
-        =
-        match showAttributes, semanticModelMaybe, posMaybe with
-        | true, Some semanticModel, Some pos -> sym.ToMinimalDisplayString(semanticModel, pos)
-        | true, _, _ -> sym.ToDisplayString()
-        | false, _, _ -> sym.Name
+    /// The outline is built from syntax alone: a semantic model needs the project's
+    /// compilation, which for the first file opened in a project means waiting seconds for it
+    /// and the projects it references to compile.  Names and details follow what Roslyn's
+    /// symbol display gave before; types are shown as written.
+    let private text (node: SyntaxNode) =
+        String.Join(" ", node.ToString().Split([| ' '; '\t'; '\r'; '\n' |], StringSplitOptions.RemoveEmptyEntries))
 
-    let private getSymbolNameAndKind (semanticModel: SemanticModel option) (pos: int option) (symbol: ISymbol) =
-        let showAttributes = true
+    let private typeParameters (typeParameterList: TypeParameterListSyntax | null) =
+        match typeParameterList |> Option.ofObj with
+        | Some list -> text list
+        | None -> ""
 
-        match symbol with
-        | :? ILocalSymbol as ls -> (formatSymbol ls showAttributes semanticModel pos, SymbolKind.Variable)
+    /// A type as written but without namespace qualifiers, as a symbol's name shows it:
+    /// `System.Xml.XmlReader` is `XmlReader`, `List<System.String>` is `List<String>`.
+    let rec private unqualified (t: TypeSyntax) : string =
+        match t with
+        | :? QualifiedNameSyntax as q -> unqualified q.Right
+        | :? AliasQualifiedNameSyntax as a -> unqualified a.Name
+        | :? GenericNameSyntax as g ->
+            g.Identifier.Text
+            + "<"
+            + String.Join(", ", g.TypeArgumentList.Arguments |> Seq.map unqualified)
+            + ">"
+        | :? ArrayTypeSyntax as a -> unqualified a.ElementType + String.Concat(a.RankSpecifiers |> Seq.map text)
+        | :? NullableTypeSyntax as n -> unqualified n.ElementType + "?"
+        | :? PointerTypeSyntax as p -> unqualified p.ElementType + "*"
+        | other -> text other
 
-        | :? IFieldSymbol as fs -> (formatSymbol fs showAttributes semanticModel pos, SymbolKind.Field)
+    let private parameter (typeText: TypeSyntax -> string) (p: ParameterSyntax) =
+        let modifiers = p.Modifiers |> Seq.map _.Text |> List.ofSeq
 
-        | :? IPropertySymbol as ps -> (formatSymbol ps showAttributes semanticModel pos, SymbolKind.Property)
+        let typ =
+            match p.Type |> Option.ofObj with
+            | Some t -> [ typeText t ]
+            | None -> []
 
-        | :? IMethodSymbol as ms ->
-            (formatSymbol ms showAttributes semanticModel pos,
-             match ms.MethodKind with
-             | MethodKind.Constructor -> SymbolKind.Constructor
-             | MethodKind.StaticConstructor -> SymbolKind.Constructor
-             | MethodKind.BuiltinOperator -> SymbolKind.Operator
-             | MethodKind.UserDefinedOperator -> SymbolKind.Operator
-             | MethodKind.Conversion -> SymbolKind.Operator
-             | _ -> SymbolKind.Method)
+        let defaultValue =
+            match p.Default |> Option.ofObj with
+            | Some d -> [ "="; text d.Value ]
+            | None -> []
 
-        | :? ITypeSymbol as ts ->
-            (formatSymbol ts showAttributes semanticModel pos,
-             match ts.TypeKind with
-             | TypeKind.Class -> SymbolKind.Class
-             | TypeKind.Enum -> SymbolKind.Enum
-             | TypeKind.Struct -> SymbolKind.Struct
-             | TypeKind.Interface -> SymbolKind.Interface
-             | TypeKind.Delegate -> SymbolKind.Class
-             | TypeKind.Array -> SymbolKind.Array
-             | TypeKind.TypeParameter -> SymbolKind.TypeParameter
-             | _ -> SymbolKind.Class)
+        String.Join(" ", modifiers @ typ @ [ p.Identifier.Text ] @ defaultValue)
 
-        | :? IEventSymbol as es -> (formatSymbol es showAttributes semanticModel pos, SymbolKind.Event)
+    /// Parameters with their types unqualified, as in names (`detail = false`), or as written.
+    let private parameters (detail: bool) (open': string) (close: string) (ps: SeparatedSyntaxList<ParameterSyntax>) =
+        let typeText =
+            match detail with
+            | true -> fun (t: TypeSyntax) -> text t
+            | false -> unqualified
 
-        | :? INamespaceSymbol as ns ->
+        open' + String.Join(", ", ps |> Seq.map (parameter typeText)) + close
 
-            (formatSymbol ns showAttributes semanticModel pos, SymbolKind.Namespace)
+    let private explicitInterface (specifier: ExplicitInterfaceSpecifierSyntax | null) =
+        match specifier |> Option.ofObj with
+        | Some s -> text s.Name + "."
+        | None -> ""
 
-        | _ -> (symbol.ToString(), SymbolKind.File)
+    /// The name of the type the node is declared in, e.g. `Inner<T>`: as a symbol's minimal
+    /// display shows it from inside that type.
+    let private containingTypeName (node: SyntaxNode) =
+        node.Ancestors()
+        |> Seq.tryPick (fun a ->
+            match a with
+            | :? TypeDeclarationSyntax as t -> Some(t.Identifier.Text + typeParameters t.TypeParameterList)
+            | :? BaseTypeDeclarationSyntax as t -> Some t.Identifier.Text
+            | _ -> None)
+        |> Option.defaultValue ""
+
+    let private qualified (node: SyntaxNode) (name: string) =
+        match containingTypeName node with
+        | "" -> name
+        | container -> container + "." + name
+
+    let private namespaceName (name: NameSyntax) =
+        match name with
+        | :? QualifiedNameSyntax as q -> q.Right.Identifier.Text
+        | :? IdentifierNameSyntax as i -> i.Identifier.Text
+        | other -> text other
+
+    let private namespaceFullName (node: SyntaxNode) (name: NameSyntax) =
+        node.AncestorsAndSelf()
+        |> Seq.choose (fun a ->
+            match a with
+            | :? BaseNamespaceDeclarationSyntax as n -> Some(text n.Name)
+            | _ -> None)
+        |> Seq.rev
+        |> fun names -> String.Join(".", names)
+
+    /// Name, kind and detail of a declaration, as the outline shows them.
+    let private describe (node: SyntaxNode) : (string * SymbolKind * string option) option =
+        match node with
+        | :? BaseNamespaceDeclarationSyntax as n ->
+            Some(namespaceName n.Name, SymbolKind.Namespace, Some(namespaceFullName n n.Name))
+        | :? EnumDeclarationSyntax as e -> Some(e.Identifier.Text, SymbolKind.Enum, Some(qualified e e.Identifier.Text))
+        | :? InterfaceDeclarationSyntax as i ->
+            let name = i.Identifier.Text + typeParameters i.TypeParameterList
+            Some(name, SymbolKind.Interface, Some(qualified i name))
+        | :? StructDeclarationSyntax as st ->
+            Some(st.Identifier.Text + typeParameters st.TypeParameterList, SymbolKind.Struct, None)
+        | :? RecordDeclarationSyntax as r ->
+            let kind =
+                match r.ClassOrStructKeyword.Text with
+                | "struct" -> SymbolKind.Struct
+                | _ -> SymbolKind.Class
+
+            Some(r.Identifier.Text + typeParameters r.TypeParameterList, kind, None)
+        | :? ClassDeclarationSyntax as c ->
+            Some(c.Identifier.Text + typeParameters c.TypeParameterList, SymbolKind.Class, None)
+        | :? DelegateDeclarationSyntax as d ->
+            Some(d.Identifier.Text + typeParameters d.TypeParameterList, SymbolKind.Class, None)
+        | :? EnumMemberDeclarationSyntax as m ->
+            Some(m.Identifier.Text, SymbolKind.Field, Some(qualified m m.Identifier.Text))
+        | :? MethodDeclarationSyntax as m ->
+            let signature detail =
+                explicitInterface m.ExplicitInterfaceSpecifier
+                + m.Identifier.Text
+                + typeParameters m.TypeParameterList
+                + parameters detail "(" ")" m.ParameterList.Parameters
+
+            Some(signature false, SymbolKind.Method, Some(text m.ReturnType + " " + qualified m (signature true)))
+        | :? ConstructorDeclarationSyntax as c ->
+            let signature detail =
+                c.Identifier.Text + parameters detail "(" ")" c.ParameterList.Parameters
+
+            Some(signature false, SymbolKind.Constructor, Some(qualified c (signature true)))
+        | :? DestructorDeclarationSyntax as d ->
+            let name = "~" + d.Identifier.Text + "()"
+            Some(name, SymbolKind.Method, Some(qualified d name))
+        | :? OperatorDeclarationSyntax as o ->
+            let signature detail =
+                "operator "
+                + o.OperatorToken.Text
+                + parameters detail "(" ")" o.ParameterList.Parameters
+
+            Some(signature false, SymbolKind.Operator, Some(text o.ReturnType + " " + qualified o (signature true)))
+        | :? ConversionOperatorDeclarationSyntax as c ->
+            let signature detail =
+                c.ImplicitOrExplicitKeyword.Text
+                + " operator "
+                + text c.Type
+                + parameters detail "(" ")" c.ParameterList.Parameters
+
+            Some(signature false, SymbolKind.Operator, Some(qualified c (signature true)))
+        | :? IndexerDeclarationSyntax as i ->
+            let signature detail =
+                explicitInterface i.ExplicitInterfaceSpecifier
+                + "this"
+                + parameters detail "[" "]" i.ParameterList.Parameters
+
+            Some(signature false, SymbolKind.Property, Some(text i.Type + " " + qualified i (signature true)))
+        | :? PropertyDeclarationSyntax as p ->
+            let name = explicitInterface p.ExplicitInterfaceSpecifier + p.Identifier.Text
+
+            Some(name, SymbolKind.Property, Some(text p.Type + " " + qualified p name))
+        | :? EventDeclarationSyntax as e ->
+            let name = explicitInterface e.ExplicitInterfaceSpecifier + e.Identifier.Text
+            Some(name, SymbolKind.Event, Some(text e.Type + " " + qualified e name))
+        | :? VariableDeclaratorSyntax as v ->
+            let typ =
+                match v.Parent with
+                | :? VariableDeclarationSyntax as d -> text d.Type + " "
+                | _ -> ""
+
+            Some(v.Identifier.Text, SymbolKind.Field, Some(typ + qualified v v.Identifier.Text))
+        | _ -> None
 
     let rec private flattenDocumentSymbol (node: DocumentSymbol) =
         let nodeWithNoChildren = { node with Children = None }
@@ -81,51 +196,22 @@ module DocumentSymbol =
 
         nodeWithNoChildren :: flattenedChildren
 
-    type private DocumentSymbolCollector(docText: SourceText, semanticModel: SemanticModel) =
+    type private DocumentSymbolCollector(docText: SourceText) =
         inherit CSharpSyntaxWalker(SyntaxWalkerDepth.Token)
 
         let mutable symbolStack = []
 
         let push (node: SyntaxNode) (nameSpan: TextSpan) =
-            let symbol =
-                semanticModel.GetDeclaredSymbol(node)
-                |> nonNull "semanticModel.GetDeclaredSymbol(node)"
-
-            let (fullSymbolName, symbolKind) =
-                getSymbolNameAndKind (Some semanticModel) (Some nameSpan.Start) symbol
-
-            let lspRange = Range.fromTextSpan docText.Lines node.FullSpan
-
-            let selectionLspRange = Range.fromTextSpan docText.Lines nameSpan
-
-            let symbolDetail =
-                match symbolKind with
-                | SymbolKind.Class -> None
-                | SymbolKind.Struct -> None
-                | _ -> Some fullSymbolName
-
-            let displayStyle =
-                SymbolDisplayFormat(
-                    typeQualificationStyle = SymbolDisplayTypeQualificationStyle.NameOnly,
-                    genericsOptions = SymbolDisplayGenericsOptions.IncludeTypeParameters,
-                    memberOptions =
-                        (SymbolDisplayMemberOptions.IncludeParameters
-                         ||| SymbolDisplayMemberOptions.IncludeExplicitInterface),
-                    parameterOptions =
-                        (SymbolDisplayParameterOptions.IncludeParamsRefOut
-                         ||| SymbolDisplayParameterOptions.IncludeExtensionThis
-                         ||| SymbolDisplayParameterOptions.IncludeType
-                         ||| SymbolDisplayParameterOptions.IncludeName
-                         ||| SymbolDisplayParameterOptions.IncludeDefaultValue),
-                    miscellaneousOptions = SymbolDisplayMiscellaneousOptions.UseSpecialTypes
-                )
+            let name, symbolKind, symbolDetail =
+                describe node
+                |> Option.defaultValue (node.Kind().ToString(), SymbolKind.File, None)
 
             let docSymbol =
-                { Name = SymbolName.fromSymbol displayStyle symbol
+                { Name = name
                   Detail = symbolDetail
                   Kind = symbolKind
-                  Range = lspRange
-                  SelectionRange = selectionLspRange
+                  Range = Range.fromTextSpan docText.Lines node.FullSpan
+                  SelectionRange = Range.fromTextSpan docText.Lines nameSpan
                   Children = None
                   Tags = None
                   Deprecated = None }
@@ -334,11 +420,10 @@ module DocumentSymbol =
             | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
             | Some doc ->
                 let! ct = Async.CancellationToken
-                let! semanticModel = doc.GetSemanticModelAsync(ct) |> Async.AwaitTask
                 let! docText = doc.GetTextAsync(ct) |> Async.AwaitTask
                 let! syntaxTree = doc.GetSyntaxTreeAsync(ct) |> Async.AwaitTask
 
-                let collector = DocumentSymbolCollector(docText, semanticModel)
+                let collector = DocumentSymbolCollector(docText)
                 // a document decompiled from metadata is named `$metadata$/assemblies/<assembly>/symbols/<type>.cs`
                 collector.Init(Path.GetFileName doc.Name, docText)
 
