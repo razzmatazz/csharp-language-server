@@ -25,6 +25,7 @@
     <Compile Include="DocumentationTests.fs" />
     <Compile Include="DocumentHighlightTests.fs" />
     <Compile Include="DocumentSymbolTests.fs" />
+    <Compile Include="CodeLensTests.fs" />
     <Compile Include="HoverTests.fs" />
     <Compile Include="ReferenceTests.fs" />
     <Compile Include="DefinitionTests.fs" />

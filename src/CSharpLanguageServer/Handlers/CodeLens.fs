@@ -17,15 +17,16 @@ open CSharpLanguageServer.Lsp.Workspace
 open CSharpLanguageServer.Lsp.WorkspaceFolder
 open CSharpLanguageServer.Types
 
-type private DocumentSymbolCollectorForCodeLens(semanticModel: SemanticModel) =
+/// Collects the declarations that get a lens, from syntax alone: a semantic model needs the
+/// project's compilation, which for the first file opened in a project means waiting seconds
+/// for it.  `codeLens/resolve` finds each lens's symbol from its position.
+type private DocumentSymbolCollectorForCodeLens() =
     inherit CSharpSyntaxWalker(SyntaxWalkerDepth.Token)
 
     let mutable collectedSymbols = []
 
-    let collect (node: SyntaxNode) (nameSpan: TextSpan) =
-        match semanticModel.GetDeclaredSymbol(node) |> Option.ofObj with
-        | Some symbol -> collectedSymbols <- (symbol, nameSpan) :: collectedSymbols
-        | _ -> ()
+    let collect (_node: SyntaxNode) (nameSpan: TextSpan) =
+        collectedSymbols <- nameSpan :: collectedSymbols
 
     member __.GetSymbols() =
         collectedSymbols |> List.rev |> Array.ofList
@@ -131,15 +132,14 @@ module CodeLens =
             | None -> return None |> LspResult.success, LspWorkspaceUpdate.Empty
             | Some doc ->
                 let! ct = Async.CancellationToken
-                let! semanticModel = doc.GetSemanticModelAsync(ct) |> Async.AwaitTask
                 let! syntaxTree = doc.GetSyntaxTreeAsync(ct) |> Async.AwaitTask
                 let! docText = doc.GetTextAsync(ct) |> Async.AwaitTask
 
-                let collector = DocumentSymbolCollectorForCodeLens(semanticModel)
+                let collector = DocumentSymbolCollectorForCodeLens()
                 let! root = syntaxTree.GetRootAsync(ct) |> Async.AwaitTask
                 collector.Visit(root)
 
-                let makeCodeLens (_symbol: ISymbol, nameSpan: TextSpan) : CodeLens =
+                let makeCodeLens (nameSpan: TextSpan) : CodeLens =
                     let start = nameSpan.Start |> docText.Lines.GetLinePosition
 
                     let lensData: CodeLensData =

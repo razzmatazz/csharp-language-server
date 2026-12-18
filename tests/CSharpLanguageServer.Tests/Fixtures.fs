@@ -146,6 +146,8 @@ let private readOnlyRequestMethods =
           "textDocument/signatureHelp"
           "textDocument/completion"
           "completionItem/resolve"
+          "textDocument/codeLens"
+          "codeLens/resolve"
           "textDocument/diagnostic"
           "workspace/diagnostic"
           "workspace/symbol"
