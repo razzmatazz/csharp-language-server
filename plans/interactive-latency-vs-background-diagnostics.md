@@ -251,10 +251,34 @@ Possible follow-ups, not needed now (the build feels fine in VS Code):
   caps lists at 1000 items with `isIncomplete`, which trades bytes for a request per
   keystroke.
 
+### 5. Cold first requests in a project (outline done)
+
+The ~5 s worst cases in step 3's startup window are not right after the load (the open
+file's project is compiled first, ~2 s), but the first file opened later in a project
+nothing has compiled yet: every request for it (document symbols, diagnostics, semantic
+tokens, inlay hints, references) waits for that project's compilation and the metadata of
+the projects it references, ~5–6 s in the replay, and they finish together. Later files in
+the same project are fast.
+
+- **Done: the outline from syntax.** `textDocument/documentSymbol` used the semantic model
+  only for names and details (`GetDeclaredSymbol`); it now builds them from the syntax tree.
+  On a file opened in a project not compiled yet: 8878 ms before, 15 ms after. On 9 files
+  from the replayed solution, the same symbols, kinds, ranges and nesting; 157 of 161 names
+  and details identical, the rest show types as written instead of Roslyn's minimal form
+  (e.g. a qualified type kept qualified, `string?` kept in a method's name).
+- **Options for the rest**, which need semantics:
+  - Compile projects ahead of time after the load, open documents' projects first, without
+    diagnostics, so a project is usually ready before a file in it is opened. Little code,
+    but CPU right after startup; needs measuring.
+  - Frozen partial semantics (`Document.WithFrozenPartialSemantics`, internal in Roslyn
+    5.12, so reflection) for display-only requests (semantic tokens, inlay hints,
+    highlights), as Roslyn's IDE does: they answer at once from what is compiled, with
+    types from not-yet-compiled references unresolved for a moment, then
+    `workspace/semanticTokens/refresh` and `workspace/inlayHint/refresh` once the full
+    compilation is ready. More code and a visible two-step colouring.
+
 ### Also seen, separate follow-ups
 
-- The first requests after the solution load take up to ~5 s while compilations are built
-  cold (see step 3).
 - Find the `Task.Wait` sites behind the `CooperativeBlocking` thread injections.
 
 ## Verification
