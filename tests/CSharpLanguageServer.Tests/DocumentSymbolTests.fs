@@ -83,6 +83,37 @@ let ``test textDocument/documentSymbol root has children`` () =
 
     Assert.That(nsSymbol.IsSome, Is.True, "Expected a child symbol with kind Namespace")
 
+    // Names and details, from syntax alone, as Roslyn's symbol display gave them
+    let ns = nsSymbol.Value
+    Assert.That(ns.Name, Is.EqualTo("ClassAndInterfaceHierarchy"))
+    Assert.That(ns.Detail, Is.EqualTo(Some "Project.ClassAndInterfaceHierarchy"))
+
+    let child (parent: DocumentSymbol) name =
+        parent.Children
+        |> Option.defaultValue [||]
+        |> Array.tryFind (fun s -> s.Name = name)
+        |> Option.defaultWith (fun () -> failwithf "expected a child %s of %s" name parent.Name)
+
+    let greetable = child ns "IGreetable"
+    Assert.That(greetable.Kind, Is.EqualTo(SymbolKind.Interface))
+    Assert.That(greetable.Detail, Is.EqualTo(Some "IGreetable"))
+
+    let getGreeting = child greetable "GetGreeting()"
+    Assert.That(getGreeting.Kind, Is.EqualTo(SymbolKind.Method))
+    Assert.That(getGreeting.Detail, Is.EqualTo(Some "string IGreetable.GetGreeting()"))
+
+    let person = child ns "Person"
+    Assert.That(person.Kind, Is.EqualTo(SymbolKind.Class))
+    Assert.That(person.Detail, Is.EqualTo(None))
+
+    let name = child person "Name"
+    Assert.That(name.Kind, Is.EqualTo(SymbolKind.Property))
+    Assert.That(name.Detail, Is.EqualTo(Some "string Person.Name"))
+
+    let constructor = child person "Person(string name)"
+    Assert.That(constructor.Kind, Is.EqualTo(SymbolKind.Constructor))
+    Assert.That(constructor.Detail, Is.EqualTo(Some "Person.Person(string name)"))
+
 [<Test>]
 let ``test textDocument/documentSymbol root range covers file with namespace`` () =
     use client = rentFixture "genericProject"
