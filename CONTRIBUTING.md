@@ -58,6 +58,7 @@ This restriction does not apply to the test body itself, which runs on a dedicat
 
 - **Language is F#**, not C#. File order in `.fsproj` matters — new files must be inserted at the correct position.
 - Every handler in `Handlers/` must export `provider`, `registration`, and `handle`, and return `Async<LspResult<'T> * LspWorkspaceUpdate>`.
+- Prefix a module's functions with the module's name where possible, so a call site shows where a function lives: `workspaceFolderDocument` in `Lsp/WorkspaceFolder.fs`, `solutionFindReferences` in `Roslyn/Solution.fs`. Put a function in the module of the value it works on, not of its caller.
 - Tag every handler with the correct `RequestMode` (`ReadOnly`, `ReadWrite`, or `ReadOnlyBackground`) when registering in `Lsp/Server.fs`.
 - Test functions use top-level `[<Test>]` let bindings inside a module — not `[<TestFixture>]` classes.
 - Formatter: **Fantomas** (declared in `.config/dotnet-tools.json`). Set up with `dotnet tool restore`, then run on any F# files you modify before committing:
