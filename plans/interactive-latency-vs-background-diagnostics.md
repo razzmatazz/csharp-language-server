@@ -306,8 +306,8 @@ only the file's text. Options:
   ranges, code lens positions, formatting) from a standalone parse of the open document,
   before its project exists. `didOpen` and these handlers would have to work without a
   loaded project.
-- Make the load faster: MSBuild evaluation and design-time builds dominate it; a separate
-  investigation.
+- Make the load faster: projects load one at a time (`MSBuildWorkspace`), ~57 × ~220 ms of
+  evaluation and design-time builds. A separate PR: see `plans/faster-solution-load.md`.
 
 ### Also seen, separate follow-ups
 
