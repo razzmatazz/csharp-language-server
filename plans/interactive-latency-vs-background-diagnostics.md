@@ -251,7 +251,7 @@ Possible follow-ups, not needed now (the build feels fine in VS Code):
   caps lists at 1000 items with `isIncomplete`, which trades bytes for a request per
   keystroke.
 
-### 5. Cold first requests in a project (outline done)
+### 5. Cold first requests in a project (outline and code lens done)
 
 The ~5 s worst cases in step 3's startup window are not right after the load (the open
 file's project is compiled first, ~2 s), but the first file opened later in a project
@@ -266,7 +266,17 @@ the same project are fast.
   from the replayed solution, the same symbols, kinds, ranges and nesting; 157 of 161 names
   and details identical, the rest show types as written instead of Roslyn's minimal form
   (e.g. a qualified type kept qualified, `string?` kept in a method's name).
-- **Options for the rest**, which need semantics:
+- **Done: code lens positions from syntax.** `textDocument/codeLens` used the semantic model
+  only to check `GetDeclaredSymbol` was not null, then discarded the symbol; `codeLens/resolve`
+  finds it again from the lens position. Lenses now come from the declarations' syntax:
+  9044 ms → 13 ms on the same cold file, the same lens positions on all 9 files. The
+  reference counts (`codeLens/resolve`) still need the compilation.
+- **The other handlers need semantics**: inlay hints, hover, signature help, definitions,
+  references, highlights, call hierarchy, code actions and `textDocument/diagnostic` are
+  about symbols or compiler errors; semantic tokens colour identifiers by symbol kind.
+  Folding and selection ranges, formatting, linked editing, document links and colours were
+  syntax-only already.
+- **Options for the semantic requests**:
   - Compile projects ahead of time after the load, open documents' projects first, without
     diagnostics, so a project is usually ready before a file in it is opened. Little code,
     but CPU right after startup; needs measuring.
