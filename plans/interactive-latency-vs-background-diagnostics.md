@@ -184,8 +184,13 @@ which project reports the false errors; check whether memory pressure from the c
 second set of symbols per project during the pass) makes Roslyn rebuild compilation state
 and re-run generators.
 
-Still to do: check what the stall counter catches (~6 stalls even for A, although latencies
-stay low); measure with analyzers enabled; a fixture test with CS0169/CS0414/CS0649.
+Still to do: measure with analyzers enabled; a fixture test with CS0169/CS0414/CS0649.
+
+The bench's "stalls" (~6 per run even for A, and ~8 with no `workspace/diagnostic` at all)
+were the recording's, not the server's: the recorded session logged client input in bursts
+whenever the old server stalled, and the replay sends those bursts again. The bench now
+reports each message's read delay (sent → taken off the server's input) instead; with the
+fix, all messages in a typing window are read within ~15 ms.
 
 ### 2. Skip clean projects whose version has not changed (done)
 
