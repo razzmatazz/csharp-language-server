@@ -290,9 +290,33 @@ the same project are fast.
     project). It helps when compilations are partly built (during load, after edits), not
     for a project nothing has compiled.
 
+### 6. The first request after the solution loads waits ~15 s (next)
+
+In the comparison runs (a client that opens a file and sends one request as soon as the
+`Loaded` progress ends), the first request took 14.5–16.6 s on every build, whatever it was:
+`textDocument/documentSymbol` (syntax-only since step 5), `textDocument/codeLens` (syntax
+only too) and semantic tokens. The next file's requests took ~13 ms. A syntax-only request
+needs no compilation, so something else holds every request right after the load: work the
+server does after reporting `Loaded` (restore checks, source generators, first compilations
+for push diagnostics or the open document), or the request queue (a `ReadWrite` request such
+as `didOpen` waiting behind it). In the replay bench, which sends its first requests a few
+seconds after the load as the editor did, the first requests took ~2–3 s, so the wait seems
+to fall in the first seconds after `Loaded`. This impairs interactivity at every start: the
+first thing a user does gets no answer for ~15 s. To find: a server log or `$/csharp/debugInfo`
+(request queue, workspace phase) right after the load, then a trace of those seconds.
+
 ### Also seen, separate follow-ups
 
-- Find the `Task.Wait` sites behind the `CooperativeBlocking` thread injections.
+- The `Task.Wait` behind the `CooperativeBlocking` thread injections is Roslyn's concurrent
+  build, not csharp-ls code: a diagnostics pass compiles method bodies on the pool and the
+  calling thread waits synchronously for them. In the live trace before step 1: the
+  workspace sweep's `CSharpCompilation.GetDiagnostics` (7.2k samples), one file's
+  `GetDiagnosticsForSyntaxTree` (5.9k) and concurrent declaration checks (~1.2k). After
+  step 1 only the per-file one remains (`textDocument/diagnostic`, ~5k samples in the
+  typing slice); a non-concurrent copy would not suit it, as the copy rebuilds the
+  project's declarations on every request. csharp-ls's own blocking waits are at startup
+  and shutdown, plus one on the rare path to a source-generated document
+  (`Async.RunSynchronously` in `workspaceFolderDocumentDetails`).
 
 ## Verification
 
