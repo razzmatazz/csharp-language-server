@@ -280,12 +280,15 @@ the same project are fast.
   - Compile projects ahead of time after the load, open documents' projects first, without
     diagnostics, so a project is usually ready before a file in it is opened. Little code,
     but CPU right after startup; needs measuring.
-  - Frozen partial semantics (`Document.WithFrozenPartialSemantics`, internal in Roslyn
-    5.12, so reflection) for display-only requests (semantic tokens, inlay hints,
-    highlights), as Roslyn's IDE does: they answer at once from what is compiled, with
-    types from not-yet-compiled references unresolved for a moment, then
-    `workspace/semanticTokens/refresh` and `workspace/inlayHint/refresh` once the full
-    compilation is ready. More code and a visible two-step colouring.
+  - ~~Frozen partial semantics~~ for display-only requests (tried, dropped): answer semantic
+    tokens and inlay hints from `Document.WithFrozenPartialSemantics` (internal in Roslyn
+    5.12, by reflection) when the project's references are not compiled and the client
+    supports `refreshSupport`, then refresh once the project compiles. On the cold file:
+    semantic tokens 8.9 s before, 9.3 s with it. With no compilation state at all there is
+    nothing to freeze: the frozen copy still builds the project and its references from
+    source (in a small fixture it even resolved types from the uncompiled referenced
+    project). It helps when compilations are partly built (during load, after edits), not
+    for a project nothing has compiled.
 
 ### Also seen, separate follow-ups
 
