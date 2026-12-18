@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/470
 * Code lenses no longer wait for the file's project to compile; their reference counts still do
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/470
+* Solutions load faster: projects' design-time builds run in parallel instead of one at a time
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/471
 
 ### Fixed
 
