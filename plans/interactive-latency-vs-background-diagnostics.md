@@ -290,20 +290,24 @@ the same project are fast.
     project). It helps when compilations are partly built (during load, after edits), not
     for a project nothing has compiled.
 
-### 6. The first request after the solution loads waits ~15 s (next)
+### 6. Requests sent during the solution load wait for all of it (~15 s)
 
-In the comparison runs (a client that opens a file and sends one request as soon as the
-`Loaded` progress ends), the first request took 14.5–16.6 s on every build, whatever it was:
-`textDocument/documentSymbol` (syntax-only since step 5), `textDocument/codeLens` (syntax
-only too) and semantic tokens. The next file's requests took ~13 ms. A syntax-only request
-needs no compilation, so something else holds every request right after the load: work the
-server does after reporting `Loaded` (restore checks, source generators, first compilations
-for push diagnostics or the open document), or the request queue (a `ReadWrite` request such
-as `didOpen` waiting behind it). In the replay bench, which sends its first requests a few
-seconds after the load as the editor did, the first requests took ~2–3 s, so the wait seems
-to fall in the first seconds after `Loaded`. This impairs interactivity at every start: the
-first thing a user does gets no answer for ~15 s. To find: a server log or `$/csharp/debugInfo`
-(request queue, workspace phase) right after the load, then a trace of those seconds.
+First thought to be a stall after the load: in the comparison runs every first request took
+~15 s, syntax-only ones too. It was the comparison client, which sent its requests right
+after `initialized` instead of waiting for `Loaded`. Polling `$/csharp/debugInfo` meanwhile
+shows the workspace `Loading` for 15 s, `didOpen` (`ReadWrite`) running and the request
+pending behind it, answered right after the load. Once loaded, the first request takes
+milliseconds (syntax-only) or ~2 s (semantic, cold project).
+
+So for ~15 s after opening this solution nothing is answered, not even requests that need
+only the file's text. Options:
+
+- Answer syntax-only requests during the load (document symbols, folding and selection
+  ranges, code lens positions, formatting) from a standalone parse of the open document,
+  before its project exists. `didOpen` and these handlers would have to work without a
+  loaded project.
+- Make the load faster: MSBuild evaluation and design-time builds dominate it; a separate
+  investigation.
 
 ### Also seen, separate follow-ups
 
