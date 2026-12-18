@@ -72,9 +72,12 @@ result_ids = {}              # uri -> resultId, as this server reported them
 wsdiag_ids, docdiag_uri = set(), {}
 loaded, init_done = threading.Event(), threading.Event()
 
+sent_at = []                 # wall-clock time of every message sent, in order
+
 def send(msg):
     b = json.dumps(msg).encode()
     with wlock:
+        sent_at.append(time.time())
         proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(b) + b)
         proc.stdin.flush()
 
@@ -172,20 +175,19 @@ for meth in sorted(by, key=lambda k: -len(by[k])):
     ok = sorted(x for x, e in by[meth] if x is not None and not e)
     print(f"{meth:38} {len(by[meth]):4} {len(ok):4} {pct(ok,.5):7.0f} {pct(ok,.9):7.0f} {pct(ok,.99):7.0f} {(ok[-1] if ok else float('nan')):7.0f}")
 
-# Stalls: the server neither reads nor writes for > 0.5 s, then reads 4+ messages within
-# 5 ms. The rpc log stamps a READ when the transport takes the message, so this burst is
-# client input that queued up while the server could not get to it.
-stamps = []
-for m in hdr.finditer(open(server_log, encoding="utf-8", errors="replace").read()):
-    stamps.append((secs(m[1], m[2], m[3]), m[4]))
-w0 = window_start_utc and secs(window_start_utc.hour, window_start_utc.minute, window_start_utc.second + window_start_utc.microsecond / 1e6)
-stalls, stalled, k = 0, 0.0, 1
-while k < len(stamps):
-    gap = stamps[k][0] - stamps[k - 1][0]
-    if gap > 0.5 and (w0 is None or stamps[k][0] >= w0):
-        j, reads = k, 0
-        while j < len(stamps) and stamps[j][0] - stamps[k][0] < 0.005:
-            reads += stamps[j][1] == "READ"; j += 1
-        if reads >= 4: stalls, stalled = stalls + 1, stalled + gap
-    k += 1
-print(f"stalls in the window: {stalls}, {stalled:.1f}s in total")
+# Read delay: how long each message waited between being sent and the server taking it
+# off its input (the rpc log stamps a READ then). Messages arrive in send order on one pipe,
+# so the server's READs pair up with `sent_at` one to one. A gap in the server's own log
+# is no measure: the recorded timestamps keep the bursts in which the recorded server read
+# its input, and the replay sends them as bursts again.
+def utc_secs(t):
+    d = datetime.fromtimestamp(t, timezone.utc)
+    return d.hour * 3600 + d.minute * 60 + d.second + d.microsecond / 1e6
+
+reads = [secs(m[1], m[2], m[3]) for m in hdr.finditer(open(server_log, encoding="utf-8", errors="replace").read())
+         if m[4] == "READ"]
+w0 = window_start_utc.timestamp() if window_start_utc else 0
+delays = sorted((r - utc_secs(t)) * 1000 for t, r in zip(sent_at, reads) if t >= w0)
+slow = [d for d in delays if d > 250]
+print(f"read delay in the window (ms): p50 {pct(delays, .5):.1f}, p99 {pct(delays, .99):.1f}, "
+      f"max {(delays[-1] if delays else float('nan')):.1f}; {len(slow)} of {len(delays)} messages waited > 250 ms")

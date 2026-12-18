@@ -48,10 +48,13 @@ The workspace in the recorded `initialize` must exist on this machine, restored.
 ## Output
 
 Per method: count, answered without error, and p50/p90/p99/max latency in ms, from request
-sent to response read. Then the number of **stalls** in the window: the server neither reads
-nor writes for more than 0.5 s, then reads 4+ messages within 5 ms. The rpc log stamps a READ
-when the transport takes a message, so such a burst is client input that queued up while the
-server could not get to it.
+sent to response read. Then the **read delay** in the window: for every message, the time
+from the bench sending it to the server taking it off its input (the rpc log stamps a READ
+then), with the number that waited more than 250 ms. A server busy elsewhere shows here;
+a slow handler shows in its method's latency instead. (Gaps in the server's own log are no
+measure: the recorded timestamps keep the bursts in which the recorded server read its
+input, and the replay sends them as bursts again. The server logs whole milliseconds, so the
+median can read slightly below zero.)
 
 `--out` gets the new server's `server-rpc.log` and `server-stderr.log`, and `requests.json`
 (method, latency, error, id per request) for further analysis.
