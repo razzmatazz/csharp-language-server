@@ -28,6 +28,7 @@ open CSharpLanguageServer.Util
 open CSharpLanguageServer.Roslyn.Conversions
 open CSharpLanguageServer.Roslyn.WorkspaceServices
 open CSharpLanguageServer.Roslyn.Razor
+open CSharpLanguageServer.Roslyn.Load
 
 let private logger = Logging.getLoggerByName "Roslyn.Solution"
 
@@ -535,26 +536,34 @@ let solutionTryLoadOnPath
             let workspaceProps = resolveDefaultWorkspaceProps tfmToUse
             logger.LogInformation("Will use MSBuild props: {workspaceProps}", string workspaceProps)
 
-            let msbuildWorkspace =
-                MSBuildWorkspace.Create(workspaceProps, CSharpLspHostServices())
-
-            msbuildWorkspace.LoadMetadataForReferencedProjects <- true
-
             let loadProgressObserver =
                 SolutionLoadProgressObserver(Set.count projs, progressReport)
 
-            let! solution =
-                msbuildWorkspace.OpenSolutionAsync(solutionPath, progress = loadProgressObserver)
+            let stopwatch = Stopwatch.StartNew()
+            let! ct = Async.CancellationToken
+
+            let! loaded =
+                loadSolution (CSharpLspHostServices()) workspaceProps loadProgressObserver solutionPath ct
                 |> Async.AwaitTask
 
-            for diag in msbuildWorkspace.Diagnostics do
+            for skipped in loaded.SkippedProjects do
+                logger.LogInformation("Skipped project {project}: not C# or VB, or missing", skipped)
+
+            for diag in loaded.Diagnostics do
                 logger.LogInformation("msbuildWorkspace.Diagnostics: {message}", diag.ToString())
 
                 do! logMessage (sprintf "msbuildWorkspace.Diagnostics: %s" (diag.ToString()))
 
+            logger.LogInformation(
+                "Solution {solutionPath} loaded in {elapsedMs} ms ({nodeCount} design-time builds at a time)",
+                solutionPath,
+                stopwatch.ElapsedMilliseconds,
+                loadMaxNodeCount
+            )
+
             do! logMessage (sprintf "Finished loading solution \"%s\"" solutionPath)
 
-            return Some(msbuildWorkspace, solution)
+            return Some(loaded.Workspace :> Workspace, loaded.Solution)
         with ex ->
             logger.LogError(ex, "Solution {solutionPath} could not be loaded", solutionPath)
             do! logMessage (sprintf "Solution \"%s\" could not be loaded: %s" solutionPath (ex.ToString()))
@@ -570,38 +579,34 @@ let solutionTryLoadFromProjectFiles
     : Async<option<Workspace * Solution>> =
     async {
         do! progressReport ($"{projs.Length} project(s)", 0u)
-        let loadedProj = ref 0
 
         let! tfmsPerProject = loadProjectTfms projs
         let tmfToUse = workspaceTargetFramework tfmsPerProject
         let workspaceProps = resolveDefaultWorkspaceProps tmfToUse
         logger.LogInformation("Will use MSBuild props: {workspaceProps}", string workspaceProps)
 
-        let msbuildWorkspace =
-            MSBuildWorkspace.Create(workspaceProps, CSharpLspHostServices())
-
-        msbuildWorkspace.LoadMetadataForReferencedProjects <- true
-
-        for file in projs do
-            if projs.Length < 10 then
+        if projs.Length < 10 then
+            for file in projs do
                 do! logMessage (sprintf "loading project \"%s\".." file)
 
-            try
-                do! msbuildWorkspace.OpenProjectAsync file |> Async.AwaitTask |> Async.Ignore
-            with ex ->
-                logger.LogError("could not OpenProjectAsync('{file}'): {exception}", file, string ex)
+        let! ct = Async.CancellationToken
 
-            let projectFile = new FileInfo(file)
-            let projName = Path.GetFileNameWithoutExtension projectFile.Name
-            let loaded = Interlocked.Increment loadedProj
-            let percent = 100 * loaded / projs.Length |> uint
-            do! progressReport ($"{projName} ({loaded}/{projs.Length})", percent)
+        let! loaded =
+            loadProjects
+                (CSharpLspHostServices())
+                workspaceProps
+                (SolutionLoadProgressObserver(projs.Length, progressReport))
+                projs
+                ct
+            |> Async.AwaitTask
 
-        for diag in msbuildWorkspace.Diagnostics do
+        for skipped in loaded.SkippedProjects do
+            logger.LogInformation("Skipped project {project}: not C# or VB, or missing", skipped)
+
+        for diag in loaded.Diagnostics do
             logger.LogTrace("msbuildWorkspace.Diagnostics: {message}", diag.ToString())
 
-        //workspace <- Some(msbuildWorkspace :> Workspace)
-        return Some(msbuildWorkspace, msbuildWorkspace.CurrentSolution)
+        return Some(loaded.Workspace :> Workspace, loaded.Solution)
     }
 
 let private fileNotOnNodeModules (filename: string) =
