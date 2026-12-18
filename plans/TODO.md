@@ -26,6 +26,15 @@ comments and tag helpers, so editors like web-mode work as before with 0.31.
 
 ---
 
+## Faster solution load
+
+Requests sent while the solution loads wait for all of it (~15 s on a ~57-project solution):
+`MSBuildWorkspace` loads projects one at a time. See `plans/faster-solution-load.md`: load
+projects in parallel as Roslyn's language server does, then cache project info between
+sessions.
+
+---
+
 ## Interactive latency: background diagnostics starve completion
 
 While typing in a large solution, each `workspace/diagnostic` sweep's
