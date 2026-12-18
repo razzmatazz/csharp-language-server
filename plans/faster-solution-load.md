@@ -67,11 +67,93 @@ Separately, syntax-only requests (document symbols, folding and selection ranges
 lens positions, formatting) could be answered during the load from a standalone parse of
 the open document.
 
-## Before starting
+## Findings (Roslyn 5.12)
 
-- How csharp-ls uses the `MSBuildWorkspace` beyond `OpenSolutionAsync` (file watching,
-  `LoadMetadataForReferencedProjects`, restore detection in `solutionProjectsNeedingRestore`,
-  the reload on project file changes), since a self-driven load replaces it.
-- Whether concurrent `MSBuildProjectLoader.LoadProjectInfoAsync` calls work and how many build
-  host processes they start.
-- A bench for load time: the replay bench already reports `solution loaded after …`.
+What csharp-ls needs from the `MSBuildWorkspace`:
+
+- Only the `Solution`. The workspace object is kept just to be disposed: csharp-ls holds the
+  `Solution` as an immutable value, never calls `TryApplyChanges` and doesn't use the
+  workspace's events or file watching. Reloads on `.csproj`/`.sln(x)` changes are csharp-ls's
+  own (`Handlers/Workspace.fs`), and restore detection (`solutionProjectsNeedingRestore`) only
+  reads the `Solution`.
+- `OpenSolutionAsync` is `loader.LoadSolutionInfoAsync`, then `OnSolutionAdded` and
+  `UpdateReferencesAfterAdd()` (protected: a small `Workspace` subclass can call it).
+  `LoadSolutionInfoAsync` also sets `SolutionDir` in the global properties.
+
+Why the public API can't be parallelised from outside:
+
+- Each `MSBuildProjectLoader.LoadProjectInfoAsync` call creates its own
+  `BuildHostProcessManager`, i.e. its own build host process, and loads the transitive
+  references again. The `ProjectMap` that would share them is a plain `Dictionary`, not safe
+  across concurrent calls. Concurrent calls would duplicate work and leave project ids to
+  stitch together.
+
+How Roslyn's language server loads:
+
+- One `BuildHostProcessManager` with `maxNodeCount = ProcessorCount / 2`, and that many
+  workers calling `LoadProjectFileAsync` / `GetProjectFileInfosAsync` concurrently on the same
+  build host (which queues them with `BuildManager.PendBuildRequest`, `MaxNodeCount` set).
+- Results go through its own project system (`ProjectSystemProjectFactory`), not
+  `MSBuildProjectLoader`: too much internal code to borrow.
+- Priorities: cached state, then projects the user waits on (opened files), then regular
+  loads, then background refreshes. A newer `OnDemandProjectLoader` loads an opened file's
+  projects on demand.
+- The cache is `.lscache` files written by real builds that opt in (`EnableProjectDataOnBuild`,
+  Roslyn's `src/ProjectData`); applied first, the design-time build then runs as a background
+  refresh. For csharp-ls, a snapshot of its own written after each design-time build is more
+  practical than relying on opted-in builds.
+
+## Approach: parallel design-time builds behind Roslyn's own loader
+
+Roslyn's Hot Reload workspace (`HotReloadMSBuildWorkspace`) calls the internal
+`MSBuildProjectLoader.LoadInfosAsync(paths, IProjectFileInfoProvider, projectMap, …)` with a
+provider of its own. All the pieces exist in 5.12: `BuildHostProcessManager(…, maxNodeCount,
+…)`, `BuildHostProjectFileInfoProvider`, `IProjectFileInfoProvider`, `LoadInfosAsync`.
+
+1. By reflection, one `BuildHostProcessManager` with `maxNodeCount = ProcessorCount / 2` and
+   Roslyn's `BuildHostProjectFileInfoProvider` over it (progress and diagnostics unchanged).
+2. A prefetching provider around it (`DispatchProxy`, the interface is internal): starts the
+   design-time builds of all solution projects at once, capped at the node count, and hands
+   the `Worker` the running task when it asks; projects outside the solution go straight to
+   the inner provider.
+3. `LoadInfosAsync` with all project paths: Roslyn's sequential `Worker` still builds the
+   `ProjectInfo`s and resolves references as today, but finds each build done or under way.
+4. `SolutionInfo` into a small `Workspace` subclass, then `UpdateReferencesAfterAdd()`.
+
+The reflection is four internal types or members; reference resolution, multi-targeting,
+Razor and analyzers stay Roslyn's. Tests that load fixture solutions catch breakage on a
+Roslyn upgrade. The cache (option 2) builds on this: hand the `Worker` cached results at
+startup, refresh in the background.
+
+The load time is measured on the replay bench, which reports `solution loaded after …`.
+
+## Results: parallel design-time builds (done)
+
+`Roslyn/Load.fs` (`loadSolution`, `loadProjects`) replaces `MSBuildWorkspace` for both the
+solution load and the load of project files without a solution, with 5 builds at a time on a
+10-core machine. Two details the reflection needed: the internal interface is implemented by a
+subclass emitted at runtime over a generic F# base class (`DispatchProxy` failed: its generated
+method body names the internal `ProjectFileInfo` type, which the runtime refused), and the
+emitted assembly needs access to Roslyn's `…MSBuild.Contracts` assembly too, where
+`ProjectFileInfo` lives.
+
+Time from `initialized` to `Loaded` on the ~57-project solution above (Release builds,
+alternating runs; s):
+
+| build | runs |
+|---|---|
+| before (`MSBuildWorkspace`) | 14.8, 14.3, 14.6, 14.7 |
+| parallel design-time builds | 7.9, 7.7, 7.8, 8.1 |
+
+The loaded solution is the same: per project (59, with the multi-targeted ones), the same
+documents, project and metadata references, analyzers and options as before.
+
+What may limit it further, to measure next:
+
+- The node count: half the cores, after Roslyn's language server; `ProcessorCount` is worth a
+  try.
+- Fixed costs: starting the build host, assembling the `Solution`, and the `Worker` resolving
+  references one project at a time (cheap once the builds are done).
+- The longest design-time builds and how the projects pack into the slots: log each
+  operation's `ElapsedTime` from the progress events.
+- The design-time builds themselves: only the cache (option 2) avoids them at startup.
