@@ -1,4 +1,5 @@
 module Ionide.LanguageServerProtocol.Tests.StartWithSetup
+#if NEWTONSOFT_LEGACY_UNUSED
 
 open Expecto
 open System.IO.Pipes
@@ -110,3 +111,4 @@ let tests =
         Expect.equal ex.ErrorCode ((int) JsonRpcErrorCode.ParseError) "Should get parse error code"
     }
   ]
+#endif

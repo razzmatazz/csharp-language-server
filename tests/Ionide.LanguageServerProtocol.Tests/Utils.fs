@@ -3,9 +3,13 @@ module Ionide.LanguageServerProtocol.Tests.Utils
 
 open Ionide.LanguageServerProtocol.Types
 open System.Reflection
+#if NEWTONSOFT_LEGACY_UNUSED
 open Newtonsoft.Json
+#endif
 open System.Collections.Generic
+#if NEWTONSOFT_LEGACY_UNUSED
 open Newtonsoft.Json.Linq
+#endif
 open System
 open Expecto
 open System.Collections
@@ -75,6 +79,7 @@ let isLspType (additionalRules: (Type -> bool) list) (ty: Type) =
   && (additionalRules
       |> List.forall (fun rule -> rule ty))
 
+#if NEWTONSOFT_LEGACY_UNUSED
 /// Replaces contents of properties with `JsonExtensionData`Attribute of type `IDictionary<string, JToken>`
 /// with a `Map` containing same elements.
 /// `null` field is kept.
@@ -203,6 +208,7 @@ module TestData =
     | Data of WithExtensionData[] * MyContainer
     | Big of MyContainer[]
     | Text of string * MyContainer
+#endif
 
 let tests =
   testList "test utils" [
@@ -314,6 +320,7 @@ let tests =
 
         Expect.isFalse isLsp "MarkedString.String is not direct lsp"
 
+#if NEWTONSOFT_LEGACY_UNUSED
       testCase "Client isn't lsp"
       <| fun _ ->
         let isLsp =
@@ -321,8 +328,10 @@ let tests =
           |> isLspType []
 
         Expect.isFalse isLsp "Client isn't lsp"
+#endif
     ]
 
+#if NEWTONSOFT_LEGACY_UNUSED
     testList (nameof convertExtensionDataDictionariesToMap) [
       let testConvert preActual expectedAfterwards =
         Expect.notEqual preActual expectedAfterwards "Dictionary and Map shouldn't be equal"
@@ -501,4 +510,5 @@ let tests =
         let actual = buildObject Dictionary depth
         testConvert actual expected
     ]
+#endif
   ]

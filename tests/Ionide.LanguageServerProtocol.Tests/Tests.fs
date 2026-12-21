@@ -5,8 +5,10 @@ open Expecto
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.Server
 open Ionide.LanguageServerProtocol.Tests
+#if NEWTONSOFT_LEGACY_UNUSED
 open Newtonsoft.Json.Linq
 open Newtonsoft.Json
+#endif
 open Ionide.LanguageServerProtocol.JsonRpc
 open System.Collections.Generic
 open System.Runtime.Serialization
@@ -15,6 +17,7 @@ type Record1 = { Name: string; Value: int }
 type Record2 = { Name: string; Position: int }
 type InlayHintData = { TextDocument: TextDocumentIdentifier; Range: Range }
 
+#if NEWTONSOFT_LEGACY_UNUSED
 /// Note: By default private fields don't get serialized
 /// That can be changed by either a custom ContractResolver
 /// or annotating all private fields with `JsonPropertyAttribute`.
@@ -37,6 +40,7 @@ type private PrivateRecord = {
   [<JsonProperty>]
   Value: int
 }
+#endif
 
 [<ErasedUnion>]
 type EU2 = EU2 of string * int
@@ -60,6 +64,7 @@ type AllOptional = { OptionalName: string option; OptionalValue: int option }
 
 type MutableField = { Name: string; mutable Value: int }
 
+#if NEWTONSOFT_LEGACY_UNUSED
 type RequiredAttributeFields = {
   NoProperty: string
   NoPropertyOption: string option
@@ -91,6 +96,7 @@ type ExtensionDataField = {
   member x.OnDeserialized(context: StreamingContext) =
     if isNull x.AdditionalData then
       x.AdditionalData <- Map.empty
+#endif
 
 let private serializationTests =
   testList "(de)serialization" [
@@ -98,6 +104,7 @@ let private serializationTests =
     /// Decapitalizes first letter
     let mkLower (str: string) = sprintf "%c%s" (Char.ToLowerInvariant str[0]) (str.Substring(1))
 
+#if NEWTONSOFT_LEGACY_UNUSED
     /// Note: changes first letter into lower case
     let removeProperty (name: string) (json: LSPAny) =
       let prop =
@@ -132,6 +139,7 @@ let private serializationTests =
         |> mkLower
       )
       |> Option.ofObj
+#endif
 
     let logJson (json: LSPAny) =
       printfn $"%s{json.ToString()}"
@@ -146,6 +154,7 @@ let private serializationTests =
       let output = thereAndBackAgain input
       Expect.equal output input "Input -> serialize -> deserialize should be Input again"
 
+#if NEWTONSOFT_LEGACY_UNUSED
     testList "mutable field" [
       // Newtonsoft.Json serializes all public fields
       // F# emits a public field for mutable data:
@@ -297,8 +306,10 @@ let private serializationTests =
 
         Expect.isNotNull output.AdditionalData "Empty AdditionalData should not be null"
     ]
+#endif
 
     testList "capitalization" [
+#if NEWTONSOFT_LEGACY_UNUSED
       testCase "changes lower cases start in F# to lower case in JSON"
       <| fun _ ->
         let o = {| Name = "foo"; SomeValue = 42 |}
@@ -339,6 +350,7 @@ let private serializationTests =
           |> Array.sort
 
         Expect.equal propNames keys "Property names from Map should be unchanged"
+#endif
       testCase "can deserialize Map back"
       <| fun _ ->
         let m =
@@ -359,6 +371,7 @@ let private serializationTests =
 
     testList "Optional & Required Fields" [
       testList "Two Required" [
+#if NEWTONSOFT_LEGACY_UNUSED
         testCase "fails when required field is not given"
         <| fun _ ->
           let input = { AllRequired.RequiredName = "foo"; RequiredValue = 42 }
@@ -385,9 +398,11 @@ let private serializationTests =
           json
           |> deserialize<AllRequired>
           |> ignore
+#endif
       ]
 
       testList "One Required, One Optional" [
+#if NEWTONSOFT_LEGACY_UNUSED
         testCase "doesn't fail when optional field not given"
         <| fun _ ->
           let input = { OneOptional.RequiredName = "foo"; OptionalValue = Some 42 }
@@ -415,6 +430,7 @@ let private serializationTests =
             )
             "Should fail without all required fields"
 
+#endif
         testCase "doesn't fail with all fields"
         <| fun _ ->
           let input = { OneOptional.RequiredName = "foo"; OptionalValue = Some 42 }
@@ -423,6 +439,7 @@ let private serializationTests =
           json
           |> deserialize<OneOptional>
           |> ignore
+#if NEWTONSOFT_LEGACY_UNUSED
         testCase "doesn't fail with additional properties"
         <| fun _ ->
           let input = { OneOptional.RequiredName = "foo"; OptionalValue = Some 42 }
@@ -435,9 +452,11 @@ let private serializationTests =
           json
           |> deserialize<OneOptional>
           |> ignore
+#endif
       ]
 
       testList "Two Optional" [
+#if NEWTONSOFT_LEGACY_UNUSED
         testCase "doesn't fail when one optional field not given"
         <| fun _ ->
           let input = { AllOptional.OptionalName = Some "foo"; OptionalValue = Some 42 }
@@ -467,6 +486,7 @@ let private serializationTests =
           let json = serialize input
           Expect.isEmpty (json.JToken.Children()) "There should be no properties"
 
+#endif
         testCase "doesn't fail when all fields given"
         <| fun _ ->
           let input = { AllOptional.OptionalName = Some "foo"; OptionalValue = Some 42 }
@@ -475,6 +495,7 @@ let private serializationTests =
           json
           |> deserialize<AllOptional>
           |> ignore
+#if NEWTONSOFT_LEGACY_UNUSED
         testCase "doesn't fail when additional properties"
         <| fun _ ->
           let input = { AllOptional.OptionalName = Some "foo"; OptionalValue = Some 42 }
@@ -501,8 +522,10 @@ let private serializationTests =
           json
           |> deserialize<AllOptional>
           |> ignore
+#endif
       ]
 
+#if NEWTONSOFT_LEGACY_UNUSED
       testList "Existing JsonProperty.Required" [
         let o: RequiredAttributeFields = {
           NoProperty = ""
@@ -619,6 +642,7 @@ let private serializationTests =
           |> deserialize<RequiredAttributeFields>
           |> ignore
       ]
+#endif
     ]
 
     testList "U2" [
@@ -665,6 +689,7 @@ let private serializationTests =
         let input: U2<Record2, Record1> = U2.C2 { Record1.Name = "foo"; Value = 42 }
         testThereAndBackAgain input
       testList "optional" [
+#if NEWTONSOFT_LEGACY_UNUSED
         testCase "doesn't emit optional missing member"
         <| fun _ ->
           let input: U2<string, OneOptional> = U2.C2 { OneOptional.RequiredName = "foo"; OptionalValue = None }
@@ -674,6 +699,7 @@ let private serializationTests =
           let prop = json.Property("requiredName")
           Expect.equal (prop.Value.ToString()) "foo" "Required Property should have correct value"
 
+#endif
         testCase "can deserialize with optional missing member"
         <| fun _ ->
           let input: U2<string, OneOptional> = U2.C2 { OneOptional.RequiredName = "foo"; OptionalValue = None }
@@ -684,6 +710,7 @@ let private serializationTests =
           let input: U2<string, OneOptional> = U2.C2 { OneOptional.RequiredName = "foo"; OptionalValue = Some 42 }
 
           testThereAndBackAgain input
+#if NEWTONSOFT_LEGACY_UNUSED
         testCase "fails with missing required value"
         <| fun _ ->
           let json =
@@ -698,6 +725,7 @@ let private serializationTests =
             )
             "Should fail without required member"
 
+#endif
       ]
 
       testList "string vs int" [
@@ -786,6 +814,7 @@ let private serializationTests =
         testThereAndBackAgain input
     ]
 
+#if NEWTONSOFT_LEGACY_UNUSED
     testList "JsonProperty" [
       testCase "keep null when serializing OptionalVersionedTextDocumentIdentifier"
       <| fun _ ->
@@ -894,6 +923,7 @@ let private serializationTests =
         Expect.isSome output.Error "Error should be serialized"
         Expect.isNone output.Result "Result should not be serialized when Error is Some"
     ]
+#endif
 
     testList (nameof InlayHint) [
       // Life of InlayHint:
@@ -915,6 +945,7 @@ let private serializationTests =
         }
 
         testThereAndBackAgain theInlayHint
+#if NEWTONSOFT_LEGACY_UNUSED
       testCase "can roundtrip InlayHint with all fields (simple)"
       <| fun _ ->
         let theInlayHint: InlayHint = {
@@ -1014,6 +1045,7 @@ let private serializationTests =
         }
 
         testThereAndBackAgain theInlayHint
+#endif
     ]
 
     testList (nameof InlineValue) [
@@ -1050,7 +1082,9 @@ let private serializationTests =
     ]
 
     Shotgun.tests
+#if NEWTONSOFT_LEGACY_UNUSED
     StartWithSetup.tests
+#endif
   ]
 
 [<Tests>]

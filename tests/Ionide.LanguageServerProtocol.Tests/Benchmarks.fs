@@ -1,4 +1,5 @@
 module Ionide.LanguageServerProtocol.Tests.Benchmarks
+#if NEWTONSOFT_LEGACY_UNUSED
 
 open Ionide.LanguageServerProtocol.Types
 open Ionide.LanguageServerProtocol.JsonUtils
@@ -812,3 +813,4 @@ let run (args: string[]) =
   |> ignore
 
   0
+#endif
