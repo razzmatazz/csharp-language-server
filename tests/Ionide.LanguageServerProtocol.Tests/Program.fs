@@ -24,7 +24,9 @@ let main args =
     if args.Length = nArgs then None else Some args
 
   match args with
+#if NEWTONSOFT_LEGACY_UNUSED
   | ShouldRunBenchmarks args ->
     // `--filter *` to run all
     Benchmarks.run args
+#endif
   | _ -> Expecto.Tests.runTestsWithCLIArgs [ Sequenced ] args Tests.tests

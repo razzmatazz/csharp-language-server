@@ -10,7 +10,9 @@ open System
 open System.Reflection
 open Ionide.LanguageServerProtocol.Types
 open FsCheck
+#if NEWTONSOFT_LEGACY_UNUSED
 open Newtonsoft.Json.Linq
+#endif
 open Expecto
 open Ionide.LanguageServerProtocol.Server
 open Ionide.LanguageServerProtocol.Types
@@ -27,12 +29,14 @@ type Gens =
         <> null
       )
 
+#if NEWTONSOFT_LEGACY_UNUSED
   static member JToken() : Arbitrary<JToken> =
     // actual value doesn't matter -> handled by user
     // and complexer JTokens cannot be directly compared with `=`
     JToken.FromObject(123)
     |> Gen.constant
     |> Arb.fromGen
+#endif
 
   static member String() : Arbitrary<string> =
     Arb.Default.String()
@@ -153,8 +157,10 @@ type private Roundtripper =
     let output = Roundtripper.ThereAndBackAgain input
     // Fails: Dictionary doesn't support structural identity (-> different instances with same content aren't equal)
     // Expect.equal output input "Input -> serialize -> deserialize should be Input again"
+#if NEWTONSOFT_LEGACY_UNUSED
     Utils.convertExtensionDataDictionariesToMap output
     Utils.convertExtensionDataDictionariesToMap input
+#endif
     Expect.equal output input "Input -> serialize -> deserialize should be Input again"
 
   static member TestProperty<'a when 'a: equality> name =
@@ -167,8 +173,10 @@ let tests =
     // -> specify manual
     let abbrevTys = [|
       nameof DocumentUri, typeof<DocumentUri>
+#if NEWTONSOFT_LEGACY_UNUSED
       nameof DocumentSelector, typeof<DocumentSelector>
       nameof TextDocumentCodeActionResult, typeof<TextDocumentCodeActionResult>
+#endif
 
     |]
 
