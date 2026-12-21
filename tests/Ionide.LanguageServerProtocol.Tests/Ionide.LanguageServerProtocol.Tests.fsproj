@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
     <GenerateProgramFile>false</GenerateProgramFile>
   </PropertyGroup>
 
@@ -16,21 +16,21 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="BenchmarkDotNet" Version="0.13.1" />
-    <PackageReference Include="Expecto" Version="10.2.1" />
-    <PackageReference Include="Expecto.FsCheck" Version="10.2.1" />
-    <PackageReference Include="FsCheck" Version="2.16.5" />
-    <PackageReference Include="Fabulous.AST" Version="[1.0.0-pre12]" />
-    <PackageReference Include="GitHubActionsTestLogger" Version="2.0.1">
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Expecto" />
+    <PackageReference Include="Expecto.FsCheck" />
+    <PackageReference Include="FsCheck" />
+    <PackageReference Include="Fabulous.AST" />
+    <PackageReference Include="GitHubActionsTestLogger">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.2.0" />
-    <PackageReference Include="YoloDev.Expecto.TestSdk" Version="0.14.3" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="YoloDev.Expecto.TestSdk" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\src\Ionide.LanguageServerProtocol.fsproj" />
+    <ProjectReference Include="..\..\src\Ionide.LanguageServerProtocol\src\Ionide.LanguageServerProtocol.fsproj" />
   </ItemGroup>
 
 </Project>
