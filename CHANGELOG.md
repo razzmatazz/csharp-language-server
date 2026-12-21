@@ -37,6 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Reported in https://github.com/razzmatazz/csharp-language-server/issues/312, fixed by @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/466
 * C# completion ranks items by how well they match the typed word, so a `viewModel` local comes before `OrderSummaryViewModel`
   - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/460
+* No more "could not retrieve `csharp` workspace configuration section" warning when the editor has no `csharp` settings (e.g. Eglot)
+  - By @razzmatazz in https://github.com/razzmatazz/csharp-language-server/pull/472
 
 ## [0.30.0] - 2026-12-14
 
