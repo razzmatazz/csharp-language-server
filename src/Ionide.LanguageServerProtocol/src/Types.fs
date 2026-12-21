@@ -146,8 +146,14 @@ type LSPAnyConverter() =
 type LSPAnyJsonConverter() =
   inherit System.Text.Json.Serialization.JsonConverter<LSPAny>()
 
+  // Without this, STJ reads a JSON null as a null LSPAny reference instead of calling Read.
+  override _.HandleNull = true
+
   override _.Read(reader, _typeToConvert, _options) =
     use doc = System.Text.Json.JsonDocument.ParseValue(&reader)
     LSPAny.fromJsonElement (doc.RootElement.Clone())
 
-  override _.Write(writer, value, _options) = value.JsonElement.WriteTo(writer)
+  override _.Write(writer, value, _options) =
+    match box value with
+    | null -> writer.WriteNullValue()
+    | _ -> value.JsonElement.WriteTo(writer)
