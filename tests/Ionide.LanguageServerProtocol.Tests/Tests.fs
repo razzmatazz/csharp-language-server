@@ -12,6 +12,7 @@ open Newtonsoft.Json
 open Ionide.LanguageServerProtocol.JsonRpc
 open System.Collections.Generic
 open System.Runtime.Serialization
+open System.Text.Json
 
 type Record1 = { Name: string; Value: int }
 type Record2 = { Name: string; Position: int }
@@ -1079,6 +1080,25 @@ let private serializationTests =
         }
 
         testThereAndBackAgain item
+    ]
+
+    testList (nameof LSPAny) [
+      // A client with no settings for a `workspace/configuration` section answers with `[null]`
+      testCase "deserializes null array item as LSPAny holding null"
+      <| fun _ ->
+        let items =
+          JsonDocument.Parse("[null]").RootElement
+          |> LSPAny.fromJsonElement
+          |> deserialize<LSPAny[]>
+
+        Expect.isNotNull (box items[0]) "null item should be an LSPAny, not a null reference"
+
+        Expect.equal
+          items[0].JsonElement.ValueKind
+          JsonValueKind.Null
+          "LSPAny should hold a null JsonElement"
+
+        Expect.equal (deserialize<OneOptional option> items[0]) None "null LSPAny should deserialize to None"
     ]
 
     Shotgun.tests
