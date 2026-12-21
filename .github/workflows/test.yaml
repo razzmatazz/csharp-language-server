@@ -57,6 +57,10 @@ jobs:
       - name: Run JsonRpc Tests
         run: dotnet test tests/JsonRpc.Tests --no-build
 
+      - name: Run Ionide.LanguageServerProtocol Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: dotnet test tests/Ionide.LanguageServerProtocol.Tests --no-build
+
       # --blame-hang-* detects a hung *individual* test after 3 minutes, kills it, takes
       # a full process dump, and lets the run continue — instead of a hang silently
       # consuming the whole `timeout-minutes: 15` job budget with zero diagnostics.
