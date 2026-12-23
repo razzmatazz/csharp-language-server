@@ -285,6 +285,10 @@ then covers every file:
 Range requests filter the same result. `<script>` and `<style>` bodies get no tokens until
 Design 6, so the client's own colours show there.
 
+Follow-ups to these token types (Roslyn's `razor*`/`markup*` names for clients that list
+them, and a setting to leave HTML out for web-mode and tree-sitter users) are in
+`plans/semantic-token-schema.md`.
+
 ### 5. Typing and smaller extras
 
 - `textDocument/onTypeFormatting` on `>`: insert the closing tag after a start tag, using

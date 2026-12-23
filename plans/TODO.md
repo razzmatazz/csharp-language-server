@@ -15,14 +15,18 @@ HTML completion and hover, and semantic tokens for `.cshtml`, built on the Razor
 
 ---
 
-## Razor: option to leave HTML out of `.cshtml` semantic tokens (0.31)
+## Semantic tokens: standard types by default, Roslyn's extended types on request
 
-`Handlers/SemanticTokens.fs` sends HTML elements as `type`, attributes as `property` and
-attribute values as `string`. Clients that colour HTML themselves (Emacs's web-mode, tree-sitter
-modes) lose their colours to these: in Emacs, eglot's `face` hides web-mode's `font-lock-face`.
-Add a setting (e.g. `csharp.razor.htmlSemanticTokens`, default on) to drop the `html - element`,
-`html - attribute` and `html - attribute value` tokens while keeping C#, Razor directives,
-comments and tag helpers, so editors like web-mode work as before with 0.31.
+We send custom token types (`field`, `constant`, `regex*`, `json*`) that eglot and
+vscode-csharp-ls don't know, so fields and constants go uncoloured in Emacs and VS Code recolours
+code visibly once the server starts. See `plans/semantic-token-schema.md`: use Roslyn's names
+when the client lists them in `semanticTokens.tokenTypes` (or opts in through
+`initializationOptions`), standard fallbacks otherwise, for C# and for `.cshtml`'s Razor and
+markup tokens (Roslyn's `razor*`/`markup*` names). Includes the 0.31 regression fix: a setting
+(e.g. `csharp.razor.htmlSemanticTokens`) to leave HTML out of `.cshtml` tokens so web-mode and
+tree-sitter colours show again. Plus a vscode-csharp-ls PR: send `.cshtml` to the server at all
+(its `documentSelector` is `csharp` only), and copy vscode-csharp's
+`semanticTokenTypes`/`semanticTokenScopes`.
 
 ---
 
